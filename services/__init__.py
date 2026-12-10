@@ -11,14 +11,17 @@ from repositories.audit import AuditRepository
 from services.assignment_service import AssignmentService
 from services.computer_service import ComputerService
 from services.consistency_service import ConsistencyService
+from services.kit_service import KitService
 from services.laptop_service import LaptopService
 from services.link_service import LinkService
 from services.monitor_service import MonitorService
 from services.phone_service import PhoneService
 from services.printer_service import PrinterService
+from services.quality_service import QualityService
 from services.search_service import SearchService
 from services.status_service import StatusService
 from services.user_service import UserService
+from services.value_dict_service import ValueDictService
 from services.workplace_service import WorkplaceService
 
 
@@ -51,9 +54,13 @@ class AppServices:
         self.search = SearchService(database)
         self.audit = AuditRepository(database)
         self.consistency = ConsistencyService(database)
+        self.kit = KitService(database, self.user)
+        self.quality = QualityService(database)
         # Справочник статусов читается до первого сохранения: кэш подписей
         # нужен формам, таблицам и импорту.
         self.statuses = StatusService(database, self.user)
+        # Справочник значений правит кабинеты, КЕ и другие подсказки.
+        self.values_dict = ValueDictService(self)
 
     def entity_service(self, entity: str):
         """Сервис сущности по её имени."""
@@ -90,13 +97,16 @@ __all__ = [
     "AuditRepository",
     "ComputerService",
     "ConsistencyService",
+    "KitService",
     "LaptopService",
     "LinkService",
     "MonitorService",
     "PhoneService",
     "PrinterService",
+    "QualityService",
     "SearchService",
     "StatusService",
     "UserService",
+    "ValueDictService",
     "WorkplaceService",
 ]

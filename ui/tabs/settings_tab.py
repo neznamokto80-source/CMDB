@@ -12,6 +12,7 @@ from pathlib import Path
 
 from PyQt5.QtCore import pyqtSignal
 from PyQt5.QtWidgets import (
+    QCheckBox,
     QFileDialog,
     QFormLayout,
     QGroupBox,
@@ -66,6 +67,8 @@ class SettingsTab(QWidget):
 
         root.addWidget(self._build_database_group())
         root.addWidget(self._build_numbering_group())
+        root.addWidget(self._build_backup_group())
+        root.addWidget(self._build_import_export_group())
         root.addStretch(1)
 
     def _build_database_group(self) -> QGroupBox:
@@ -144,6 +147,72 @@ class SettingsTab(QWidget):
         layout.addLayout(actions)
         return group
 
+    def _build_backup_group(self) -> QGroupBox:
+        """Резервные копии: каталог, число копий, создание сейчас."""
+        group = QGroupBox("Резервные копии")
+        layout = QVBoxLayout(group)
+        layout.setContentsMargins(16, 12, 16, 12)
+        layout.setSpacing(8)
+        row = QHBoxLayout()
+        row.addWidget(QLabel("Каталог копий:"))
+        self.backup_dir_edit = QLineEdit()
+        self.backup_dir_edit.setPlaceholderText("data/backup")
+        row.addWidget(self.backup_dir_edit, 1)
+        browse = QPushButton("Обзор…")
+        browse.setObjectName("secondary")
+        browse.clicked.connect(self._browse_backup_dir)
+        row.addWidget(browse)
+        layout.addLayout(row)
+        row2 = QHBoxLayout()
+        row2.addWidget(QLabel("Хранить копий:"))
+        self.backup_keep_edit = QLineEdit()
+        self.backup_keep_edit.setMaximumWidth(80)
+        row2.addWidget(self.backup_keep_edit)
+        self.backup_on_start_box = QCheckBox("Копия при запуске")
+        row2.addWidget(self.backup_on_start_box)
+        row2.addStretch(1)
+        layout.addLayout(row2)
+        actions = QHBoxLayout()
+        create = QPushButton("Создать копию сейчас")
+        create.setObjectName("primary")
+        create.clicked.connect(self._create_backup)
+        save = QPushButton("Сохранить")
+        save.setObjectName("secondary")
+        save.clicked.connect(self.save_backup_settings)
+        actions.addWidget(create)
+        actions.addWidget(save)
+        self.backup_hint = QLabel("")
+        self.backup_hint.setObjectName("hint")
+        actions.addWidget(self.backup_hint, 1)
+        layout.addLayout(actions)
+        return group
+
+    def _build_import_export_group(self) -> QGroupBox:
+        """Импорт и экспорт: разделитель CSV, строгая проверка кодов."""
+        group = QGroupBox("Импорт и экспорт")
+        layout = QFormLayout(group)
+        layout.setContentsMargins(16, 12, 16, 12)
+        layout.setSpacing(8)
+        self.delimiter_edit = QLineEdit()
+        self.delimiter_edit.setMaximumWidth(80)
+        self.delimiter_edit.setToolTip("Один символ: ; или ,")
+        layout.addRow("Разделитель CSV", self.delimiter_edit)
+        self.lenient_box = QCheckBox("Мягкая проверка кодов и номеров")
+        self.lenient_box.setToolTip(
+            "Если выключено — строгая проверка: только буквы, цифры, точка, слэш и дефис."
+        )
+        layout.addRow("Строгая проверка кодов", self.lenient_box)
+        row = QHBoxLayout()
+        save = QPushButton("Сохранить")
+        save.setObjectName("primary")
+        save.clicked.connect(self.save_import_export)
+        row.addWidget(save)
+        self.import_export_hint = QLabel("")
+        self.import_export_hint.setObjectName("hint")
+        row.addWidget(self.import_export_hint, 1)
+        layout.addRow("", row)
+        return group
+
     # ------------------------------------------------------------------ #
     #  Данные
     # ------------------------------------------------------------------ #
@@ -153,6 +222,13 @@ class SettingsTab(QWidget):
         self.database_hint.setText(f"Сейчас открыта база: {self.services.database.path}")
         for entity, edit in self._prefix_edits.items():
             edit.setText(number_prefix(self.config, entity))
+        self.backup_dir_edit.setText(str(self.config.value("database", "backup_dir", "data/backup")))
+        self.backup_keep_edit.setText(str(self.config.backup_keep))
+        self.backup_on_start_box.setChecked(bool(self.config.backup_on_start))
+        self.delimiter_edit.setText(self.config.csv_delimiter[:1] or ";")
+        self.lenient_box.setChecked(bool(self.config.lenient_codes))
+        self.backup_hint.setText("")
+        self.import_export_hint.setText("")
 
     def save_prefixes(self) -> bool:
         """Проверяет и сохраняет префиксы. False — есть ошибка."""
@@ -178,6 +254,62 @@ class SettingsTab(QWidget):
             return False
         self.numbering_hint.setText("Префиксы сохранены.")
         return True
+
+    def save_backup_settings(self) -> bool:
+        """Сохраняет настройки резервных копий."""
+        keep_text = self.backup_keep_edit.text().strip()
+        try:
+            keep = max(1, int(keep_text)) if keep_text else 7
+        except ValueError:
+            QMessageBox.warning(self, "Настройки", "Число копий должно быть числом.")
+            self.backup_keep_edit.setFocus()
+            return False
+        self.config.set("database", "backup_dir", self.backup_dir_edit.text().strip() or "data/backup")
+        self.config.set("database", "backup_keep", keep)
+        self.config.set("database", "backup_on_start", bool(self.backup_on_start_box.isChecked()))
+        try:
+            self.config.save()
+        except OSError as exc:
+            QMessageBox.warning(self, "Настройки", f"Не удалось сохранить:\n{exc}")
+            return False
+        self.backup_hint.setText("Настройки копий сохранены.")
+        return True
+
+    def save_import_export(self) -> bool:
+        """Сохраняет разделитель CSV и строгость проверки кодов."""
+        delimiter = self.delimiter_edit.text().strip()
+        if len(delimiter) != 1:
+            QMessageBox.warning(self, "Настройки", "Разделитель CSV — один символ: ; или ,")
+            self.delimiter_edit.setFocus()
+            return False
+        self.config.set("export", "csv_delimiter", delimiter)
+        self.config.set("validation", "lenient_codes", bool(self.lenient_box.isChecked()))
+        try:
+            self.config.save()
+        except OSError as exc:
+            QMessageBox.warning(self, "Настройки", f"Не удалось сохранить:\n{exc}")
+            return False
+        self.import_export_hint.setText("Сохранено. Строгая проверка применится при следующем запуске.")
+        return True
+
+    def _browse_backup_dir(self) -> None:
+        chosen = QFileDialog.getExistingDirectory(self, "Каталог резервных копий")
+        if chosen:
+            self.backup_dir_edit.setText(chosen)
+
+    def _create_backup(self) -> None:
+        """Создаёт резервную копию сейчас."""
+        if not self.save_backup_settings():
+            return
+        try:
+            path = self.services.database.backup(self.config.backup_dir, self.config.backup_keep, force=True)
+        except Exception as exc:  # noqa: BLE001
+            QMessageBox.warning(self, "Резервная копия", f"Не удалось создать:\n{exc}")
+            return
+        if path is None:
+            QMessageBox.warning(self, "Резервная копия", "Копия не создана.")
+            return
+        self.backup_hint.setText(f"Создана: {path}")
 
     # ------------------------------------------------------------------ #
     #  База данных

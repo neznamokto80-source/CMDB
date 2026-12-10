@@ -12,6 +12,7 @@ from datetime import datetime
 
 from db.connection import Database
 from repositories.base import VersionedRepository
+from repositories.kit import KitRepository
 from repositories.links import LinkRepository
 from repositories.user_equipment import UserEquipmentRepository
 
@@ -32,6 +33,7 @@ class EquipmentService:
         self.repo = self.repo_class(database, lenient_codes)
         self.links = LinkRepository(database)
         self.user_links = UserEquipmentRepository(database)
+        self.kit = KitRepository(database)
 
     # --- запись -------------------------------------------------------
     def create(self, entity: dict, user: str | None = None) -> int:
@@ -50,13 +52,18 @@ class EquipmentService:
         assignments = self.user_links.detach_all_for_equipment(
             self.equipment_type, business_key, author
         )
-        if placements or assignments:
+        kit_links = self.kit.detach_all_for_device(
+            self.equipment_type, business_key, author
+        )
+        if placements or assignments or kit_links:
             logger.info(
-                "При удалении %s %s закрыто: размещений %s, выдач %s",
+                "При удалении %s %s закрыто: размещений %s, выдач %s, "
+                "связей комплекта %s",
                 self.equipment_type,
                 business_key,
                 placements,
                 assignments,
+                kit_links,
             )
         self.repo.soft_delete(business_key, author)
 
@@ -69,6 +76,7 @@ class EquipmentService:
         number = str(data.get(self.repo.key_field, business_key))
         data["placement"] = self.links.owner_of(self.equipment_type, number)
         data["users"] = self.user_links.users_of_device(self.equipment_type, number)
+        data["kit"] = self.kit.list_parts(self.equipment_type, number)
         return data
 
     def get_at(self, business_key: str, moment: str | datetime) -> dict | None:

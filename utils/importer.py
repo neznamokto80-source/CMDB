@@ -2,8 +2,9 @@
 Импорт данных из CSV, Excel и OpenDocument.
 
 Модуль не пишет в БД напрямую: строки проверяются теми же валидаторами, что и
-форма (repo.clean), затем создаются через сервис сущности. Поэтому правила
-ключа, статусов, ссылок и уникальности совпадают с ручным вводом.
+форма (repo.clean), затем создаются или обновляются через сервис сущности.
+Поэтому правила ключа, статусов, ссылок и уникальности совпадают с ручным
+вводом.
 
 Формат файла:
   * первая строка — заголовки: имя поля (code) или подпись («Код РМ»);
@@ -12,6 +13,10 @@
 
 Поддержаны файлы .csv, .txt, .xlsx, .xlsm и .ods. Для .ods внешняя
 библиотека не нужна: файл читается через zipfile и разбор XML.
+
+Если ключ строки уже есть в актуальных данных, строка может обновить запись
+(update_existing). В предпросмотре видно действие: создать, обновить,
+без изменений.
 """
 from __future__ import annotations
 
@@ -21,12 +26,21 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from xml.etree import ElementTree
 
+from utils.diff import diff_dicts
 from utils.errors import CmdbError, ValidationError
 from utils.fields import ENTITY_KEYS, FIELDS, Field, field_map
 from utils.validators import STATUS_LABELS
 
 # Заголовки, которые считаем пустыми при поиске колонок.
 _BOM = "\ufeff"
+
+#: Подписи действий строки в предпросмотре.
+ACTION_LABELS = {
+    "create": "Создать",
+    "update": "Обновить",
+    "same": "Без изменений",
+    "error": "Ошибка",
+}
 
 
 class ImportFileError(RuntimeError):
@@ -40,6 +54,11 @@ class ImportRow:
     number: int
     values: dict
     errors: list[str] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
+    #: create | update | same | error
+    action: str = "create"
+    #: Поля, которые изменятся при обновлении.
+    changes: dict = field(default_factory=dict)
 
     @property
     def key(self) -> str:
@@ -51,12 +70,18 @@ class ImportRow:
         """Строку можно загрузить."""
         return not self.errors
 
+    @property
+    def action_label(self) -> str:
+        """Подпись действия для предпросмотра."""
+        return ACTION_LABELS.get(self.action, self.action)
+
 
 @dataclass
 class ImportResult:
     """Итог загрузки."""
 
     imported: int = 0
+    updated: int = 0
     skipped: int = 0
     errors: list[str] = field(default_factory=list)
 
@@ -96,6 +121,12 @@ def _sniff_delimiter(sample: str) -> str:
 
 def _read_xlsx(path: Path) -> list[list]:
     """Читает первый лист .xlsx через openpyxl."""
+    sheets = _read_xlsx_sheets(path)
+    return sheets[0][1] if sheets else []
+
+
+def _read_xlsx_sheets(path: Path) -> list[tuple[str, list[list]]]:
+    """Читает все листы .xlsx: [(название листа, строки)]."""
     try:
         from openpyxl import load_workbook
     except ImportError as exc:
@@ -107,8 +138,11 @@ def _read_xlsx(path: Path) -> list[list]:
     except Exception as exc:  # noqa: BLE001 - openpyxl бросает разные ошибки
         raise ImportFileError(f"Не удалось прочитать Excel: {exc}") from exc
     try:
-        sheet = workbook.active
-        return [list(row) for row in sheet.iter_rows(values_only=True)]
+        result: list[tuple[str, list[list]]] = []
+        for sheet in workbook.worksheets:
+            rows = [list(row) for row in sheet.iter_rows(values_only=True)]
+            result.append((str(sheet.title or ""), rows))
+        return result
     finally:
         workbook.close()
 
@@ -134,22 +168,8 @@ def _ods_cell_text(cell) -> str:
     return ""
 
 
-def _read_ods(path: Path) -> list[list]:
-    """Читает первый лист .ods: это zip-архив с XML внутри."""
-    try:
-        with zipfile.ZipFile(str(path)) as archive:
-            content = archive.read("content.xml")
-    except (KeyError, zipfile.BadZipFile, OSError) as exc:
-        raise ImportFileError(f"Не удалось прочитать ODS: {exc}") from exc
-    try:
-        root = ElementTree.fromstring(content)
-    except ElementTree.ParseError as exc:
-        raise ImportFileError(f"Файл ODS повреждён: {exc}") from exc
-
-    sheet = root.find(f".//{{{_ODS_TABLE}}}table")
-    if sheet is None:
-        return []
-
+def _read_ods_sheet(sheet) -> list[list]:
+    """Строки одного листа ODS."""
     rows: list[list] = []
     for row in sheet.findall(f"{{{_ODS_TABLE}}}table-row"):
         cells: list = []
@@ -165,7 +185,6 @@ def _read_ods(path: Path) -> list[list]:
                 repeat = 1
             repeat = max(1, min(repeat, _ODS_MAX_REPEAT))
             value = _ods_cell_text(cell)
-            # Длинные повторы пустых ячеек в конце строки не нужны.
             if not value and repeat > 1:
                 repeat = 1
             cells.extend([value] * repeat)
@@ -185,24 +204,55 @@ def _read_ods(path: Path) -> list[list]:
     return rows
 
 
-def read_table(path: Path) -> list[list]:
-    """Читает файл в таблицу строк: CSV, TXT, XLSX, XLSM или ODS."""
+def _read_ods_sheets(path: Path) -> list[tuple[str, list[list]]]:
+    """Читает все листы .ods: это zip-архив с XML внутри."""
+    try:
+        with zipfile.ZipFile(str(path)) as archive:
+            content = archive.read("content.xml")
+    except (KeyError, zipfile.BadZipFile, OSError) as exc:
+        raise ImportFileError(f"Не удалось прочитать ODS: {exc}") from exc
+    try:
+        root = ElementTree.fromstring(content)
+    except ElementTree.ParseError as exc:
+        raise ImportFileError(f"Файл ODS повреждён: {exc}") from exc
+
+    sheets: list[tuple[str, list[list]]] = []
+    for sheet in root.iter(f"{{{_ODS_TABLE}}}table"):
+        title = str(sheet.get(f"{{{_ODS_TABLE}}}name") or f"Лист {len(sheets) + 1}")
+        sheets.append((title, _read_ods_sheet(sheet)))
+    return sheets
+
+
+def _read_ods(path: Path) -> list[list]:
+    """Читает первый лист .ods."""
+    sheets = _read_ods_sheets(path)
+    return sheets[0][1] if sheets else []
+
+
+def read_sheets(path: Path) -> list[tuple[str, list[list]]]:
+    """Читает все листы файла: [(название листа, строки)]."""
     path = Path(path)
     if not path.exists():
         raise ImportFileError(f"Файл не найден: {path}")
     suffix = path.suffix.lower()
     if suffix in (".xlsx", ".xlsm"):
-        return _read_xlsx(path)
+        return _read_xlsx_sheets(path)
     if suffix == ".ods":
-        return _read_ods(path)
+        return _read_ods_sheets(path)
     if suffix == ".xls":
         raise ImportFileError(
             "Старый формат .xls не поддержан. Сохраните файл как .xlsx, .ods или CSV."
         )
     if suffix in (".csv", ".txt"):
         rows, _encoding = _open_csv(path)
-        return rows
+        return [("", rows)]
     raise ImportFileError("Поддержаны файлы .csv, .xlsx и .ods")
+
+
+def read_table(path: Path) -> list[list]:
+    """Читает первый лист файла в таблицу строк."""
+    sheets = read_sheets(path)
+    return sheets[0][1] if sheets else []
 
 
 def map_columns(entity: str, headers: list) -> dict[str, int]:
@@ -212,17 +262,37 @@ def map_columns(entity: str, headers: list) -> dict[str, int]:
     Возвращает имя поля → номер колонки.
     """
     fields = FIELDS[entity]
-    by_label = {field.label.strip().casefold(): field.name for field in fields}
-    by_name = {field.name.casefold(): field.name for field in fields}
+    by_label = {_title(field.label): field.name for field in fields}
+    by_name = {_title(field.name): field.name for field in fields}
     mapping: dict[str, int] = {}
     for index, header in enumerate(headers):
         text = _clean_header(header)
         if not text:
             continue
-        name = by_label.get(text.casefold()) or by_name.get(text.casefold())
+        name = by_label.get(_title(text)) or by_name.get(_title(text))
         if name and name not in mapping:
             mapping[name] = index
     return mapping
+
+
+def _title(text: str) -> str:
+    """Нормализованный заголовок для сравнения.
+
+    Пробелы, точки и регистр не важны: «Инв. Номер» и «Инвентарный №»
+    приводятся к одной форме. Похожие буквы заменяются: латинская «C» и
+    русская «С» в заголовке не различаются.
+    """
+    text = str(text or "").replace(_BOM, "").strip().casefold()
+    text = text.replace("ё", "е")
+    for source, target in (
+        ("c", "с"), ("a", "а"), ("e", "е"), ("o", "о"), ("p", "р"),
+        ("x", "х"), ("y", "у"), ("k", "к"), ("m", "м"), ("t", "т"),
+        ("h", "н"), ("b", "в"),
+    ):
+        text = text.replace(source, target)
+    for char in (".", ",", ":", ";", "№", "(", ")", "/", "\\", "_", "-"):
+        text = text.replace(char, " ")
+    return " ".join(text.split())
 
 
 def missing_required(entity: str, mapping: dict[str, int]) -> list[Field]:
@@ -235,8 +305,26 @@ def missing_required(entity: str, mapping: dict[str, int]) -> list[Field]:
     ]
 
 
+def detect_entity(headers: list) -> str:
+    """Подбирает сущность по заголовкам файла: угадывает раздел.
+
+    Раздел подходит, если в файле есть все обязательные поля. Из подходящих
+    берётся тот, где совпало больше колонок.
+    """
+    best = ""
+    best_score = 0
+    for entity in FIELDS:
+        mapping = map_columns(entity, headers)
+        if missing_required(entity, mapping):
+            continue
+        if len(mapping) > best_score:
+            best = entity
+            best_score = len(mapping)
+    return best
+
+
 def _cell(row: list, index: int) -> str:
-    """Значение ячейки строкой: None и пустые ячейки → ""."""
+    """Значение ячейки строкой: None и пустые ячейки → \"\"."""
     if index >= len(row):
         return ""
     value = row[index]
@@ -254,7 +342,7 @@ def _status_value(raw: str) -> str:
     for value, label in STATUS_LABELS.items():
         if folded in (value, label.casefold()):
             return value
-    return text  # неизвестное значение проверит валидатор
+    return text  # название из справочника проверит валидатор
 
 
 def _readable_error(exc: Exception) -> str:
@@ -269,21 +357,24 @@ def prepare_rows(
     headers: list,
     raw_rows: list[list],
     service,
+    mapping: dict[str, int] | None = None,
+    update_existing: bool = False,
 ) -> list[ImportRow]:
     """Проверяет строки файла и возвращает их с найденными ошибками.
 
-    Проверка трёх уровней:
+    Проверка:
       1. нет обязательного значения (колонка есть, ячейка пуста);
-      2. значение не проходит валидатор (код, IP, почта, число);
-      3. ключ повторяется в файле или уже есть в актуальных данных.
+      2. значение не проходит валидатор (код, IP, почта, число, статус);
+      3. ключ повторяется в файле;
+      4. ключ уже есть в БД: ошибка или обновление (update_existing).
     """
-    mapping = map_columns(entity, headers)
+    mapping = map_columns(entity, headers) if mapping is None else dict(mapping)
     key_field = ENTITY_KEYS[entity]
     fields = field_map(entity)
     required = [
         fields[name]
-        for name, field in fields.items()
-        if field.required or name == key_field
+        for name, field_item in fields.items()
+        if field_item.required or name == key_field
     ]
     result: list[ImportRow] = []
     seen: dict[str, int] = {}
@@ -302,37 +393,82 @@ def prepare_rows(
             if not str(values.get(field_item.name, "")).strip():
                 row.errors.append(f"«{field_item.label}»: поле обязательно")
 
-        if not row.errors:
-            try:
-                cleaned = service.repo.clean(values)
-            except ValidationError as exc:
-                row.errors.append(_readable_error(exc))
-            except CmdbError as exc:
-                row.errors.append(_readable_error(exc))
+        if row.errors:
+            row.action = "error"
+            result.append(row)
+            continue
+
+        try:
+            cleaned = service.repo.clean(values)
+        except (ValidationError, CmdbError) as exc:
+            row.errors.append(_readable_error(exc))
+            row.action = "error"
+            result.append(row)
+            continue
+
+        key = str(cleaned.get(key_field, ""))
+        row.values.update(cleaned)
+        row.values["__key__"] = key
+        if key in seen:
+            row.errors.append(
+                f"«{fields[key_field].label}» «{key}»: повтор в файле "
+                f"(строка {seen[key]})"
+            )
+            row.action = "error"
+            result.append(row)
+            continue
+        seen[key] = offset
+
+        current = service.get_current(key)
+        if current is None:
+            row.action = "create"
+        elif not update_existing:
+            row.errors.append(f"«{key}» уже есть в актуальных данных")
+            row.action = "error"
+        else:
+            changes = {
+                name: cleaned[name]
+                for name in values
+                if name in cleaned and name != key_field
+            }
+            diff = diff_dicts(current, {**current, **changes}, service.repo.columns)
+            if diff:
+                row.action = "update"
+                row.changes = {name: changes[name] for name in diff if name in changes}
             else:
-                row.values.update(cleaned)
-                key = str(cleaned.get(key_field, ""))
-                row.values["__key__"] = key
-                if key in seen:
-                    row.errors.append(
-                        f"«{fields[key_field].label}» «{key}»: повтор в файле "
-                        f"(строка {seen[key]})"
-                    )
-                else:
-                    seen[key] = offset
-                    if service.get_current(key) is not None:
-                        row.errors.append(f"«{key}» уже есть в актуальных данных")
+                row.action = "same"
         result.append(row)
     return result
 
 
-def apply_rows(service, rows: list[ImportRow]) -> ImportResult:
-    """Создаёт записи для строк без ошибок. Ошибки БД попадают в отчёт."""
+def apply_rows(
+    service, rows: list[ImportRow], update_existing: bool = False
+) -> ImportResult:
+    """Создаёт и обновляет записи для строк без ошибок."""
     outcome = ImportResult()
     for row in rows:
         if not row.ok:
             outcome.skipped += 1
             continue
+        if row.action == "same":
+            outcome.skipped += 1
+            continue
+        if row.action == "update":
+            if not update_existing:
+                outcome.skipped += 1
+                continue
+            try:
+                service.update(row.key, dict(row.changes))
+            except (ValidationError, CmdbError) as exc:
+                outcome.skipped += 1
+                outcome.errors.append(f"Строка {row.number}: {_readable_error(exc)}")
+            except Exception as exc:  # noqa: BLE001 - одна строка не должна рушить импорт
+                outcome.skipped += 1
+                outcome.errors.append(f"Строка {row.number}: {exc}")
+            else:
+                outcome.updated += 1
+            continue
+
         values = {k: v for k, v in row.values.items() if k != "__key__"}
         try:
             service.create(values)

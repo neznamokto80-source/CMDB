@@ -43,13 +43,17 @@ from ui.tabs.links_tab import LinksTab
 from ui.tabs.monitors_tab import MonitorsTab
 from ui.tabs.phones_tab import PhonesTab
 from ui.tabs.printers_tab import PrintersTab
+from ui.tabs.quality_tab import QualityTab
 from ui.tabs.search_tab import SearchTab
 from ui.tabs.settings_tab import SettingsTab
 from ui.tabs.statuses_tab import StatusesTab
 from ui.tabs.users_tab import UsersTab
+from ui.tabs.values_tab import ValuesTab
 from ui.tabs.workplaces_tab import WorkplacesTab
 from ui.themes import DEFAULT_THEME, THEMES
 from ui.widgets.status_bar import AppStatusBar
+from utils.export import ExportUnavailable, default_name, export_workbook
+from utils.fields import ENTITY_LABELS_PLURAL, FIELDS
 from utils.paths import app_dir
 from utils.startup import open_log
 
@@ -121,6 +125,8 @@ class MainWindow(QMainWindow):
         self.search_tab = SearchTab(self.services, self)
         self.statuses_tab = StatusesTab(self.services, self.config, self)
         self.audit_tab = AuditTab(self.services, self.config, self)
+        self.quality_tab = QualityTab(self.services, self.config, self)
+        self.values_tab = ValuesTab(self.services, self.config, self)
         self.settings_tab = SettingsTab(self.services, self.config, self)
         self.settings_tab.databaseChangeRequested.connect(
             self._on_database_change_requested
@@ -151,8 +157,10 @@ class MainWindow(QMainWindow):
         reference_sections = (
             (self.users_tab, "Пользователи"),
             (self.statuses_tab, "Статусы"),
+            (self.values_tab, "Значения"),
         )
         last_sections = (
+            (self.quality_tab, "Качество данных"),
             (self.audit_tab, "Журнал изменений"),
             (self.settings_tab, "Настройки"),
         )
@@ -194,6 +202,8 @@ class MainWindow(QMainWindow):
         self.statuses_tab.recordsChanged.connect(self._on_statuses_changed)
 
         self.search_tab.openRequested.connect(self.open_record)
+        self.quality_tab.openRequested.connect(self.open_record)
+        self.values_tab.recordsChanged.connect(self._on_values_changed)
 
     def _build_menu(self) -> None:
         menu_bar = self.menuBar()
@@ -219,6 +229,14 @@ class MainWindow(QMainWindow):
         import_action.setShortcut(QKeySequence("Ctrl+I"))
         import_action.triggered.connect(self.open_import)
         file_menu.addAction(import_action)
+
+        export_all_action = QAction("Экспорт всей базы в Excel…", self)
+        export_all_action.triggered.connect(self.export_all_excel)
+        file_menu.addAction(export_all_action)
+
+        restore_action = QAction("Восстановить из копии…", self)
+        restore_action.triggered.connect(self.restore_from_backup)
+        file_menu.addAction(restore_action)
 
         consistency_action = QAction("Проверка согласованности…", self)
         consistency_action.triggered.connect(self.run_consistency_check)
@@ -398,6 +416,8 @@ class MainWindow(QMainWindow):
         self.links_tab.refresh()
         self.statuses_tab.refresh()
         self.audit_tab.refresh()
+        self.quality_tab.refresh()
+        self.values_tab.refresh()
         self.settings_tab.refresh()
         self.refresh_counts()
         self.status.flash("Данные обновлены")
@@ -415,6 +435,15 @@ class MainWindow(QMainWindow):
         """После изменения данных: пересчёт и обновление журнала."""
         self.refresh_counts()
         self.audit_tab.refresh()
+        if hasattr(self, "quality_tab"):
+            self.quality_tab.refresh()
+
+    def _on_values_changed(self) -> None:
+        """Переименование в справочнике значений: обновляем разделы."""
+        for tab in self.entity_tabs:
+            tab.refresh()
+        self.quality_tab.refresh()
+        self.status.flash("Значения обновлены")
 
     def _on_statuses_changed(self) -> None:
         """Справочник статусов изменён: обновляем списки и подписи."""
@@ -475,6 +504,81 @@ class MainWindow(QMainWindow):
                 if getattr(tab, "ENTITY", None) == entity:
                     self.show_section(tab)
                     break
+
+    def export_all_excel(self) -> None:
+        """Вся база в одну книгу Excel: лист на раздел."""
+        from PyQt5.QtWidgets import QFileDialog
+
+        folder = self.config.export_dir
+        path, _filter = QFileDialog.getSaveFileName(
+            self,
+            "Экспорт всей базы в Excel",
+            str(folder / default_name("cmdb_all", "xlsx")),
+            "Excel (*.xlsx)",
+        )
+        if not path:
+            return
+        sheets: list[tuple[str, list[tuple[str, str]], list[dict]]] = []
+        for entity, fields in FIELDS.items():
+            service = self.services.entity_service(entity)
+            columns = [(field.name, field.label) for field in fields]
+            try:
+                rows = service.list_current("", "", None)
+            except Exception as exc:  # noqa: BLE001
+                QMessageBox.warning(self, "Экспорт", f"Раздел {entity} не прочитан: {exc}")
+                return
+            sheets.append((ENTITY_LABELS_PLURAL.get(entity, entity), columns, rows))
+        try:
+            total = export_workbook(Path(path), sheets)
+        except ExportUnavailable as exc:
+            QMessageBox.warning(self, "Экспорт", str(exc))
+            return
+        except OSError as exc:
+            QMessageBox.warning(self, "Экспорт", f"Не удалось записать файл:\n{exc}")
+            return
+        QMessageBox.information(self, "Экспорт", f"Готово. Строк: {total}. Файл: {path}")
+
+    def restore_from_backup(self) -> None:
+        """Восстановление БД из выбранной копии: копия становится текущей БД.
+
+        Файл копии копируется рядом с делом: текущая БД сначала сохраняется
+        как копия с меткой времени, чтобы восстановление можно было отменить.
+        """
+        from PyQt5.QtWidgets import QFileDialog
+        import shutil
+
+        start = str(self.config.backup_dir)
+        chosen, _filter = QFileDialog.getOpenFileName(
+            self,
+            "Восстановить базу из копии",
+            start,
+            "Резервные копии (*.db);;Все файлы (*)",
+        )
+        if not chosen:
+            return
+        source = Path(chosen).resolve()
+        target = Path(self.services.database.path).resolve()
+        if source == target:
+            QMessageBox.information(self, "Восстановление", "Эта база уже открыта.")
+            return
+        if QMessageBox.question(
+            self,
+            "Восстановить базу",
+            f"Заменить текущую базу копией\n{source.name}?\n\n"
+            "Текущая база сначала сохранится как копия. Приложение перезапустится.",
+        ) != QMessageBox.Yes:
+            return
+        try:
+            if target.exists():
+                keep = self.config.backup_dir
+                keep.mkdir(parents=True, exist_ok=True)
+                stamp = default_name("before_restore", "db")
+                shutil.copy2(target, keep / stamp)
+            shutil.copy2(source, target)
+        except OSError as exc:
+            QMessageBox.warning(self, "Восстановление", f"Не удалось восстановить:\n{exc}")
+            return
+        self._restart_with_database(target)
 
     def _export_current(self) -> None:
         """Экспорт в CSV текущего раздела."""

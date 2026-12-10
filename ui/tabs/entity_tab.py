@@ -8,13 +8,15 @@ QTableView с прокси-моделью для сортировки, эксп�
 """
 from __future__ import annotations
 
-from PyQt5.QtCore import Qt, pyqtSignal
+from PyQt5.QtCore import Qt, QUrl, pyqtSignal
+from PyQt5.QtGui import QDesktopServices
 from PyQt5.QtWidgets import (
     QAbstractItemView,
     QDialog,
     QFileDialog,
     QHBoxLayout,
     QHeaderView,
+    QInputDialog,
     QLabel,
     QMenu,
     QMessageBox,
@@ -26,6 +28,7 @@ from PyQt5.QtWidgets import (
 from PyQt5.QtCore import QSortFilterProxyModel
 
 from services import AppServices
+from ui.dialogs.bulk_edit_dialog import BulkEditDialog
 from ui.dialogs.card_dialog import CardDialog
 from ui.dialogs.history_dialog import HistoryDialog
 from ui.dialogs.import_dialog import ImportDialog
@@ -47,6 +50,7 @@ from utils.fields import (
     entity_status_scope,
     status_options,
 )
+from utils.labels import write_labels
 from utils.paths import app_dir
 from utils.timeutil import to_local_text
 from utils.validators import STATUS_LABELS
@@ -94,7 +98,15 @@ class EntityTab(QWidget):
         refresh_button = QPushButton("Обновить")
         refresh_button.setObjectName("secondary")
         refresh_button.clicked.connect(self.refresh)
+        self.save_filter_button = QPushButton("Сохранить условия")
+        self.save_filter_button.setObjectName("secondary")
+        self.save_filter_button.clicked.connect(self.save_filter)
+        self.filters_button = QPushButton("Мои условия")
+        self.filters_button.setObjectName("secondary")
+        self.filters_button.setMenu(self._build_filters_menu())
         hint_row = QHBoxLayout()
+        hint_row.addWidget(self.save_filter_button)
+        hint_row.addWidget(self.filters_button)
         hint_row.addStretch(1)
         hint_row.addWidget(refresh_button)
         root.addLayout(hint_row)
@@ -130,6 +142,16 @@ class EntityTab(QWidget):
         self.date_button.setObjectName("secondary")
         self.date_button.clicked.connect(self.open_at_date)
 
+        self.bulk_button = QPushButton("Изменить выбранные")
+        self.bulk_button.setObjectName("secondary")
+        self.bulk_button.setToolTip("Поставить одно значение нескольким записям")
+        self.bulk_button.clicked.connect(self.open_bulk_edit)
+
+        self.labels_button = QPushButton("Наклейки")
+        self.labels_button.setObjectName("secondary")
+        self.labels_button.setToolTip("Печать наклеек с инвентарными номерами")
+        self.labels_button.clicked.connect(self.print_labels)
+
         self.export_button = QPushButton("Экспорт")
         self.export_button.setObjectName("secondary")
         self.export_button.setMenu(self._build_export_menu())
@@ -139,9 +161,11 @@ class EntityTab(QWidget):
             self.import_button,
             self.card_button,
             self.edit_button,
+            self.bulk_button,
             self.delete_button,
             self.history_button,
             self.date_button,
+            self.labels_button,
             self.export_button,
         ):
             actions.addWidget(button)
@@ -157,7 +181,7 @@ class EntityTab(QWidget):
         self.view.setSortingEnabled(True)
         self.view.setAlternatingRowColors(True)
         self.view.setSelectionBehavior(QAbstractItemView.SelectRows)
-        self.view.setSelectionMode(QAbstractItemView.SingleSelection)
+        self.view.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self.view.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.view.verticalHeader().setVisible(False)
         self.view.horizontalHeader().setStretchLastSection(True)
@@ -228,6 +252,144 @@ class EntityTab(QWidget):
             f"{prefix}Показано {shown} из {total} актуальных записей. "
             "Архивные версии доступны в «Истории» выбранной записи."
         )
+
+    # ------------------------------------------------------------------ #
+    #  Массовая правка, условия, наклейки
+    # ------------------------------------------------------------------ #
+    def selected_keys(self) -> list[str]:
+        """Ключи всех выбранных строк."""
+        keys: list[str] = []
+        for index in self.view.selectionModel().selectedRows():
+            row = self.model.row_dict(self.proxy.mapToSource(index).row())
+            if row:
+                key = str(row.get(self.key_field, ""))
+                if key:
+                    keys.append(key)
+        return keys
+
+    def open_bulk_edit(self) -> None:
+        """Ставит одно значение всем выбранным записям."""
+        keys = self.selected_keys()
+        if not keys:
+            QMessageBox.information(
+                self,
+                "Массовая правка",
+                f"Выберите {ENTITY_LABELS[self.ENTITY].lower()} в таблице. "
+                "Можно выделить несколько строк: Ctrl или Shift.",
+            )
+            return
+        dialog = BulkEditDialog(self.ENTITY, self.fields, self.services, len(keys), self)
+        if dialog.exec_() != QDialog.Accepted:
+            return
+        result = dialog.result_value()
+        if result is None:
+            QMessageBox.information(self, "Массовая правка", "Введите значение.")
+            return
+        field_name, value = result
+        changed = 0
+        errors: list[str] = []
+        for key in keys:
+            try:
+                _row_id, updated = self.service.update(key, {field_name: value},
+                                                       self.services.user)
+            except CmdbError as exc:
+                errors.append(f"{key}: {exc}")
+                continue
+            if updated:
+                changed += 1
+        self.refresh()
+        self.recordsChanged.emit()
+        text = f"Изменено записей: {changed} из {len(keys)}."
+        if errors:
+            text += "\n\nОшибки:\n" + "\n".join(errors[:10])
+        QMessageBox.information(self, "Массовая правка", text)
+
+    def _saved_filters(self) -> list[dict]:
+        """Сохранённые условия этого раздела."""
+        if self.config is None:
+            return []
+        items = self.config.value("saved_filters", self.ENTITY, []) or []
+        return [item for item in items if isinstance(item, dict) and item.get("name")]
+
+    def _build_filters_menu(self) -> QMenu:
+        """Меню сохранённых условий."""
+        menu = QMenu(self)
+        menu.aboutToShow.connect(lambda: self._fill_filters_menu(menu))
+        return menu
+
+    def _fill_filters_menu(self, menu: QMenu) -> None:
+        """Перестраивает меню при открытии."""
+        menu.clear()
+        items = self._saved_filters()
+        if not items:
+            action = menu.addAction("Сохранённых условий нет")
+            action.setEnabled(False)
+            return
+        for item in items:
+            name = str(item["name"])
+            values = dict(item.get("values") or {})
+            action = menu.addAction(name)
+            action.triggered.connect(
+                lambda _checked=False, data=values: self._apply_saved_filter(data)
+            )
+        menu.addSeparator()
+        clear = menu.addAction("Сбросить условия")
+        clear.triggered.connect(self.filters.reset)
+
+    def save_filter(self) -> None:
+        """Сохраняет текущие условия под именем."""
+        values = self.filters.values()
+        if not values:
+            QMessageBox.information(
+                self, "Условия", "Сначала задайте хотя бы одно условие."
+            )
+            return
+        name, ok = QInputDialog.getText(
+            self, "Сохранить условия", "Название условий:"
+        )
+        name = str(name or "").strip()
+        if not ok or not name:
+            return
+        if self.config is None:
+            return
+        items = [item for item in self._saved_filters() if item.get("name") != name]
+        items.append({"name": name, "values": values})
+        self.config.set("saved_filters", self.ENTITY, items)
+        try:
+            self.config.save()
+        except OSError as exc:
+            QMessageBox.warning(self, "Условия", f"Не удалось сохранить:\n{exc}")
+            return
+        QMessageBox.information(self, "Условия", f"Условия «{name}» сохранены.")
+
+    def _apply_saved_filter(self, values: dict) -> None:
+        """Ставит сохранённые условия."""
+        self.filters.set_values(values)
+
+    def print_labels(self) -> None:
+        """Пишет HTML-страницу наклеек и открывает её в браузере."""
+        keys = set(self.selected_keys())
+        rows = [row for row in self.model.rows
+                if not keys or str(row.get(self.key_field, "")) in keys]
+        if not rows:
+            QMessageBox.information(self, "Наклейки", "Нет строк для печати.")
+            return
+        prepared = [
+            {
+                "number": str(row.get(self.key_field, "")),
+                "title": str(row.get("name") or row.get("model") or ""),
+                "serial": f"S/N {row.get('serial_no')}" if row.get("serial_no") else "",
+            }
+            for row in rows
+        ]
+        folder = self._export_folder()
+        path = folder / f"labels_{self.ENTITY}.html"
+        try:
+            write_labels(path, prepared, ENTITY_LABELS_PLURAL[self.ENTITY])
+        except OSError as exc:
+            QMessageBox.warning(self, "Наклейки", f"Не удалось записать файл:\n{exc}")
+            return
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
 
     def selected_key(self) -> str | None:
         """Бизнес-ключ выбранной строки."""

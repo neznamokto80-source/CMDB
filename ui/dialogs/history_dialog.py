@@ -73,8 +73,12 @@ class HistoryDialog(QDialog):
         self.at_date_button = QPushButton("Состояние на дату…")
         self.at_date_button.setObjectName("secondary")
         self.at_date_button.clicked.connect(self._show_at_date)
+        self.restore_button = QPushButton("Вернуть эту версию")
+        self.restore_button.setObjectName("primary")
+        self.restore_button.clicked.connect(self._restore)
         buttons_row.addWidget(self.compare_button)
         buttons_row.addWidget(self.at_date_button)
+        buttons_row.addWidget(self.restore_button)
         buttons_row.addStretch(1)
 
         close_box = QDialogButtonBox(QDialogButtonBox.Close, self)
@@ -87,6 +91,7 @@ class HistoryDialog(QDialog):
         if self.model.rowCount() == 0:
             self.compare_button.setEnabled(False)
             self.at_date_button.setEnabled(False)
+            self.restore_button.setEnabled(False)
 
     # ------------------------------------------------------------------ #
     #  Действия
@@ -119,6 +124,46 @@ class HistoryDialog(QDialog):
             parent=self,
         )
         dialog.exec_()
+
+    def _restore(self) -> None:
+        """Возвращает значения выбранной версии новой актуальной версией.
+
+        Версия не переписывается: создаётся новая с теми же значениями.
+        Поэтому история остаётся полной.
+        """
+        row = self._current_row()
+        if row < 0:
+            QMessageBox.information(self, "Выбор версии", "Выберите строку истории.")
+            return
+        version = self.model.row_dict(row) or {}
+        if not version.get("valid_to"):
+            QMessageBox.information(
+                self, "Возврат версии", "Эта версия уже актуальна."
+            )
+            return
+        moment = str(version.get("valid_from") or "")
+        if QMessageBox.question(
+            self,
+            "Вернуть версию",
+            f"Вернуть значения версии от {moment[:10]}?\n\n"
+            "Будет создана новая версия с этими значениями. История сохранится.",
+        ) != QMessageBox.Yes:
+            return
+
+        key_field = self.service.repo.key_field
+        changes = {
+            field.name: version.get(field.name)
+            for field in self.fields
+            if field.name != key_field and field.name in version
+        }
+        try:
+            self.service.update(self.key, changes)
+        except Exception as exc:  # noqa: BLE001 - показываем причину
+            QMessageBox.warning(self, "Не удалось вернуть", str(exc))
+            return
+        self.model.set_rows(self.service.get_history(self.key))
+        self.view.resizeColumnsToContents()
+        QMessageBox.information(self, "Возврат версии", "Значения вернулись.")
 
     def _show_at_date(self) -> None:
         """Открывает форму «состояние на дату»."""

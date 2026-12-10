@@ -50,6 +50,51 @@ def export_csv(
     return len(rows)
 
 
+def export_workbook(path: Path, sheets: list[tuple[str, list[tuple[str, str]], list[dict]]]) -> int:
+    """Пишет одну книгу Excel: листы по разделам. Возвращает число строк.
+
+    sheets — список (название листа, колонки, строки). Одинаковое
+    оформление с export_excel: жирный заголовок, закреплённая строка.
+    """
+    try:
+        from openpyxl import Workbook
+        from openpyxl.styles import Font, PatternFill
+        from openpyxl.utils import get_column_letter
+    except ImportError as exc:  # pragma: no cover - зависит от окружения
+        raise ExportUnavailable(
+            "Для Excel нужна библиотека openpyxl: pip install openpyxl"
+        ) from exc
+
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    workbook = Workbook()
+    workbook.remove(workbook.active)
+    header_font = Font(bold=True, color="FFFFFF")
+    header_fill = PatternFill("solid", fgColor="1E66F5")
+    total = 0
+
+    for title, columns, rows in sheets:
+        sheet = workbook.create_sheet((title or "Данные")[:31])
+        sheet.append([header for _name, header in columns])
+        for cell in sheet[1]:
+            cell.font = header_font
+            cell.fill = header_fill
+        for row in rows:
+            sheet.append([row.get(name) for name, _header in columns])
+        for index, (name, header) in enumerate(columns, start=1):
+            longest = len(str(header))
+            for row in rows:
+                longest = max(longest, len(_cell(row.get(name))))
+            sheet.column_dimensions[get_column_letter(index)].width = min(longest + 2, 60)
+        sheet.freeze_panes = "A2"
+        total += len(rows)
+
+    if not workbook.worksheets:
+        workbook.create_sheet("Данные")
+    workbook.save(str(path))
+    return total
+
+
 def export_excel(
     path: Path,
     columns: list[tuple[str, str]],

@@ -240,6 +240,27 @@ class FilterPanel(QGroupBox):
         self._last = {}
         self.filtersChanged.emit()
 
+    def set_values(self, values: dict) -> None:
+        """Ставит сохранённые условия и пересчитывает таблицу."""
+        self._timer.stop()
+        for field in self.fields:
+            combo = self.combos[field.name]
+            value = str(values.get(field.name) or "")
+            edit = combo.lineEdit()
+            combo.blockSignals(True)
+            if edit is not None:
+                edit.blockSignals(True)
+            if combo.isEditable():
+                combo.setEditText(value)
+            else:
+                index = combo.findData(value)
+                combo.setCurrentIndex(index if index >= 0 else 0)
+            if edit is not None:
+                edit.blockSignals(False)
+            combo.blockSignals(False)
+        self._last = self.values()
+        self.filtersChanged.emit()
+
     def focus_first(self) -> None:
         """Переводит фокус в первое поле поиска."""
         for field in self.fields:

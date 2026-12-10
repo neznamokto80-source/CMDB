@@ -1,13 +1,14 @@
 """
-Диалог импорта данных из CSV или Excel.
+Диалог импорта данных из CSV, Excel или ODS.
 
 Порядок работы:
-  1. выбрать сущность и файл;
-  2. увидеть предварительную проверку: какие строки загрузятся, а какие нет;
-  3. загрузить строки без ошибок.
+  1. выбрать раздел и файл (у книги можно выбрать лист);
+  2. проверить, какая колонка файла идёт в какое поле;
+  3. увидеть предварительную проверку и действие по строке;
+  4. загрузить: новые записи создаются, существующие обновляются.
 
-Строки с пустыми обязательными полями и с неверными значениями не грузятся.
-Перед загрузкой диалог предупреждает, сколько строк пропущено и почему.
+Сопоставление колонок запоминается для такого же набора заголовков.
+Кнопка «Все листы» загружает книгу целиком: раздел определяется по заголовкам.
 """
 from __future__ import annotations
 
@@ -17,9 +18,11 @@ from PyQt5.QtCore import Qt
 from PyQt5.QtGui import QColor
 from PyQt5.QtWidgets import (
     QAbstractItemView,
+    QCheckBox,
     QComboBox,
     QDialog,
     QFileDialog,
+    QGroupBox,
     QHBoxLayout,
     QHeaderView,
     QLabel,
@@ -31,19 +34,16 @@ from PyQt5.QtWidgets import (
 )
 
 from services import AppServices
-from utils.fields import (
-    ENTITY_KEYS,
-    ENTITY_LABELS_PLURAL,
-    FIELDS,
-)
+from utils.fields import ENTITY_KEYS, ENTITY_LABELS, ENTITY_LABELS_PLURAL, FIELDS
 from utils.importer import (
     ImportFileError,
     ImportRow,
     apply_rows,
+    detect_entity,
     map_columns,
     missing_required,
     prepare_rows,
-    read_table,
+    read_sheets,
 )
 from utils.paths import app_dir
 
@@ -52,7 +52,7 @@ PREVIEW_LIMIT = 300
 
 
 class ImportDialog(QDialog):
-    """Импорт CSV/Excel с проверкой обязательных полей и предпросмотром."""
+    """Импорт CSV/Excel/ODS с проверкой и предпросмотром."""
 
     def __init__(
         self,
@@ -69,10 +69,12 @@ class ImportDialog(QDialog):
         self.config = config
         self.rows: list[ImportRow] = []
         self.path: Path | None = None
+        self.sheets: list[tuple[str, list[list]]] = []
         self.imported = 0
+        self.mapping_combos: dict[str, QComboBox] = {}
 
-        self.setWindowTitle("Импорт данных из CSV или Excel")
-        self.resize(980, 620)
+        self.setWindowTitle("Импорт данных из CSV, Excel или ODS")
+        self.resize(1080, 720)
         self._build_ui(entity)
         self._update_summary()
 
@@ -91,7 +93,7 @@ class ImportDialog(QDialog):
             self.entity_combo.addItem(ENTITY_LABELS_PLURAL[name], name)
         if entity in FIELDS:
             self.entity_combo.setCurrentIndex(self.entity_combo.findData(entity))
-        self.entity_combo.currentIndexChanged.connect(self._reload)
+        self.entity_combo.currentIndexChanged.connect(self._entity_changed)
         top.addWidget(self.entity_combo)
 
         self.path_label = QLabel("Файл не выбран")
@@ -104,13 +106,38 @@ class ImportDialog(QDialog):
         top.addWidget(self.choose_button)
         root.addLayout(top)
 
+        sheet_row = QHBoxLayout()
+        sheet_row.addWidget(QLabel("Лист:"))
+        self.sheet_combo = QComboBox(self)
+        self.sheet_combo.setMinimumWidth(220)
+        self.sheet_combo.currentIndexChanged.connect(self._reload)
+        sheet_row.addWidget(self.sheet_combo)
+        self.sheet_combo.setEnabled(False)
+        sheet_row.addStretch(1)
+        root.addLayout(sheet_row)
+
         self.hint = QLabel(
-            "Первая строка файла — заголовки: подписи полей («Код РМ») или их "
-            "имена (code). Обязательные поля нельзя оставлять пустыми."
+            "Первая строка — заголовки. Ниже выберите, какая колонка файла "
+            "идёт в какое поле. Обязательные поля отмечены «*»."
         )
         self.hint.setObjectName("hint")
         self.hint.setWordWrap(True)
         root.addWidget(self.hint)
+
+        self.mapping_group = QGroupBox("Сопоставление колонок")
+        self.mapping_layout = QVBoxLayout(self.mapping_group)
+        self.mapping_layout.setContentsMargins(12, 8, 12, 8)
+        self.mapping_group.setVisible(False)
+        root.addWidget(self.mapping_group)
+
+        options = QHBoxLayout()
+        self.update_box = QCheckBox(
+            "Обновлять существующие записи (совпадение по ключу)"
+        )
+        self.update_box.toggled.connect(self._recompute)
+        options.addWidget(self.update_box)
+        options.addStretch(1)
+        root.addLayout(options)
 
         self.table = QTableWidget(self)
         self.table.setAlternatingRowColors(True)
@@ -125,6 +152,14 @@ class ImportDialog(QDialog):
         root.addWidget(self.summary)
 
         buttons = QHBoxLayout()
+        self.all_button = QPushButton("Загрузить все листы…")
+        self.all_button.setObjectName("secondary")
+        self.all_button.setEnabled(False)
+        self.all_button.setToolTip(
+            "Определить раздел по заголовкам каждого листа и загрузить книгу целиком"
+        )
+        self.all_button.clicked.connect(self.load_all_sheets)
+        buttons.addWidget(self.all_button)
         buttons.addStretch(1)
         self.load_button = QPushButton("Загрузить")
         self.load_button.setObjectName("primary")
@@ -139,7 +174,7 @@ class ImportDialog(QDialog):
         root.addLayout(buttons)
 
     # ------------------------------------------------------------------ #
-    #  Чтение и проверка
+    #  Чтение файла
     # ------------------------------------------------------------------ #
     def choose_file(self) -> None:
         """Выбор файла и сразу предварительная проверка."""
@@ -155,55 +190,199 @@ class ImportDialog(QDialog):
             return
         self.path = Path(path)
         self.path_label.setText(str(self.path))
+        try:
+            self.sheets = read_sheets(self.path)
+        except ImportFileError as exc:
+            self.sheets = []
+            self.sheet_combo.clear()
+            QMessageBox.critical(self, "Импорт", str(exc))
+            self._update_summary()
+            return
+        self.sheet_combo.blockSignals(True)
+        self.sheet_combo.clear()
+        for index, (title, rows) in enumerate(self.sheets):
+            name = title or f"Лист {index + 1}"
+            self.sheet_combo.addItem(f"{name} ({max(0, len(rows) - 1)} строк)", index)
+        self.sheet_combo.blockSignals(False)
+        self.sheet_combo.setEnabled(len(self.sheets) > 1)
+        self.all_button.setEnabled(len(self.sheets) > 1)
+        self.sheet_combo.setCurrentIndex(0)
         self._reload()
 
     def _entity(self) -> str:
         return str(self.entity_combo.currentData())
 
+    def _entity_changed(self) -> None:
+        """Смена раздела: заново строит сопоставление и проверку."""
+        self._reload()
+
+    def _sheet_rows(self) -> list[list]:
+        index = self.sheet_combo.currentData()
+        if index is None or index >= len(self.sheets):
+            return []
+        return self.sheets[int(index)][1]
+
+    def _headers(self) -> list:
+        rows = self._sheet_rows()
+        return list(rows[0]) if rows else []
+
     def _reload(self) -> None:
-        """Перечитывает файл при смене файла или раздела."""
+        """Перечитывает лист при смене файла, листа или раздела."""
         self.rows = []
         self.imported = 0
-        if self.path is None:
+        table = self._sheet_rows()
+        if not table:
+            self.mapping_group.setVisible(False)
+            self.mapping_combos = {}
             self._update_summary()
-            return
-        try:
-            table = read_table(self.path)
-        except ImportFileError as exc:
-            self.rows = []
-            self._update_summary()
-            QMessageBox.critical(self, "Импорт", str(exc))
+            if self.path is not None:
+                QMessageBox.warning(self, "Импорт", "Лист пустой.")
             return
 
+        headers = list(table[0])
+        entity = self._entity()
+        mapping = self._saved_mapping(entity, headers)
+        if not mapping:
+            mapping = map_columns(entity, headers)
+        self._build_mapping(entity, headers, mapping)
+        self._recompute()
+
+    # ------------------------------------------------------------------ #
+    #  Сопоставление колонок
+    # ------------------------------------------------------------------ #
+    def _mapping_signature(self, headers: list) -> str:
+        return "|".join(str(header or "").strip().casefold() for header in headers)
+
+    def _saved_mapping(self, entity: str, headers: list) -> dict[str, int]:
+        """Сопоставление, сохранённое для такого же набора заголовков."""
+        if self.config is None:
+            return {}
+        stored = self.config.value("import_mapping", entity, {}) or {}
+        saved = stored.get(self._mapping_signature(headers)) if isinstance(stored, dict) else None
+        if not isinstance(saved, dict):
+            return {}
+        mapping: dict[str, int] = {}
+        for field, title in saved.items():
+            for index, header in enumerate(headers):
+                if str(header or "").strip() == str(title):
+                    mapping[str(field)] = index
+                    break
+        return mapping
+
+    def _save_mapping(self, entity: str, headers: list, mapping: dict[str, int]) -> None:
+        """Запоминает сопоставление для этого набора заголовков."""
+        if self.config is None or not mapping:
+            return
+        stored = self.config.value("import_mapping", entity, {}) or {}
+        if not isinstance(stored, dict):
+            stored = {}
+        stored[self._mapping_signature(headers)] = {
+            name: str(headers[index]) for name, index in mapping.items()
+        }
+        self.config.set("import_mapping", entity, stored)
+        try:
+            self.config.save()
+        except OSError:
+            pass  # сопоставление — удобство, а не данные
+
+    def _build_mapping(self, entity: str, headers: list, mapping: dict[str, int]) -> None:
+        """Строит список «поле — колонка файла»."""
+        while self.mapping_layout.count():
+            item = self.mapping_layout.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.hide()
+                widget.setParent(None)
+                widget.deleteLater()
+        row_widget = QTableWidget(len(FIELDS[entity]), 2, self.mapping_group)
+        row_widget.setHorizontalHeaderLabels(["Поле", "Колонка файла"])
+        row_widget.verticalHeader().setVisible(False)
+        row_widget.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        row_widget.setSelectionMode(QAbstractItemView.NoSelection)
+        row_widget.horizontalHeader().setStretchLastSection(True)
+        row_widget.setMaximumHeight(230)
+        self.mapping_combos = {}
+
+        for row, field in enumerate(FIELDS[entity]):
+            caption = field.label + (" *" if field.required else "")
+            row_widget.setItem(row, 0, QTableWidgetItem(caption))
+            combo = QComboBox(row_widget)
+            combo.addItem("— нет —", -1)
+            for index, header in enumerate(headers):
+                text = str(header or "").strip()
+                if text:
+                    combo.addItem(text, index)
+            index = mapping.get(field.name)
+            position = combo.findData(index) if index is not None else 0
+            combo.setCurrentIndex(position if position >= 0 else 0)
+            combo.currentIndexChanged.connect(self._mapping_changed)
+            self.mapping_combos[field.name] = combo
+            row_widget.setCellWidget(row, 1, combo)
+
+        row_widget.resizeColumnsToContents()
+        row_widget.setColumnWidth(1, max(220, row_widget.columnWidth(1)))
+        self.mapping_layout.addWidget(row_widget)
+        self.mapping_group.setVisible(True)
+
+    def _current_mapping(self) -> dict[str, int]:
+        """Текущее сопоставление из формы."""
+        mapping: dict[str, int] = {}
+        for name, combo in self.mapping_combos.items():
+            index = int(combo.currentData())
+            if index >= 0:
+                mapping[name] = index
+        return mapping
+
+    def _mapping_changed(self) -> None:
+        """Пользователь поменял колонку: пересчитываем проверку и запоминаем."""
+        self._save_mapping(self._entity(), self._headers(), self._current_mapping())
+        self._recompute()
+
+    # ------------------------------------------------------------------ #
+    #  Проверка и таблица
+    # ------------------------------------------------------------------ #
+    def _recompute(self) -> None:
+        """Проверяет строки листа с текущими настройками."""
+        table = self._sheet_rows()
         if not table:
             self.rows = []
+            self._fill_table(self._entity(), [], {})
             self._update_summary()
-            QMessageBox.warning(self, "Импорт", "Файл пустой.")
             return
-
-        headers = table[0]
         entity = self._entity()
-        mapping = map_columns(entity, headers)
-        missing = missing_required(entity, mapping)
-        self.rows = prepare_rows(entity, headers, table, self.services.entity_service(entity))
+        headers = list(table[0])
+        mapping = self._current_mapping()
+        self.rows = prepare_rows(
+            entity,
+            headers,
+            table,
+            self.services.entity_service(entity),
+            mapping=mapping,
+            update_existing=self.update_box.isChecked(),
+        )
         self._fill_table(entity, headers, mapping)
         self._update_summary()
 
+        missing = missing_required(entity, mapping)
         if missing:
             names = ", ".join(f"«{field.label}»" for field in missing)
-            QMessageBox.warning(
-                self,
-                "Нет обязательных колонок",
-                f"В файле нет колонок обязательных полей: {names}.\n\n"
-                "Проверьте заголовки. Строки без этих данных загрузить нельзя.",
+            self.hint.setText(
+                f"В файле не выбраны обязательные колонки: {names}. "
+                "Укажите их в сопоставлении."
             )
+        else:
+            self.hint.setText(
+                "Первая строка — заголовки. Ниже выберите, какая колонка файла "
+                "идёт в какое поле. Обязательные поля отмечены «*»."
+            )
+        self.all_button.setEnabled(len(self.sheets) > 1)
 
     def _fill_table(self, entity: str, headers: list, mapping: dict[str, int]) -> None:
         """Показывает строки файла и результат проверки."""
         key_field = ENTITY_KEYS[entity]
         columns = [("__row__", "Строка"), ("__key__", "Ключ")]
         columns += [(field.name, field.label) for field in FIELDS[entity]]
-        columns.append(("__status__", "Проверка"))
+        columns.append(("__status__", "Действие"))
 
         self.table.clear()
         self.table.setColumnCount(len(columns))
@@ -225,10 +404,18 @@ class ImportDialog(QDialog):
                     cell.setBackground(QColor("#f38ba8"))
                 self.table.setItem(row_index, column, cell)
 
-            check = QTableWidgetItem(
-                "Готово" if row.ok else "; ".join(row.errors)
-            )
-            if not row.ok:
+            if row.ok:
+                check = QTableWidgetItem(row.action_label)
+                if row.action == "same":
+                    check.setForeground(QColor("#a6adc8"))
+                elif row.action == "update":
+                    check.setForeground(QColor("#89b4fa"))
+                    if row.changes:
+                        check.setToolTip(
+                            "Изменится: " + ", ".join(sorted(row.changes))
+                        )
+            else:
+                check = QTableWidgetItem("Ошибка: " + "; ".join(row.errors))
                 check.setForeground(QColor("#f38ba8"))
             self.table.setItem(row_index, len(columns) - 1, check)
 
@@ -246,11 +433,15 @@ class ImportDialog(QDialog):
         total = len(self.rows)
         bad = sum(1 for row in self.rows if not row.ok)
         good = total - bad
+        creates = sum(1 for row in self.rows if row.ok and row.action == "create")
+        updates = sum(1 for row in self.rows if row.ok and row.action == "update")
+        same = sum(1 for row in self.rows if row.ok and row.action == "same")
         if total == 0:
             text = "Выберите файл, чтобы проверить данные."
         else:
             text = (
-                f"Строк в файле: {total}. Готово к загрузке: {good}. "
+                f"Строк в листе: {total}. Создать: {creates}. "
+                f"Обновить: {updates}. Без изменений: {same}. "
                 f"С ошибками: {bad}."
             )
             if total > PREVIEW_LIMIT:
@@ -259,7 +450,26 @@ class ImportDialog(QDialog):
                 text += " Строки с ошибками не будут загружены."
         self.summary.setText(text)
         self.summary.setObjectName("hint")
-        self.load_button.setEnabled(good > 0)
+        self.load_button.setEnabled(good > 0 and creates + updates > 0)
+
+    def _report(self, result, title: str = "Импорт завершён") -> None:
+        """Показывает итог загрузки."""
+        text = (
+            f"Создано записей: {result.imported}.\n"
+            f"Обновлено записей: {result.updated}.\n"
+            f"Пропущено: {result.skipped}."
+        )
+        if result.errors:
+            text += "\n\nПервые ошибки:\n" + "\n".join(result.errors[:10])
+        box = QMessageBox(self)
+        box.setWindowTitle(title)
+        box.setIcon(
+            QMessageBox.Information
+            if result.imported or result.updated
+            else QMessageBox.Warning
+        )
+        box.setText(text)
+        box.exec_()
 
     def load_data(self) -> None:
         """Загружает строки без ошибок после подтверждения."""
@@ -269,8 +479,7 @@ class ImportDialog(QDialog):
             QMessageBox.warning(
                 self,
                 "Импорт",
-                "Нет строк без ошибок. Заполните обязательные поля в файле "
-                "и выберите его снова.",
+                "Нет строк без ошибок. Проверьте сопоставление колонок и данные.",
             )
             return
         if bad:
@@ -283,17 +492,85 @@ class ImportDialog(QDialog):
             if answer != QMessageBox.Yes:
                 return
 
-        result = apply_rows(self.services.entity_service(self._entity()), self.rows)
-        self.imported = result.imported
-        text = f"Загружено строк: {result.imported}.\nПропущено: {result.skipped}."
-        if result.errors:
-            text += "\n\nПервые ошибки:\n" + "\n".join(result.errors[:10])
-        box = QMessageBox(self)
-        box.setWindowTitle("Импорт завершён")
-        box.setIcon(QMessageBox.Information if result.imported else QMessageBox.Warning)
-        box.setText(text)
-        box.exec_()
-        if result.imported:
+        self._save_mapping(self._entity(), self._headers(), self._current_mapping())
+        result = apply_rows(
+            self.services.entity_service(self._entity()),
+            self.rows,
+            update_existing=self.update_box.isChecked(),
+        )
+        self.imported = result.imported + result.updated
+        self._report(result)
+        if self.imported:
             self.accept()
         else:
-            self._reload()
+            self._recompute()
+
+    def load_all_sheets(self) -> None:
+        """Загружает все листы книги: раздел определяется по заголовкам."""
+        if len(self.sheets) < 2:
+            return
+        plan: list[tuple[str, str, list[ImportRow]]] = []
+        skipped: list[str] = []
+        for title, table in self.sheets:
+            if not table or not any(str(cell or "").strip() for cell in table[0]):
+                continue
+            headers = list(table[0])
+            entity = detect_entity(headers)
+            if not entity:
+                skipped.append(title or "лист без названия")
+                continue
+            rows = prepare_rows(
+                entity,
+                headers,
+                table,
+                self.services.entity_service(entity),
+                update_existing=self.update_box.isChecked(),
+            )
+            plan.append((title, entity, rows))
+
+        if not plan:
+            QMessageBox.warning(
+                self,
+                "Все листы",
+                "Не удалось определить раздел ни для одного листа. "
+                "Загрузите лист по одному с ручным сопоставлением колонок.",
+            )
+            return
+
+        lines = [
+            f"{title or 'Лист'}: {ENTITY_LABELS_PLURAL[entity]} — строк "
+            f"{sum(1 for row in rows if row.ok)}"
+            for title, entity, rows in plan
+        ]
+        if skipped:
+            lines.append("Пропущены: " + ", ".join(skipped))
+        if QMessageBox.question(
+            self,
+            "Загрузить все листы",
+            "Будут загружены листы:\n" + "\n".join(lines) + "\n\nПродолжить?",
+        ) != QMessageBox.Yes:
+            return
+
+        created = updated = failed = 0
+        errors: list[str] = []
+        for title, entity, rows in plan:
+            result = apply_rows(
+                self.services.entity_service(entity),
+                rows,
+                update_existing=self.update_box.isChecked(),
+            )
+            created += result.imported
+            updated += result.updated
+            failed += result.skipped
+            errors.extend(f"{title}: {error}" for error in result.errors[:3])
+        box = QMessageBox(self)
+        box.setWindowTitle("Все листы")
+        box.setIcon(QMessageBox.Information if created or updated else QMessageBox.Warning)
+        text = f"Создано: {created}.\nОбновлено: {updated}.\nПропущено: {failed}."
+        if errors:
+            text += "\n\n" + "\n".join(errors[:10])
+        box.setText(text)
+        box.exec_()
+        if created or updated:
+            self.imported = created + updated
+            self.accept()

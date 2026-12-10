@@ -132,6 +132,8 @@ class VersionedRepository:
                 result[name] = validators.validate_ip(raw, name)
             elif field.kind == "mac":
                 result[name] = validators.validate_mac(raw, name)
+            elif field.kind == "date":
+                result[name] = validators.normalize_date(raw, name, field.label)
             elif field.kind == "int":
                 result[name] = validators.validate_positive_int(
                     raw, name, field.label, max_value=1_000_000

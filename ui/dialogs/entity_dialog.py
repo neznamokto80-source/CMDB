@@ -17,16 +17,18 @@ from __future__ import annotations
 
 import logging
 
-from PyQt5.QtCore import QRegExp
+from PyQt5.QtCore import QDate, QRegExp
 from PyQt5.QtGui import QRegExpValidator
 from PyQt5.QtWidgets import (
     QComboBox,
+    QDateEdit,
     QDialog,
     QDialogButtonBox,
     QFormLayout,
     QGroupBox,
     QHBoxLayout,
     QInputDialog,
+    QLabel,
     QMessageBox,
     QToolButton,
     QVBoxLayout,
@@ -51,6 +53,20 @@ from utils.validators import STATUS_LABELS
 logger = logging.getLogger(__name__)
 
 
+def _parse_date_value(value) -> QDate | None:
+    """2021, dd.mm.yyyy или ISO → дата; иначе None."""
+    text = str(value or "").strip()
+    if not text:
+        return None
+    if text.isdigit() and len(text) == 4:
+        return QDate(int(text), 1, 1)
+    for fmt in ("dd.MM.yyyy", "yyyy-MM-dd"):
+        parsed = QDate.fromString(text[:10], fmt)
+        if parsed.isValid():
+            return parsed
+    return None
+
+
 class EntityDialog(QDialog):
     """Форма сущности: создание или новая версия существующей записи."""
 
@@ -66,6 +82,7 @@ class EntityDialog(QDialog):
         self.widgets: dict[str, QWidget] = {}
         self.pickers: dict[str, QToolButton] = {}
         self.missing = False
+        self._opened_valid_from = ""
         self._values_filled = False
 
         label = ENTITY_LABELS[self.ENTITY]
@@ -111,6 +128,12 @@ class EntityDialog(QDialog):
         self.buttons.button(QDialogButtonBox.Cancel).setText("Отмена")
         self.buttons.accepted.connect(self.accept)
         self.buttons.rejected.connect(self.reject)
+        # Подсказка про дату: календарь открывается стрелкой у поля.
+        if any(field.kind == "date" for field in self.fields):
+            note = QLabel("Дату можно выбрать в календаре или ввести: 10.12.2026 или год (2021).")
+            note.setObjectName("hint")
+            note.setWordWrap(True)
+            self.main_layout.addWidget(note)
         self.main_layout.addWidget(self.buttons)
 
     def _with_picker(self, field: Field, widget: QWidget) -> QWidget:
@@ -138,6 +161,16 @@ class EntityDialog(QDialog):
 
     def _make_widget(self, field: Field) -> QWidget:
         """Создаёт виджет поля по его описанию."""
+        if field.kind == "date":
+            # Календарь: дата как дата. Пустое значение — 01.01.2000.
+            edit = QDateEdit()
+            edit.setCalendarPopup(True)
+            edit.setDisplayFormat("dd.MM.yyyy")
+            edit.setSpecialValueText("Не указана")
+            edit.setMinimumDate(QDate(2000, 1, 1))
+            edit.setDate(QDate(2000, 1, 1))
+            edit.setToolTip(field.hint or "Выберите дату или оставьте пустой")
+            return edit
         if field.kind == "combo":
             # Список статусов — из справочника, только для этого объекта.
             combo = QComboBox()
@@ -234,7 +267,7 @@ class EntityDialog(QDialog):
             return
         self._values_filled = True
         for field in self.fields:
-            if field.name == self.key_field() or field.kind in ("combo", "reference"):
+            if field.name == self.key_field() or field.kind in ("combo", "reference", "date"):
                 continue
             widget = self.widgets[field.name]
             if not isinstance(widget, QComboBox):
@@ -369,6 +402,11 @@ class EntityDialog(QDialog):
         if not value:
             return
         widget = self.widgets[name]
+        if isinstance(widget, QDateEdit):
+            parsed = _parse_date_value(value)
+            if parsed is not None:
+                widget.setDate(parsed)
+            return
         if isinstance(widget, QComboBox) and not widget.isEditable():
             index = widget.findData(value)
             if index >= 0:
@@ -383,6 +421,10 @@ class EntityDialog(QDialog):
     #  Данные
     # ------------------------------------------------------------------ #
     def _load(self, key: str) -> None:
+        # Запоминаем версию, с которой открыта форма (блокировка правки).
+        record = self.service.get_current(key)
+        self._opened_valid_from = str(record.get("valid_from") or "") if record else ""
+
         data = self.service.get_current(key)
         if data is None:
             self.missing = True
@@ -395,7 +437,13 @@ class EntityDialog(QDialog):
         for field in self.fields:
             widget = self.widgets[field.name]
             value = data.get(field.name)
-            if isinstance(widget, QComboBox) and not widget.isEditable():
+            if isinstance(widget, QDateEdit):
+                parsed = _parse_date_value(value)
+                if parsed is not None:
+                    widget.setDate(parsed)
+                else:
+                    widget.setDate(QDate(2000, 1, 1))
+            elif isinstance(widget, QComboBox) and not widget.isEditable():
                 # Статус по умолчанию — active, справочное поле — пусто.
                 default = "active" if field.kind == "combo" else ""
                 index = widget.findData(value if value is not None else default)
@@ -422,7 +470,10 @@ class EntityDialog(QDialog):
         result: dict = {}
         for field in self.fields:
             widget = self.widgets[field.name]
-            if isinstance(widget, QComboBox):
+            if isinstance(widget, QDateEdit):
+                text = widget.text().strip()
+                result[field.name] = "" if text == "Не указана" else text
+            elif isinstance(widget, QComboBox):
                 if widget.isEditable():
                     result[field.name] = widget.currentText().strip()
                 else:
@@ -441,6 +492,17 @@ class EntityDialog(QDialog):
 
         data = self.values()
         try:
+            if self.key and getattr(self, "_opened_valid_from", ""):
+                # Кто-то изменил запись, пока форма была открыта.
+                fresh = self.service.get_current(self.key)
+                if fresh and str(fresh.get("valid_from") or "") != self._opened_valid_from:
+                    QMessageBox.warning(
+                        self,
+                        "Запись изменилась",
+                        "Эту запись уже изменил другой пользователь. "
+                        "Закройте форму и откройте её заново.",
+                    )
+                    return False
             if self.key:
                 self.service.update(self.key, data, self.services.user)
             else:

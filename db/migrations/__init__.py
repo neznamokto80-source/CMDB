@@ -10,6 +10,7 @@
 Версия 6 — служебный статус «Удалён» и пометка удалённых строк справочника.
 Версия 7 — реквизиты учётных таблиц: серийный номер у всей техники, кабинет,
 ФИО, КЕ, профиль, даты и вывод из эксплуатации; MAC-адрес убран.
+Версия 8 — комплект техники: аксессуары закрепляются за системным блоком.
 
 Каждый шаг — либо SQL-текст, либо функция(conn). Функции нужны там, где
 решение зависит от состояния БД: добавить колонку только при её отсутствии,
@@ -23,7 +24,7 @@ from typing import Callable
 
 logger = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 
 
 def current_version(conn: sqlite3.Connection) -> int:
@@ -306,6 +307,32 @@ def _migrate_v7(conn: sqlite3.Connection) -> None:
             )
 
 
+#: Комплект техники (аксессуары основного устройства).
+_SCHEMA_V8_KIT = """
+CREATE TABLE IF NOT EXISTS equipment_kit (
+    row_id        INTEGER PRIMARY KEY AUTOINCREMENT,
+    device_type   TEXT NOT NULL
+                  CHECK (device_type IN ('pc','laptop','printer','monitor','phone')),
+    device_no     TEXT NOT NULL,
+    part_type     TEXT NOT NULL
+                  CHECK (part_type IN ('pc','laptop','printer','monitor','phone')),
+    part_no       TEXT NOT NULL,
+    comment       TEXT,
+    valid_from    TEXT NOT NULL,
+    valid_to      TEXT,
+    created_by    TEXT NOT NULL,
+    CHECK (valid_to IS NULL OR valid_to > valid_from)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_kit_part
+    ON equipment_kit(part_type, part_no) WHERE valid_to IS NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS ux_kit_pair
+    ON equipment_kit(device_type, device_no, part_type, part_no)
+    WHERE valid_to IS NULL;
+CREATE INDEX IF NOT EXISTS ix_kit_device
+    ON equipment_kit(device_type, device_no, valid_from DESC);
+"""
+
+
 MIGRATIONS: dict[int, str | Callable[[sqlite3.Connection], None]] = {
     2: _migrate_v2,
     3: _SCHEMA_V3_STATUSES,
@@ -313,6 +340,7 @@ MIGRATIONS: dict[int, str | Callable[[sqlite3.Connection], None]] = {
     5: _migrate_v5,
     6: _migrate_v6,
     7: _migrate_v7,
+    8: _SCHEMA_V8_KIT,
 }
 
 

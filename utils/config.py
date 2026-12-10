@@ -37,6 +37,7 @@ DEFAULTS: dict = {
         "retries": 3,
         "backup_on_start": True,
         "backup_keep": 7,
+        "backup_dir": "data/backup",
     },
     "logging": {
         "dir": "logs",
@@ -72,6 +73,10 @@ DEFAULTS: dict = {
     "user": {
         "current_user": "",
     },
+    # Сохранённые условия фильтра: раздел → [{name, values}].
+    "saved_filters": {},
+    # Сопоставление колонок файла с полями: подпись заголовков → поле.
+    "import_mapping": {},
 }
 
 # Таймауты блокировок SQLite по режиму работы.
@@ -133,6 +138,12 @@ class AppConfig:
         raw = Path(str(self.value("logging", "dir", "logs")))
         base = raw if raw.is_absolute() else app_dir() / raw
         return base if is_writable(base) else (self.local_dir or user_data_dir()) / "logs"
+
+    @property
+    def backup_dir(self) -> Path:
+        """Каталог резервных копий."""
+        raw = Path(str(self.value("database", "backup_dir", "data/backup")))
+        return raw if raw.is_absolute() else app_dir() / raw
 
     @property
     def export_dir(self) -> Path:

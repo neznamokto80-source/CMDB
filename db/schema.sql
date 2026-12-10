@@ -317,5 +317,30 @@ CREATE TABLE IF NOT EXISTS attribute_values (
 CREATE UNIQUE INDEX IF NOT EXISTS ux_attribute_values
     ON attribute_values(entity, field, value);
 
--- 13. Версия схемы --------------------------------------------------------
+-- 13. Комплект техники ------------------------------------------------
+-- Аксессуар закреплён за системным блоком или ноутбуком: монитор, принтер,
+-- телефон. Аксессуар входит в один комплект; у устройства много аксессуаров.
+CREATE TABLE IF NOT EXISTS equipment_kit (
+    row_id        INTEGER PRIMARY KEY AUTOINCREMENT,
+    device_type   TEXT NOT NULL
+                  CHECK (device_type IN ('pc','laptop','printer','monitor','phone')),
+    device_no     TEXT NOT NULL,
+    part_type     TEXT NOT NULL
+                  CHECK (part_type IN ('pc','laptop','printer','monitor','phone')),
+    part_no       TEXT NOT NULL,
+    comment       TEXT,
+    valid_from    TEXT NOT NULL,
+    valid_to      TEXT,
+    created_by    TEXT NOT NULL,
+    CHECK (valid_to IS NULL OR valid_to > valid_from)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_kit_part
+    ON equipment_kit(part_type, part_no) WHERE valid_to IS NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS ux_kit_pair
+    ON equipment_kit(device_type, device_no, part_type, part_no)
+    WHERE valid_to IS NULL;
+CREATE INDEX IF NOT EXISTS ix_kit_device
+    ON equipment_kit(device_type, device_no, valid_from DESC);
+
+-- 14. Версия схемы --------------------------------------------------------
 CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL);

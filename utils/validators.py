@@ -183,6 +183,40 @@ def validate_text(value: str, field: str, label: str, max_len: int = 200,
     return text
 
 
+def normalize_date(value: str, field: str, label: str) -> str | None:
+    """Дата в едином виде: год «2021» или «2021-12-10».
+
+    Принимаются записи «2021», «2021-12-10» и «10.12.2021». Так даты
+    сортируются и фильтруются одинаково, а старые данные не портятся.
+    """
+    text = (value or "").strip()
+    if not text:
+        return None
+    if re.fullmatch(r"\d{4}", text):
+        return text
+    match = re.fullmatch(r"(\d{2})[.\-](\d{2})[.\-](\d{4})", text)
+    if match:
+        day, month, year = match.groups()
+        try:
+            datetime(int(year), int(month), int(day))
+        except ValueError as exc:
+            raise ValidationError(
+                field, f"{label}: такой даты нет — проверьте день и месяц"
+            ) from exc
+        return f"{year}-{month}-{day}"
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", text):
+        try:
+            datetime.strptime(text, "%Y-%m-%d")
+        except ValueError as exc:
+            raise ValidationError(
+                field, f"{label}: такой даты нет — проверьте день и месяц"
+            ) from exc
+        return text
+    raise ValidationError(
+        field, f"{label}: укажите год (2021) или дату (10.12.2021)"
+    )
+
+
 def validate_ip(value: str, field: str = "ip") -> str | None:
     """IPv4-адрес через ipaddress (пустое значение допустимо)."""
     text = (value or "").strip()

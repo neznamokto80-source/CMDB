@@ -370,20 +370,26 @@ class Database:
             raise
 
     # --- обслуживание -------------------------------------------------
-    def backup(self, dest_dir: Path, keep: int = 7) -> Path | None:
+    def backup(self, dest_dir: Path, keep: int = 7, force: bool = False) -> Path | None:
         """Резервная копия БД: не чаще одного раза в день.
 
         При работе нескольких пользователей ежедневная копия достаточна,
         а копирование на каждый запуск только нагружало бы сеть.
+        force=True — копия создаётся сразу (кнопка «Создать копию сейчас»).
         """
         dest_dir = Path(dest_dir)
         dest_dir.mkdir(parents=True, exist_ok=True)
         today = datetime.now().strftime("%Y%m%d")
         existing = sorted(dest_dir.glob(f"cmdb_{today}_*.db"))
-        if existing:
+        if existing and not force:
             return existing[-1]
 
-        dest = dest_dir / f"cmdb_{today}_{datetime.now():%H%M%S}.db"
+        stamp = datetime.now().strftime("%H%M%S")
+        dest = dest_dir / f"cmdb_{today}_{stamp}.db"
+        suffix = 1
+        while dest.exists():
+            dest = dest_dir / f"cmdb_{today}_{stamp}_{suffix}.db"
+            suffix += 1
         target = sqlite3.connect(str(dest))
         try:
             self.connection().backup(target)
