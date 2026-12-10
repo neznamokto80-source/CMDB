@@ -1,5 +1,5 @@
 """
-Импорт данных из CSV и Excel.
+Импорт данных из CSV, Excel и OpenDocument.
 
 Модуль не пишет в БД напрямую: строки проверяются теми же валидаторами, что и
 форма (repo.clean), затем создаются через сервис сущности. Поэтому правила
@@ -9,12 +9,17 @@
   * первая строка — заголовки: имя поля (code) или подпись («Код РМ»);
   * остальные строки — данные;
   * обязательные поля без значения дают ошибку строки, строка не грузится.
+
+Поддержаны файлы .csv, .txt, .xlsx, .xlsm и .ods. Для .ods внешняя
+библиотека не нужна: файл читается через zipfile и разбор XML.
 """
 from __future__ import annotations
 
 import csv
+import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
+from xml.etree import ElementTree
 
 from utils.errors import CmdbError, ValidationError
 from utils.fields import ENTITY_KEYS, FIELDS, Field, field_map
@@ -108,22 +113,96 @@ def _read_xlsx(path: Path) -> list[list]:
         workbook.close()
 
 
+# Пространства имён OpenDocument.
+_ODS_TABLE = "urn:oasis:names:tc:opendocument:xmlns:table:1.0"
+_ODS_TEXT = "urn:oasis:names:tc:opendocument:xmlns:text:1.0"
+_ODS_OFFICE = "urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+#: Предел повторов ячеек и строк: в ODS пустые хвосты повторяются тысячи раз.
+_ODS_MAX_REPEAT = 200
+
+
+def _ods_cell_text(cell) -> str:
+    """Текст ячейки ODS: абзацы, иначе значение числа или даты."""
+    parts = ["".join(node.itertext()) for node in cell.findall(f"{{{_ODS_TEXT}}}p")]
+    text = "\n".join(part for part in parts if part).strip()
+    if text:
+        return text
+    for name in ("value", "date-value", "time-value", "boolean-value"):
+        value = cell.get(f"{{{_ODS_OFFICE}}}{name}")
+        if value:
+            return value
+    return ""
+
+
+def _read_ods(path: Path) -> list[list]:
+    """Читает первый лист .ods: это zip-архив с XML внутри."""
+    try:
+        with zipfile.ZipFile(str(path)) as archive:
+            content = archive.read("content.xml")
+    except (KeyError, zipfile.BadZipFile, OSError) as exc:
+        raise ImportFileError(f"Не удалось прочитать ODS: {exc}") from exc
+    try:
+        root = ElementTree.fromstring(content)
+    except ElementTree.ParseError as exc:
+        raise ImportFileError(f"Файл ODS повреждён: {exc}") from exc
+
+    sheet = root.find(f".//{{{_ODS_TABLE}}}table")
+    if sheet is None:
+        return []
+
+    rows: list[list] = []
+    for row in sheet.findall(f"{{{_ODS_TABLE}}}table-row"):
+        cells: list = []
+        for cell in list(row):
+            if cell.tag not in (
+                f"{{{_ODS_TABLE}}}table-cell",
+                f"{{{_ODS_TABLE}}}covered-table-cell",
+            ):
+                continue
+            try:
+                repeat = int(cell.get(f"{{{_ODS_TABLE}}}number-columns-repeated", "1"))
+            except ValueError:
+                repeat = 1
+            repeat = max(1, min(repeat, _ODS_MAX_REPEAT))
+            value = _ods_cell_text(cell)
+            # Длинные повторы пустых ячеек в конце строки не нужны.
+            if not value and repeat > 1:
+                repeat = 1
+            cells.extend([value] * repeat)
+        while cells and cells[-1] == "":
+            cells.pop()
+        try:
+            row_repeat = int(row.get(f"{{{_ODS_TABLE}}}number-rows-repeated", "1"))
+        except ValueError:
+            row_repeat = 1
+        row_repeat = max(1, min(row_repeat, _ODS_MAX_REPEAT))
+        if not cells:
+            row_repeat = 1
+        rows.extend([list(cells)] * row_repeat)
+
+    while rows and not any(str(value).strip() for value in rows[-1]):
+        rows.pop()
+    return rows
+
+
 def read_table(path: Path) -> list[list]:
-    """Читает файл в таблицу строк. Поддержаны .csv, .txt, .xlsx, .xlsm."""
+    """Читает файл в таблицу строк: CSV, TXT, XLSX, XLSM или ODS."""
     path = Path(path)
     if not path.exists():
         raise ImportFileError(f"Файл не найден: {path}")
     suffix = path.suffix.lower()
     if suffix in (".xlsx", ".xlsm"):
         return _read_xlsx(path)
+    if suffix == ".ods":
+        return _read_ods(path)
     if suffix == ".xls":
         raise ImportFileError(
-            "Старый формат .xls не поддержан. Сохраните файл как .xlsx или CSV."
+            "Старый формат .xls не поддержан. Сохраните файл как .xlsx, .ods или CSV."
         )
     if suffix in (".csv", ".txt"):
         rows, _encoding = _open_csv(path)
         return rows
-    raise ImportFileError("Поддержаны файлы .csv и .xlsx")
+    raise ImportFileError("Поддержаны файлы .csv, .xlsx и .ods")
 
 
 def map_columns(entity: str, headers: list) -> dict[str, int]:

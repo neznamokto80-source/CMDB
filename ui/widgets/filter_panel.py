@@ -9,8 +9,9 @@
 ограничивает.
 
 Список пересчитывается после паузы ввода и сразу после очистки поля, так что
-удаление значения возвращает записи. Панель сворачивается до строки заголовка
-и отдаёт место таблице — так же, как журнал в BO_API.
+удаление значения возвращает записи. Панель свёрнута по умолчанию и
+разворачивается флажком; место отдаётся таблице — как у журнала в BO_API.
+Сквозной поиск по всем разделам — отдельный пункт меню слева «Поиск».
 """
 from __future__ import annotations
 
@@ -63,6 +64,9 @@ class FilterPanel(QGroupBox):
 
         self._build_ui()
         self.reload_values()
+        # По умолчанию панель свёрнута: таблица получает больше места.
+        # Развернуть можно флажком «Свернуть» в заголовке.
+        self.collapse_box.setChecked(True)
 
     # ------------------------------------------------------------------ #
     #  Построение
@@ -74,7 +78,7 @@ class FilterPanel(QGroupBox):
 
         head = QHBoxLayout()
         head.setSpacing(8)
-        self.title_label = QLabel("ПОИСК")
+        self.title_label = QLabel("ФИЛЬТРЫ")
         self.title_label.setObjectName("filter_title")
         head.addWidget(self.title_label)
         head.addStretch(1)
@@ -153,6 +157,16 @@ class FilterPanel(QGroupBox):
             self.setMaximumHeight(self.sizeHint().height())
         else:
             self.setMaximumHeight(_UNLIMITED_HEIGHT)
+
+    def showEvent(self, event) -> None:  # noqa: N802 - имя из Qt
+        """Уточняет высоту свёрнутой панели после её показа.
+
+        До показа стили ещё не применены, и размер строки заголовка меньше
+        настоящего — иначе флажок «Свернуть» обрезался бы.
+        """
+        super().showEvent(event)
+        if self.is_collapsed():
+            self.setMaximumHeight(self.sizeHint().height())
 
     # ------------------------------------------------------------------ #
     #  Значения и выбор

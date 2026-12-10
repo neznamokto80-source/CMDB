@@ -10,13 +10,15 @@ class ComputersModel(DictTableModel):
 
     COLUMNS = (
         Column("inventory_no", "Инвентарный №", 140),
+        Column("name", "Название ПК", 160),
         Column("model", "Модель", 200),
         Column("cpu", "Процессор", 160),
         Column("ram_gb", "ОЗУ, ГБ", 80),
         Column("disk_gb", "Диск, ГБ", 90),
         Column("os", "ОС", 140),
         Column("ip", "IP-адрес", 120),
-        Column("mac", "MAC-адрес", 150),
+        Column("serial_no", "Серийный №", 150),
+        Column("cabinet", "Кабинет", 100),
         Column("status", "Статус", 100, "status"),
         Column("valid_from", "Действует с", 150, "datetime"),
     )

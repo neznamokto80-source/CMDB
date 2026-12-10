@@ -53,8 +53,6 @@ def _value_text(field_kind: str, value) -> str:
         return "—"
     if field_kind == "status":
         return STATUS_LABELS.get(str(value), str(value))
-    if field_kind == "int":
-        return f"{value} ГБ"
     return str(value)
 
 
@@ -77,6 +75,11 @@ def _clear(layout: QVBoxLayout) -> None:
         item = layout.takeAt(0)
         widget = item.widget()
         if widget is not None:
+            # deleteLater не скрывает виджет сразу: старая таблица оставалась
+            # поверх новой, и свежие данные не были видны. Убираем со страницы
+            # сразу, затем освобождаем память.
+            widget.hide()
+            widget.setParent(None)
             widget.deleteLater()
         child = item.layout()
         if child is not None:

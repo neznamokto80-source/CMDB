@@ -148,7 +148,8 @@ class ImportDialog(QDialog):
             self,
             "Файл для импорта",
             start,
-            "Таблицы (*.csv *.xlsx *.xlsm *.txt);;CSV (*.csv);;Excel (*.xlsx)",
+            "Таблицы (*.csv *.xlsx *.xlsm *.ods *.txt);;CSV (*.csv);;"
+            "Excel (*.xlsx *.xlsm);;OpenDocument (*.ods)",
         )
         if not path:
             return

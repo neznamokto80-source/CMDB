@@ -13,6 +13,8 @@ class UsersModel(DictTableModel):
         Column("fio", "ФИО", 220),
         Column("position", "Должность", 180),
         Column("department", "Подразделение", 170),
+        Column("cabinet", "Кабинет (КБ)", 110),
+        Column("ke", "КЕ", 60),
         Column("phone", "Телефон", 130),
         Column("email", "Почта", 180),
         Column("status", "Статус", 100, "status"),

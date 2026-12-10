@@ -1,6 +1,6 @@
 # Модель данных
 
-База SQLite, схема версии 6. Все сущности версионные: строка — версия,
+База SQLite, схема версии 7. Все сущности версионные: строка — версия,
 действовавшая в интервале `[valid_from, valid_to)`. `valid_to IS NULL` —
 актуальная версия.
 
@@ -61,29 +61,36 @@
 | `position`, `department` | нет | текст до 120 |
 | `phone` | нет | цифры, `+ ( ) -`, минимум 5 цифр |
 | `email` | нет | адрес почты |
+| `cabinet`, `ke`, `profile_url` | нет | кабинет (КБ), номер КЕ, ссылка на профиль |
 | `status` | да | статус записи |
 
 ### computers — ПК
 
-`inventory_no` (3–32, заглавные), `model`, `cpu`, `ram_gb`, `disk_gb`,
-`os`, `ip`, `mac`, `status`. Числа больше нуля.
+`inventory_no` (3–32, заглавные, с цифрой), `name`, `model`, `cpu`,
+`ram_gb`, `disk_gb`, `os`, `ip`, `serial_no`, `owner`, `cabinet`,
+`profile_url`, `manufacture_date`, `inventory_date`, `ke`,
+`decommissioned_on`, `status`. Числа больше нуля. MAC-адреса больше нет.
 
 ### laptops — ноутбуки
 
-Те же поля, что у ПК, плюс `serial_no`. Ключ — `inventory_no`.
+Те же поля, что у ПК. Ключ — `inventory_no`.
 
 ### printers — принтеры
 
-`inventory_no`, `model`, `ip`, `cartridge_model`, `status`.
+`inventory_no`, `name`, `model`, `host_name`, `manufacture_date`,
+`location`, `cabinet`, `ip`, `web_url`, `serial_no`, `page_count`,
+`inventory_date`, `cartridge_model`, `decommissioned_on`, `status`.
 
 ### monitors — мониторы
 
-`inventory_no`, `model`, `diagonal` (дюймы, больше нуля), `serial_no`,
-`status`.
+`inventory_no`, `name`, `model`, `diagonal` (дюймы, больше нуля),
+`cabinet`, `manufacture_date`, `owner`, `serial_no`, `ke`,
+`decommissioned_on`, `status`.
 
 ### phones — телефоны
 
-`inventory_no`, `model`, `phone_number`, `imei` (15 цифр), `status`.
+`inventory_no`, `model`, `phone_number`, `imei` (15 цифр), `serial_no`,
+`cabinet`, `decommissioned_on`, `status`.
 
 ## Связи
 

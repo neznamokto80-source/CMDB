@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import csv
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -142,6 +143,39 @@ def test_reads_xlsx(tmp_path):
     table = read_table(path)
     assert table[0] == ["Логин", "ФИО"]
     assert table[1][0] == "sidorov"
+
+
+def test_reads_ods(tmp_path):
+    """OpenDocument читается без внешних библиотек."""
+    content = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<office:document-content '
+        'xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" '
+        'xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0" '
+        'xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0">'
+        "<office:body><office:spreadsheet><table:table table:name=\"Лист1\">"
+        "<table:table-row>"
+        "<table:table-cell><text:p>Логин</text:p></table:table-cell>"
+        "<table:table-cell><text:p>ФИО</text:p></table:table-cell>"
+        "</table:table-row>"
+        "<table:table-row>"
+        "<table:table-cell><text:p>sidorov</text:p></table:table-cell>"
+        "<table:table-cell><text:p>Сидоров Сидор</text:p></table:table-cell>"
+        '<table:table-cell table:number-columns-repeated="20"/>'
+        "</table:table-row>"
+        "</table:table></office:spreadsheet></office:body></office:document-content>"
+    )
+    path = tmp_path / "users.ods"
+    with zipfile.ZipFile(str(path), "w") as archive:
+        archive.writestr(
+            "mimetype", "application/vnd.oasis.opendocument.spreadsheet"
+        )
+        archive.writestr("content.xml", content)
+
+    table = read_table(path)
+    assert table[0] == ["Логин", "ФИО"]
+    assert table[1][0] == "sidorov"
+    assert table[1][1] == "Сидоров Сидор"
 
 
 def test_unsupported_file(tmp_path):

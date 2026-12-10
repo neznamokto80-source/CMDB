@@ -54,8 +54,8 @@ python build_exe.py --clean    # только очистка dist/ и build/
 Публикация в GitHub Releases — только скриптом:
 
 ```bash
-python tools/publish_release.py --tag v2.3.0 --notes ChangeLog.md
-python tools/publish_release.py --tag v2.3.0 --check   # проверить релиз
+python tools/publish_release.py --tag v2.4.0 --notes ChangeLog.md
+python tools/publish_release.py --tag v2.4.0 --check   # проверить релиз
 ```
 
 Скрипт загружает файл через `gh release upload`, затем скачивает его обратно

@@ -31,10 +31,13 @@ class AppServices:
         user: str = "",
         lenient_codes: bool = False,
         table_limit: int = 500,
+        config=None,
     ):
         self.database = database
         self.user = user or "system"
         self.table_limit = int(table_limit)
+        # Настройки приложения: формы берут из них префикс номера записи.
+        self.config = config
 
         self.workplaces = WorkplaceService(database, self.user, lenient_codes)
         self.users = UserService(database, self.user, lenient_codes)

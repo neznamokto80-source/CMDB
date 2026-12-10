@@ -44,6 +44,7 @@ from ui.tabs.monitors_tab import MonitorsTab
 from ui.tabs.phones_tab import PhonesTab
 from ui.tabs.printers_tab import PrintersTab
 from ui.tabs.search_tab import SearchTab
+from ui.tabs.settings_tab import SettingsTab
 from ui.tabs.statuses_tab import StatusesTab
 from ui.tabs.users_tab import UsersTab
 from ui.tabs.workplaces_tab import WorkplacesTab
@@ -120,6 +121,10 @@ class MainWindow(QMainWindow):
         self.search_tab = SearchTab(self.services, self)
         self.statuses_tab = StatusesTab(self.services, self.config, self)
         self.audit_tab = AuditTab(self.services, self.config, self)
+        self.settings_tab = SettingsTab(self.services, self.config, self)
+        self.settings_tab.databaseChangeRequested.connect(
+            self._on_database_change_requested
+        )
 
         self.entity_tabs = (
             self.workplaces_tab,
@@ -147,7 +152,10 @@ class MainWindow(QMainWindow):
             (self.users_tab, "Пользователи"),
             (self.statuses_tab, "Статусы"),
         )
-        last_sections = ((self.audit_tab, "Журнал изменений"),)
+        last_sections = (
+            (self.audit_tab, "Журнал изменений"),
+            (self.settings_tab, "Настройки"),
+        )
 
         def add_item(title: str, widget: QWidget, parent: QTreeWidgetItem | None = None):
             """Добавляет пункт меню и ставит раздел в стек."""
@@ -195,6 +203,11 @@ class MainWindow(QMainWindow):
         switch_db_action.setShortcut(QKeySequence("Ctrl+D"))
         switch_db_action.triggered.connect(self.open_database_dialog)
         file_menu.addAction(switch_db_action)
+
+        settings_action = QAction("Настройки…", self)
+        settings_action.setShortcut(QKeySequence("Ctrl+,"))
+        settings_action.triggered.connect(self.open_settings)
+        file_menu.addAction(settings_action)
         file_menu.addSeparator()
 
         export_action = QAction("Экспорт текущей вкладки в CSV…", self)
@@ -202,7 +215,7 @@ class MainWindow(QMainWindow):
         export_action.triggered.connect(self._export_current)
         file_menu.addAction(export_action)
 
-        import_action = QAction("Импорт из CSV или Excel…", self)
+        import_action = QAction("Импорт из CSV, Excel или ODS…", self)
         import_action.setShortcut(QKeySequence("Ctrl+I"))
         import_action.triggered.connect(self.open_import)
         file_menu.addAction(import_action)
@@ -313,6 +326,30 @@ class MainWindow(QMainWindow):
             return
         self._restart_with_database(target)
 
+    def open_settings(self) -> None:
+        """Открывает раздел «Настройки»: база данных и префиксы номеров."""
+        self.show_section(self.settings_tab)
+        self.settings_tab.refresh()
+
+    def _on_database_change_requested(self, path: str) -> None:
+        """Смена файла БД из настроек: сохраняет путь и перезапускает окно."""
+        answer = QMessageBox.question(
+            self,
+            "Смена базы данных",
+            f"Открыть базу\n{path}\nи перезапустить приложение?",
+        )
+        if answer != QMessageBox.Yes:
+            return
+        self.config.set("database", "path", path)
+        try:
+            self.config.save()
+        except OSError as exc:
+            QMessageBox.warning(
+                self, "Смена базы", f"Не удалось сохранить настройку:\n{exc}"
+            )
+            return
+        self._restart_with_database(Path(path))
+
     def _restart_with_database(self, path: Path) -> None:
         """Запускает новый экземпляр с другой БД и закрывает текущее окно."""
         if getattr(sys, "frozen", False):
@@ -361,6 +398,7 @@ class MainWindow(QMainWindow):
         self.links_tab.refresh()
         self.statuses_tab.refresh()
         self.audit_tab.refresh()
+        self.settings_tab.refresh()
         self.refresh_counts()
         self.status.flash("Данные обновлены")
 
@@ -427,7 +465,7 @@ class MainWindow(QMainWindow):
         self.search_tab.focus_search()
 
     def open_import(self) -> None:
-        """Импорт из CSV или Excel. Раздел — тот, что открыт в списке слева."""
+        """Импорт из CSV, Excel или ODS. Раздел — тот, что открыт слева."""
         current = self.current_section()
         entity = getattr(current, "ENTITY", None)
         dialog = ImportDialog(self.services, self.config, entity=entity, parent=self)

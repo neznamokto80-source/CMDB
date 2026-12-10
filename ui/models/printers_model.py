@@ -10,8 +10,11 @@ class PrintersModel(DictTableModel):
 
     COLUMNS = (
         Column("inventory_no", "Инвентарный №", 140),
+        Column("name", "Название принтера", 180),
         Column("model", "Модель", 220),
         Column("ip", "IP-адрес", 130),
+        Column("serial_no", "Серийный №", 150),
+        Column("cabinet", "Кабинет", 100),
         Column("cartridge_model", "Картридж", 140),
         Column("status", "Статус", 100, "status"),
         Column("valid_from", "Действует с", 150, "datetime"),

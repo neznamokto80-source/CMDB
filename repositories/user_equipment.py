@@ -123,18 +123,28 @@ class UserEquipmentRepository:
         return [dict(row) for row in rows]
 
     def users_of_workplace(self, workplace_code: str) -> list[dict]:
-        """Пользователи, которым выдана техника этого рабочего места."""
+        """Выдачи, относящиеся к рабочему месту.
+
+        В список входят две группы: техника, размещённая на этом РМ (кто бы
+        её ни получил), и вся техника ответственного за РМ. Иначе выдача,
+        сделанная из карточки РМ, не была бы видна: устройство может ещё не
+        стоять на этом рабочем месте.
+        """
+        code = (workplace_code or "").strip().upper()
         rows = self.db.query(
             "SELECT ue.row_id, ue.user_login, ue.equipment_type, ue.equipment_no,"
             " ue.relation, u.fio"
             " FROM user_equipment ue"
-            " JOIN workplace_equipment e"
-            "   ON e.equipment_type = ue.equipment_type"
-            "  AND e.equipment_no = ue.equipment_no AND e.valid_to IS NULL"
             " LEFT JOIN users u ON u.login = ue.user_login AND u.valid_to IS NULL"
-            " WHERE ue.valid_to IS NULL AND e.workplace_code = ?"
+            " WHERE ue.valid_to IS NULL"
+            "   AND (ue.user_login = (SELECT user_login FROM workplaces"
+            "                           WHERE code = ? AND valid_to IS NULL)"
+            "     OR EXISTS (SELECT 1 FROM workplace_equipment e"
+            "                 WHERE e.equipment_type = ue.equipment_type"
+            "                   AND e.equipment_no = ue.equipment_no"
+            "                   AND e.workplace_code = ? AND e.valid_to IS NULL))"
             " ORDER BY ue.user_login, ue.equipment_no",
-            ((workplace_code or "").strip().upper(),),
+            (code, code),
         )
         return [dict(row) for row in rows]
 

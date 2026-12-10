@@ -37,11 +37,27 @@ SEARCH_COLUMNS: tuple[tuple[str, str], ...] = (
 
 # Поля техники для поиска: сущность → заголовок и список колонок.
 DEVICE_SEARCH: dict[str, tuple[str, tuple[str, ...]]] = {
-    "computers": ("ПК", ("inventory_no", "model", "cpu", "os", "ip", "mac")),
-    "laptops": ("Ноутбук", ("inventory_no", "model", "cpu", "os", "ip", "mac", "serial_no")),
-    "printers": ("Принтер", ("inventory_no", "model", "ip", "cartridge_model")),
-    "monitors": ("Монитор", ("inventory_no", "model", "serial_no")),
-    "phones": ("Телефон", ("inventory_no", "model", "phone_number", "imei")),
+    "computers": (
+        "ПК",
+        ("inventory_no", "name", "model", "cpu", "os", "ip", "serial_no", "owner"),
+    ),
+    "laptops": (
+        "Ноутбук",
+        ("inventory_no", "name", "model", "cpu", "os", "ip", "serial_no", "owner"),
+    ),
+    "printers": (
+        "Принтер",
+        ("inventory_no", "name", "model", "host_name", "ip", "serial_no",
+         "cartridge_model"),
+    ),
+    "monitors": (
+        "Монитор",
+        ("inventory_no", "name", "model", "serial_no", "owner"),
+    ),
+    "phones": (
+        "Телефон",
+        ("inventory_no", "model", "phone_number", "imei", "serial_no"),
+    ),
 }
 
 
@@ -141,8 +157,6 @@ class SearchService:
                 details.append(str(row["model"]))
             if "ip" in keys and row["ip"]:
                 details.append(f"IP {row['ip']}")
-            if "mac" in keys and row["mac"]:
-                details.append(str(row["mac"]))
             if "ram_gb" in keys and row["ram_gb"]:
                 details.append(f"ОЗУ {row['ram_gb']} ГБ")
             if "disk_gb" in keys and row["disk_gb"]:
@@ -155,6 +169,8 @@ class SearchService:
                 details.append(f"{row['diagonal']}\"")
             if "serial_no" in keys and row["serial_no"]:
                 details.append(f"S/N {row['serial_no']}")
+            if "cabinet" in keys and row["cabinet"]:
+                details.append(f"каб. {row['cabinet']}")
             if "phone_number" in keys and row["phone_number"]:
                 details.append(str(row["phone_number"]))
             if "imei" in keys and row["imei"]:

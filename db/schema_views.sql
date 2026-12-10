@@ -67,13 +67,13 @@ CREATE VIEW v_users_history AS
     FROM users ORDER BY login, valid_from DESC;
 
 CREATE VIEW v_computers_history AS
-    SELECT inventory_no, model, cpu, ram_gb, disk_gb, os, ip, mac, status,
+    SELECT inventory_no, model, cpu, ram_gb, disk_gb, os, ip, serial_no, status,
            valid_from, valid_to,
            CASE WHEN valid_to IS NULL THEN 'актуально' ELSE 'архив' END AS state
     FROM computers ORDER BY inventory_no, valid_from DESC;
 
 CREATE VIEW v_laptops_history AS
-    SELECT inventory_no, model, cpu, ram_gb, disk_gb, os, ip, mac, serial_no,
+    SELECT inventory_no, name, model, cpu, ram_gb, disk_gb, os, ip, serial_no,
            status, valid_from, valid_to,
            CASE WHEN valid_to IS NULL THEN 'актуально' ELSE 'архив' END AS state
     FROM laptops ORDER BY inventory_no, valid_from DESC;

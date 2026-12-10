@@ -129,6 +129,11 @@ def validate_inventory_no(value: str, lenient: bool = False) -> str:
     text = (value or "").strip().upper()
     if not text:
         raise ValidationError("inventory_no", "Инвентарный номер обязателен")
+    if not any(char.isdigit() for char in text):
+        # Форма подставляет только префикс: без номера запись не создаётся.
+        raise ValidationError(
+            "inventory_no", "Инвентарный номер: введите номер после префикса"
+        )
     pattern = _INV_LENIENT_RE if lenient else _INV_RE
     if not pattern.match(text):
         raise ValidationError(
@@ -289,20 +294,29 @@ def set_status_catalog(items) -> None:
 
 def validate_status(value: str, field: str = "status",
                     allowed: set[str] | None = None) -> str:
-    """Статус записи: код из справочника или из перечня allowed."""
-    text = (value or "").strip().lower() or "active"
+    """Статус записи: код или название из справочника.
+
+    В файлах импорта и в CSV часто стоит название («Активен»,
+    «В эксплуатации»), а в базе хранится код. Оба варианта дают код.
+    Регистр и пробелы по краям не важны.
+    """
+    text = (value or "").strip()
+    if not text:
+        return "active"
     codes = status_codes() if allowed is None else set(allowed)
-    if text in codes:
-        return text
-    if not _STATUS_CODE_RE.match(text):
-        raise ValidationError(
-            field,
-            "Статус: 2–32 символа — латинские буквы, цифры, дефис, "
-            "подчёркивание",
-        )
+    folded = text.casefold()
+    for code in codes:
+        if code.casefold() == folded:
+            return code
+    for code, label in STATUS_LABELS.items():
+        if code in codes and label.strip().casefold() == folded:
+            return code
+    labels = sorted((status_label(code) for code in codes), key=str.casefold)
     raise ValidationError(
         field,
-        "Статус должен быть одним из: " + ", ".join(sorted(status_label(code) for code in codes)),
+        f"Статус «{text}» нет в справочнике статусов. Сначала создайте его "
+        "в разделе «Справочники → Статусы», затем повторите импорт. Сейчас "
+        "в справочнике: " + ", ".join(labels),
     )
 
 

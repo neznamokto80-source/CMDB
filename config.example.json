@@ -28,6 +28,15 @@
   "validation": {
     "lenient_codes": false
   },
+  "numbering": {
+    "workplaces": "РМ-",
+    "users": "user-",
+    "computers": "PC-",
+    "laptops": "LT-",
+    "printers": "PRN-",
+    "monitors": "MON-",
+    "phones": "PH-"
+  },
   "user": {
     "current_user": ""
   }

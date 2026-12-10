@@ -45,6 +45,7 @@ from utils.fields import (
     entity_status_scope,
     status_options,
 )
+from utils.numbering import number_prefix
 from utils.validators import STATUS_LABELS
 
 logger = logging.getLogger(__name__)
@@ -78,7 +79,7 @@ class EntityDialog(QDialog):
         if key:
             self._load(key)
         else:
-            self._fill_generated_key()
+            self._fill_key_prefix()
 
     # ------------------------------------------------------------------ #
     #  Построение формы
@@ -198,26 +199,25 @@ class EntityDialog(QDialog):
         """Имя бизнес-ключа сущности."""
         return ENTITY_KEYS[self.ENTITY]
 
-    def _fill_generated_key(self) -> None:
-        """Номер новой записи создаётся автоматически и не правится."""
+    def _fill_key_prefix(self) -> None:
+        """Новая запись: подставляет префикс номера, номер вводит пользователь.
+
+        Префикс берётся из настроек приложения (Файл → Настройки…). Поле
+        остаётся редактируемым: пользователь дописывает номер после префикса.
+        """
         name = self.key_field()
         widget = self.widgets.get(name)
         if widget is None:
             return
-        try:
-            number = self.service.repo.next_key()
-        except Exception:  # noqa: BLE001 - без номера форма не должна падать
-            logger.warning("Не удалось получить новый номер записи", exc_info=True)
-            number = ""
-        note = "Номер присваивается автоматически"
+        prefix = number_prefix(getattr(self.services, "config", None), self.ENTITY)
+        note = "Префикс из настроек. Введите номер после него: например, PC-0001."
         if isinstance(widget, QComboBox):
-            widget.setEditText(number)
+            widget.setEditText(prefix)
             edit = widget.lineEdit()
-            edit.setReadOnly(True)
             edit.setToolTip(note)
+            edit.setCursorPosition(len(prefix))
         else:
-            widget.setText(number)
-            widget.setReadOnly(True)
+            widget.setText(prefix)
             widget.setToolTip(note)
 
     # ------------------------------------------------------------------ #
@@ -409,7 +409,9 @@ class EntityDialog(QDialog):
                 widget.setEditText("" if value is None else str(value))
                 if field.name == self.key_field():
                     # Бизнес-ключ не меняется правкой: это уже другая запись.
-                    widget.lineEdit().setReadOnly(True)
+                    edit = widget.lineEdit()
+                    edit.setReadOnly(True)
+                    edit.setToolTip("Номер существующей записи не меняется.")
             else:
                 widget.setText("" if value is None else str(value))
                 if field.name == self.key_field():

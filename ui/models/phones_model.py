@@ -12,7 +12,9 @@ class PhonesModel(DictTableModel):
         Column("inventory_no", "Инвентарный №", 130),
         Column("model", "Модель", 190),
         Column("phone_number", "Номер", 150),
-        Column("imei", "IMEI / серийный", 170),
+        Column("imei", "IMEI", 150),
+        Column("serial_no", "Серийный №", 150),
+        Column("cabinet", "Кабинет", 100),
         Column("status", "Статус", 100, "status"),
         Column("valid_from", "Действует с", 150, "datetime"),
     )

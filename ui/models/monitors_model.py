@@ -10,9 +10,11 @@ class MonitorsModel(DictTableModel):
 
     COLUMNS = (
         Column("inventory_no", "Инвентарный №", 140),
+        Column("name", "Название монитора", 180),
         Column("model", "Модель", 220),
         Column("diagonal", "Диагональ, \"", 110, "float"),
         Column("serial_no", "Серийный №", 160),
+        Column("cabinet", "Кабинет", 100),
         Column("status", "Статус", 100, "status"),
         Column("valid_from", "Действует с", 150, "datetime"),
     )

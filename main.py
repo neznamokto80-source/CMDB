@@ -184,6 +184,7 @@ def main(argv: list[str] | None = None) -> int:
             user=config.current_user,
             lenient_codes=config.lenient_codes,
             table_limit=config.table_limit,
+            config=config,
         )
 
         logger.info("Создаю главное окно")

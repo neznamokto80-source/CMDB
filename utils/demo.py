@@ -71,11 +71,6 @@ def _fio(rng: random.Random) -> str:
     return f"{rng.choice(SURNAMES)} {rng.choice(NAMES)} {rng.choice(PATRONYMICS)}"
 
 
-def _mac(rng: random.Random) -> str:
-    """Случайный MAC-адрес в формате AA:BB:CC:DD:EE:FF."""
-    return ":".join(f"{rng.randint(0, 255):02X}" for _ in range(6))
-
-
 def _audit(conn, table_name: str, key: str, action: str, moment: str,
            user: str) -> None:
     """Запись журнала действий."""
@@ -215,18 +210,19 @@ def seed_demo(
             number = f"INV-PC-{index:04d}"
             ip = f"192.168.{index // 250 + 1}.{index % 250 + 10}"
             conn.execute(
-                "INSERT INTO computers(inventory_no, model, cpu, ram_gb, disk_gb, os,"
-                " ip, mac, status, valid_from, valid_to, created_by)"
-                " VALUES (?,?,?,?,?,?,?,?,?,?,NULL,?)",
+                "INSERT INTO computers(inventory_no, name, model, cpu, ram_gb, disk_gb,"
+                " os, ip, serial_no, status, valid_from, valid_to, created_by)"
+                " VALUES (?,?,?,?,?,?,?,?,?,?,?,NULL,?)",
                 (
                     number,
+                    f"ПК {rng.choice(SURNAMES)}",
                     rng.choice(PC_MODELS),
                     rng.choice(CPU_MODELS),
                     rng.choice((8, 16, 32)),
                     rng.choice((256, 512, 1024)),
                     rng.choice(OS_LIST),
                     ip,
-                    _mac(rng),
+                    f"SN-PC{index:08d}",
                     rng.choice(STATUSES),
                     past,
                     user,
@@ -242,18 +238,18 @@ def seed_demo(
         for index in range(1, laptop_count + 1):
             number = f"INV-LT-{index:04d}"
             conn.execute(
-                "INSERT INTO laptops(inventory_no, model, cpu, ram_gb, disk_gb, os,"
-                " ip, mac, serial_no, status, valid_from, valid_to, created_by)"
+                "INSERT INTO laptops(inventory_no, name, model, cpu, ram_gb, disk_gb, os,"
+                " ip, serial_no, status, valid_from, valid_to, created_by)"
                 " VALUES (?,?,?,?,?,?,?,?,?,?,?,NULL,?)",
                 (
                     number,
+                    f"NB {rng.choice(SURNAMES)}",
                     rng.choice(LAPTOP_MODELS),
                     rng.choice(CPU_MODELS),
                     rng.choice((8, 16, 32)),
                     rng.choice((256, 512, 1024)),
                     rng.choice(OS_LIST),
                     f"192.168.20.{index % 250 + 10}",
-                    _mac(rng),
                     f"LT{index:08d}",
                     rng.choice(STATUSES),
                     past,

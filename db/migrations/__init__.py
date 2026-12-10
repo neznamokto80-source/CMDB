@@ -8,6 +8,8 @@
 Версия 4 — справочник значений атрибутов (кнопка «…» в формах).
 Версия 5 — колонка «Комментарий» у всех записей и у статусов.
 Версия 6 — служебный статус «Удалён» и пометка удалённых строк справочника.
+Версия 7 — реквизиты учётных таблиц: серийный номер у всей техники, кабинет,
+ФИО, КЕ, профиль, даты и вывод из эксплуатации; MAC-адрес убран.
 
 Каждый шаг — либо SQL-текст, либо функция(conn). Функции нужны там, где
 решение зависит от состояния БД: добавить колонку только при её отсутствии,
@@ -21,7 +23,7 @@ from typing import Callable
 
 logger = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 
 
 def current_version(conn: sqlite3.Connection) -> int:
@@ -225,12 +227,92 @@ def _migrate_v6(conn: sqlite3.Connection) -> None:
     )
 
 
+#: Новые реквизиты версии 7: таблица → (колонка, тип SQL).
+_V7_COLUMNS: dict[str, tuple[tuple[str, str], ...]] = {
+    "computers": (
+        ("name", "TEXT"),
+        ("serial_no", "TEXT"),
+        ("owner", "TEXT"),
+        ("cabinet", "TEXT"),
+        ("profile_url", "TEXT"),
+        ("manufacture_date", "TEXT"),
+        ("inventory_date", "TEXT"),
+        ("ke", "TEXT"),
+        ("decommissioned_on", "TEXT"),
+    ),
+    "laptops": (
+        ("name", "TEXT"),
+        ("owner", "TEXT"),
+        ("cabinet", "TEXT"),
+        ("profile_url", "TEXT"),
+        ("manufacture_date", "TEXT"),
+        ("inventory_date", "TEXT"),
+        ("ke", "TEXT"),
+        ("decommissioned_on", "TEXT"),
+    ),
+    "printers": (
+        ("name", "TEXT"),
+        ("host_name", "TEXT"),
+        ("manufacture_date", "TEXT"),
+        ("location", "TEXT"),
+        ("cabinet", "TEXT"),
+        ("web_url", "TEXT"),
+        ("serial_no", "TEXT"),
+        ("page_count", "INTEGER"),
+        ("inventory_date", "TEXT"),
+        ("decommissioned_on", "TEXT"),
+    ),
+    "monitors": (
+        ("cabinet", "TEXT"),
+        ("manufacture_date", "TEXT"),
+        ("owner", "TEXT"),
+        ("ke", "TEXT"),
+        ("decommissioned_on", "TEXT"),
+    ),
+    "phones": (
+        ("serial_no", "TEXT"),
+        ("cabinet", "TEXT"),
+        ("decommissioned_on", "TEXT"),
+    ),
+    "users": (
+        ("cabinet", "TEXT"),
+        ("ke", "TEXT"),
+        ("profile_url", "TEXT"),
+    ),
+}
+
+
+def _migrate_v7(conn: sqlite3.Connection) -> None:
+    """Новые реквизиты учётных таблиц; MAC-адрес убирается из техники."""
+    for table, columns in _V7_COLUMNS.items():
+        existing = _columns(conn, table)
+        for name, kind in columns:
+            if name in existing:
+                continue
+            logger.info("Миграция v7: добавляю %s.%s", table, name)
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {kind}")
+
+    # MAC-адрес больше не ведётся. Старая версия SQLite не умеет DROP COLUMN:
+    # тогда колонка остаётся пустой и просто не используется.
+    for table in ("computers", "laptops"):
+        if "mac" not in _columns(conn, table):
+            continue
+        try:
+            conn.execute(f"ALTER TABLE {table} DROP COLUMN mac")
+        except sqlite3.Error:
+            logger.warning(
+                "Миграция v7: не удалось удалить %s.mac, колонка останется неиспользуемой",
+                table,
+            )
+
+
 MIGRATIONS: dict[int, str | Callable[[sqlite3.Connection], None]] = {
     2: _migrate_v2,
     3: _SCHEMA_V3_STATUSES,
     4: _SCHEMA_V4_ATTRIBUTE_VALUES,
     5: _migrate_v5,
     6: _migrate_v6,
+    7: _migrate_v7,
 }
 
 

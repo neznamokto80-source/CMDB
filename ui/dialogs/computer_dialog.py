@@ -5,6 +5,6 @@ from ui.dialogs.entity_dialog import EntityDialog
 
 
 class ComputerDialog(EntityDialog):
-    """Форма ПК: модель, процессор, ОЗУ, диск, ОС, IP, MAC, статус."""
+    """Форма ПК: название, модель, процессор, ОЗУ, диск, ОС, IP, серийный номер."""
 
     ENTITY = "computers"

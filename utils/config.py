@@ -58,6 +58,17 @@ DEFAULTS: dict = {
     "validation": {
         "lenient_codes": False,
     },
+    # Префикс номера новой записи: подставляется в форму, номер вводит
+    # пользователь. Ключи — имена сущностей.
+    "numbering": {
+        "workplaces": "РМ-",
+        "users": "user-",
+        "computers": "PC-",
+        "laptops": "LT-",
+        "printers": "PRN-",
+        "monitors": "MON-",
+        "phones": "PH-",
+    },
     "user": {
         "current_user": "",
     },
