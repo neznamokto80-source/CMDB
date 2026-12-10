@@ -18,7 +18,6 @@ from PyQt5.QtWidgets import (
     QLabel,
     QMessageBox,
     QPushButton,
-    QTabWidget,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
@@ -28,6 +27,7 @@ from PyQt5.QtWidgets import (
 from services import AppServices
 from ui.dialogs.assignment_dialog import AssignmentDialog
 from ui.dialogs.link_dialog import LinkDialog
+from ui.widgets.tabs import ProjectTabWidget
 from utils.errors import CmdbError
 from utils.fields import ENTITY_LABELS, FIELDS
 from utils.timeutil import to_local_text
@@ -123,7 +123,7 @@ class CardDialog(QDialog):
         self.details_view.setMaximumHeight(200)
         root.addWidget(self.details_view)
 
-        self.tabs = QTabWidget(self)
+        self.tabs = ProjectTabWidget(self)
         self.user_page = QWidget(self)
         self.user_layout = QVBoxLayout(self.user_page)
         self.user_layout.setContentsMargins(0, 8, 0, 0)

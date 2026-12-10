@@ -13,7 +13,6 @@ from PyQt5.QtWidgets import (
     QDialogButtonBox,
     QHBoxLayout,
     QLabel,
-    QTabWidget,
     QTextBrowser,
     QVBoxLayout,
     QWidget,
@@ -21,6 +20,7 @@ from PyQt5.QtWidgets import (
 
 from gui.version import APP_NAME, APP_VERSION
 from ui import style
+from ui.widgets.tabs import ProjectTabWidget
 from utils.paths import app_dir
 
 GUIDE_HTML = """
@@ -179,7 +179,7 @@ class HelpDialog(QDialog):
         layout.setContentsMargins(16, 16, 16, 16)
         layout.setSpacing(10)
 
-        self.tabs = QTabWidget(self)
+        self.tabs = ProjectTabWidget(self)
         self.tabs.addTab(self._build_guide(), "Руководство")
         self.tabs.addTab(self._build_developer(), "Разработчик")
         layout.addWidget(self.tabs, 1)

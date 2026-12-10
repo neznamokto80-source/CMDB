@@ -174,6 +174,9 @@ def main() -> int:
     pump(app)
     print("Справка: вкладок", help_dialog.tabs.count())
     assert help_dialog.tabs.count() == 2
+    help_path = shots / "cmdb_help.png"
+    help_dialog.grab().save(str(help_path))
+    print("Снимок (справка):", help_path)
     help_dialog.close()
 
     # Смена базы данных из интерфейса: диалог видит текущий путь.
