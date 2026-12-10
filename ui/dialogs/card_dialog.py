@@ -4,9 +4,13 @@
 Карточка одна для всех сущностей: рабочие места, пользователи и любая
 единица техники. Сверху всегда видны реквизиты записи, ниже — три вкладки:
 
+  * «Реквизиты» — поля самой записи и служебные даты;
   * «Пользователь» — кто отвечает за объект и кому выдана техника;
   * «Рабочее место» — где размещена техника или какие РМ у пользователя;
   * «История» — все версии записи и история принадлежности.
+
+Каждая вкладка содержит только свои данные: на главной области карточки
+(над вкладками) нет таблиц с информацией.
 """
 from __future__ import annotations
 
@@ -84,6 +88,10 @@ class CardDialog(QDialog):
 
     def __init__(self, services: AppServices, entity: str, key: str, parent=None):
         super().__init__(parent)
+        # Убираем кнопку «?» в заголовке окна: она ничего не делает.
+        self.setWindowFlags(
+            self.windowFlags() & ~Qt.WindowContextHelpButtonHint
+        )
         self.services = services
         self.entity = entity
         self.key = str(key or "").strip()
@@ -119,11 +127,15 @@ class CardDialog(QDialog):
         self.title_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
         root.addWidget(self.title_label)
 
-        self.details_view.setMinimumHeight(140)
-        self.details_view.setMaximumHeight(200)
-        root.addWidget(self.details_view)
-
         self.tabs = ProjectTabWidget(self)
+
+        # Реквизиты — отдельная вкладка: на главной области карточки
+        # показывается только заголовок, ничего лишнего.
+        self.details_page = QWidget(self)
+        details_layout = QVBoxLayout(self.details_page)
+        details_layout.setContentsMargins(0, 8, 0, 0)
+        details_layout.addWidget(self.details_view, 1)
+
         self.user_page = QWidget(self)
         self.user_layout = QVBoxLayout(self.user_page)
         self.user_layout.setContentsMargins(0, 8, 0, 0)
@@ -142,6 +154,7 @@ class CardDialog(QDialog):
         history_layout.addWidget(QLabel("История принадлежности (РМ и пользователи):"))
         history_layout.addWidget(self.history_links_view, 1)
 
+        self.tabs.addTab(self.details_page, "Реквизиты")
         self.tabs.addTab(self.user_page, "Пользователь")
         self.tabs.addTab(self.place_page, "Рабочее место")
         self.tabs.addTab(history_page, "История")

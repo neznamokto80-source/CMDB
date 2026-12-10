@@ -20,6 +20,7 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from PyQt5.QtCore import Qt  # noqa: E402
 from PyQt5.QtWidgets import QApplication  # noqa: E402
 
 from db.connection import Database, ensure_database  # noqa: E402
@@ -112,9 +113,12 @@ def main() -> int:
     card_path = shots / "cmdb_card.png"
     dialog.grab().save(str(card_path))
     print("Снимок (карточка РМ):", card_path)
-    assert dialog.tabs.count() == 3, "в карточке должны быть три вкладки"
-    assert [dialog.tabs.tabText(i) for i in range(3)] == [
-        "Пользователь", "Рабочее место", "История"
+    assert dialog.tabs.count() == 4, "в карточке должно быть четыре вкладки"
+    assert not (dialog.windowFlags() & Qt.WindowContextHelpButtonHint), (
+        "кнопка «?» в заголовке карточки не должна показываться"
+    )
+    assert [dialog.tabs.tabText(i) for i in range(4)] == [
+        "Реквизиты", "Пользователь", "Рабочее место", "История"
     ], "неверные названия вкладок карточки"
     dialog.close()
 
