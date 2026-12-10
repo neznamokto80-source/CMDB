@@ -9,13 +9,16 @@
 from __future__ import annotations
 
 import logging
+import sys
+from pathlib import Path
 
-from PyQt5.QtCore import QSettings, Qt
+from PyQt5.QtCore import QProcess, QSettings, Qt
 from PyQt5.QtGui import QKeySequence
 from PyQt5.QtWidgets import (
     QAction,
     QActionGroup,
     QApplication,
+    QDialog,
     QHBoxLayout,
     QListWidget,
     QMainWindow,
@@ -28,6 +31,7 @@ from PyQt5.QtWidgets import (
 from gui.version import APP_NAME, app_title
 from services import AppServices
 from ui import style
+from ui.dialogs.database_dialog import DatabaseDialog
 from ui.dialogs.help_dialog import HelpDialog
 from ui.tabs.assignments_tab import AssignmentsTab
 from ui.tabs.audit_tab import AuditTab
@@ -42,6 +46,7 @@ from ui.tabs.users_tab import UsersTab
 from ui.tabs.workplaces_tab import WorkplacesTab
 from ui.themes import DEFAULT_THEME, THEMES
 from ui.widgets.status_bar import AppStatusBar
+from utils.paths import app_dir
 from utils.startup import open_log
 
 logger = logging.getLogger(__name__)
@@ -146,6 +151,12 @@ class MainWindow(QMainWindow):
         menu_bar = self.menuBar()
 
         file_menu = menu_bar.addMenu("Файл")
+        switch_db_action = QAction("Сменить базу данных…", self)
+        switch_db_action.setShortcut(QKeySequence("Ctrl+D"))
+        switch_db_action.triggered.connect(self.open_database_dialog)
+        file_menu.addAction(switch_db_action)
+        file_menu.addSeparator()
+
         export_action = QAction("Экспорт текущей вкладки в CSV…", self)
         export_action.setShortcut(QKeySequence("Ctrl+E"))
         export_action.triggered.connect(self._export_current)
@@ -219,6 +230,49 @@ class MainWindow(QMainWindow):
         index = self.stack.indexOf(widget)
         if index >= 0:
             self.nav.setCurrentRow(index)
+
+    # ------------------------------------------------------------------ #
+    #  Смена базы данных
+    # ------------------------------------------------------------------ #
+    def open_database_dialog(self) -> None:
+        """Диалог смены БД: файл, тестовая база, пересоздание тестовой."""
+        dialog = DatabaseDialog(self.config, self)
+        if dialog.exec_() != QDialog.Accepted:
+            return
+        target = dialog.selected_path()
+        logger.info("Пользователь выбрал другую БД: %s", target)
+        self.config.set("database", "path", str(target))
+        try:
+            self.config.save()
+        except OSError as exc:
+            logger.exception("Не удалось сохранить путь БД в config.json")
+            QMessageBox.warning(
+                self, "Смена базы", f"Не удалось сохранить настройку:\n{exc}"
+            )
+            return
+        self._restart_with_database(target)
+
+    def _restart_with_database(self, path: Path) -> None:
+        """Запускает новый экземпляр с другой БД и закрывает текущее окно."""
+        if getattr(sys, "frozen", False):
+            program = sys.executable
+            arguments = ["--db", str(path)]
+        else:
+            program = sys.executable
+            arguments = [str(app_dir() / "main.py"), "--db", str(path)]
+
+        started = QProcess.startDetached(program, arguments, str(app_dir()))
+        if not started:
+            logger.error("Не удалось запустить приложение с БД %s", path)
+            QMessageBox.warning(
+                self,
+                "Смена базы",
+                "Не удалось перезапустить приложение.\n"
+                "Закройте его и запустите снова: путь уже сохранён.",
+            )
+            return
+        logger.info("Приложение перезапускается с БД %s", path)
+        self.close()
 
     # ------------------------------------------------------------------ #
     #  Тема

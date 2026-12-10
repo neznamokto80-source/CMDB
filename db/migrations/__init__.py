@@ -115,6 +115,31 @@ def _migrate_v2(conn: sqlite3.Connection) -> None:
     )
 
 
+def repair_partial_migration(conn: sqlite3.Connection) -> list[str]:
+    """Доводит прерванную миграцию до целого состояния.
+
+    Если прошлый запуск упал посреди пересборки workplace_equipment, в базе
+    остаётся таблица workplace_equipment_new без основной. Возвращаем данные
+    на место, чтобы они не потерялись.
+    """
+    actions: list[str] = []
+    tables = {
+        str(row[0])
+        for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
+    }
+    new_table, main_table = "workplace_equipment_new", "workplace_equipment"
+    if new_table not in tables:
+        return actions
+    if main_table not in tables:
+        conn.execute(f"ALTER TABLE {new_table} RENAME TO {main_table}")
+        actions.append(f"{new_table} восстановлена как {main_table}")
+    else:
+        conn.execute(f"INSERT OR IGNORE INTO {main_table} SELECT * FROM {new_table}")
+        conn.execute(f"DROP TABLE {new_table}")
+        actions.append(f"данные {new_table} перенесены в {main_table}")
+    return actions
+
+
 MIGRATIONS: dict[int, str | Callable[[sqlite3.Connection], None]] = {
     2: _migrate_v2,
 }

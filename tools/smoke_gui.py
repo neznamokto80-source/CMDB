@@ -176,6 +176,16 @@ def main() -> int:
     assert help_dialog.tabs.count() == 2
     help_dialog.close()
 
+    # Смена базы данных из интерфейса: диалог видит текущий путь.
+    from ui.dialogs.database_dialog import DatabaseDialog  # noqa: E402
+
+    db_dialog = DatabaseDialog(config, window)
+    db_dialog.show()
+    pump(app)
+    assert str(db_dialog.path_edit.text()) == str(config.db_path)
+    print("Диалог смены БД: путь", db_dialog.path_edit.text())
+    db_dialog.close()
+
     # Раздел поиска: запрос идёт в фоновом потоке.
     window.nav.setCurrentRow(9)
     window.search_tab.search.setText("РМ-0007")

@@ -26,6 +26,7 @@ from db.migrations import (
     apply_migrations,
     current_version,
     ensure_version_record,
+    repair_partial_migration,
 )
 from utils.errors import DatabaseError
 from utils.paths import resource_path
@@ -158,6 +159,22 @@ def is_locked_error(exc: BaseException) -> bool:
     return "locked" in text or "busy" in text
 
 
+def drop_all_views(conn: sqlite3.Connection) -> list[str]:
+    """Удаляет все представления перед миграцией.
+
+    Старые представления ссылаются на таблицы, которые миграция пересобирает.
+    SQLite не даёт менять такую таблицу, пока зависимое представление
+    существует. Представления создаются заново после миграций.
+    """
+    names = [
+        str(row[0])
+        for row in conn.execute("SELECT name FROM sqlite_master WHERE type='view'")
+    ]
+    for name in names:
+        conn.execute(f'DROP VIEW IF EXISTS "{name}"')
+    return names
+
+
 def schema_objects(conn: sqlite3.Connection) -> set[str]:
     """Имена всех таблиц, индексов, представлений и триггеров."""
     rows = conn.execute("SELECT name FROM sqlite_master").fetchall()
@@ -206,6 +223,16 @@ def ensure_database(
     try:
         logger.info("Проверяю схему БД: %s (версия до обновления: %s)",
                     path, current_version(conn))
+
+        # 0. Старые представления мешают пересборке таблиц — убираем их.
+        dropped_views = drop_all_views(conn)
+        if dropped_views:
+            logger.info("Удалены прежние представления: %s", dropped_views)
+
+        # 0.1. Если прошлая миграция упала, возвращаем данные на место.
+        for action in repair_partial_migration(conn):
+            logger.warning("Восстановление схемы: %s", action)
+
         # 1. Таблицы и индексы, которые безопасны для старой схемы.
         conn.executescript(schema_sql())
         ensure_version_record(conn)

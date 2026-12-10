@@ -1,0 +1,47 @@
+"""
+Тестовая база данных: создание и путь по умолчанию.
+
+Используется из GUI (меню «Файл → Сменить базу данных») и из скрипта
+tools/make_test_db.py, чтобы поведение было одинаковым.
+"""
+from __future__ import annotations
+
+import logging
+from pathlib import Path
+
+from db.connection import Database, ensure_database
+from utils.demo import seed_demo
+from utils.paths import app_dir
+
+logger = logging.getLogger(__name__)
+
+
+def default_test_db_path() -> Path:
+    """Путь тестовой БД: data/cmdb_test.db рядом с приложением."""
+    return app_dir() / "data" / "cmdb_test.db"
+
+
+def create_test_database(path: Path | str, count: int = 40) -> dict[str, int]:
+    """Пересоздаёт файл тестовой БД и наполняет его демо-данными."""
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if target.exists():
+        target.unlink()
+        logger.info("Старая тестовая БД удалена: %s", target)
+    ensure_database(target)
+
+    database = Database(target)
+    try:
+        created = seed_demo(database, "demo", count)
+        logger.info("Тестовая БД создана: %s, записей %s", target, created)
+        return created
+    finally:
+        database.close()
+
+
+def ensure_test_database(path: Path | str | None = None, count: int = 40) -> Path:
+    """Возвращает тестовую БД; если файла нет — создаёт его."""
+    target = Path(path) if path else default_test_db_path()
+    if not target.exists():
+        create_test_database(target, count)
+    return target

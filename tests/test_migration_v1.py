@@ -66,6 +66,13 @@ CREATE TABLE audit_log (
 );
 CREATE TABLE schema_version (version INTEGER NOT NULL);
 INSERT INTO schema_version(version) VALUES (1);
+
+-- Старое представление версии 1: ссылается на пересобираемую таблицу.
+CREATE VIEW v_workplace_full AS
+    SELECT w.code, w.employee_fio, e.equipment_type, e.equipment_no
+    FROM workplaces w
+    LEFT JOIN workplace_equipment e ON e.workplace_code = w.code
+    WHERE w.valid_to IS NULL;
 """
 
 
@@ -120,6 +127,53 @@ def test_old_database_is_upgraded_to_v2(tmp_path):
         assert database.scalar(
             "SELECT COUNT(*) FROM workplace_equipment WHERE equipment_type = 'phone'"
         ) == 1
+    finally:
+        database.close()
+
+
+def test_old_view_does_not_block_migration(tmp_path):
+    """Старое представление удаляется до пересборки таблицы."""
+    path = tmp_path / "old.db"
+    _make_old_db(path)
+
+    ensure_database(path)
+
+    database = Database(path)
+    try:
+        views = {
+            row[0]
+            for row in database.query(
+                "SELECT name FROM sqlite_master WHERE type='view'"
+            )
+        }
+        assert "v_workplace_full" not in views
+        assert "v_workplace_devices" in views
+        assert database.scalar("SELECT COUNT(*) FROM workplace_equipment") == 1
+    finally:
+        database.close()
+
+
+def test_partial_migration_is_repaired(tmp_path):
+    """Таблица workplace_equipment_new возвращается на место без потерь."""
+    path = tmp_path / "broken.db"
+    _make_old_db(path)
+
+    conn = sqlite3.connect(path)
+    conn.execute("ALTER TABLE workplace_equipment RENAME TO workplace_equipment_new")
+    conn.commit()
+    conn.close()
+
+    ensure_database(path)
+
+    database = Database(path)
+    try:
+        assert database.schema_version() == 2
+        assert verify_schema(database.connection()) == []
+        assert database.scalar("SELECT COUNT(*) FROM workplace_equipment") == 1
+        assert database.scalar(
+            "SELECT COUNT(*) FROM sqlite_master"
+            " WHERE type='table' AND name='workplace_equipment_new'"
+        ) == 0
     finally:
         database.close()
 
