@@ -1,0 +1,23 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# Сборка
+build/
+dist/
+*.spec
+
+# Рабочие данные приложения
+data/*
+!data/cmdb_test.db
+logs/
+exports/
+config.json
+
+# Инструменты
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/

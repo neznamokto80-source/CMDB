@@ -1,0 +1,205 @@
+"""
+Точка входа GUI-приложения CMDB.
+
+Порядок: конфиг → логи → перехват падений → QApplication → стартовые проверки
+БД (с диалогами «создать?», «открыть лог / другой путь / выход») → окно.
+Каждый этап пишется в журнал. Необработанные исключения попадают в лог и в
+диалог, а жёсткие падения — в cmdb_crash_YYYYMMDD.log.
+"""
+from __future__ import annotations
+
+import argparse
+import logging
+import sys
+import traceback
+
+from PyQt5.QtWidgets import QApplication, QMessageBox
+
+from gui.version import APP_NAME, APP_VERSION
+from services import AppServices
+from ui import style
+from ui.main_window import MainWindow
+from utils.config import load_config
+from utils.demo import seed_demo
+from utils.logging import (
+    enable_crash_log,
+    log_environment,
+    log_file_path,
+    setup_logging,
+)
+from utils.startup import open_log, prepare_database
+
+logger = logging.getLogger(__name__)
+
+
+def parse_args(argv: list[str]) -> argparse.Namespace:
+    """Аргументы командной строки (разбираются до создания QApplication)."""
+    parser = argparse.ArgumentParser(
+        prog=APP_NAME,
+        description="Учёт рабочих мест и техники с историей изменений",
+    )
+    parser.add_argument(
+        "--db",
+        metavar="ПУТЬ",
+        help="путь к файлу БД (переопределяет config.json)",
+    )
+    parser.add_argument(
+        "--seed-demo",
+        type=int,
+        default=0,
+        metavar="N",
+        help="создать N демонстрационных рабочих мест (например, 500)",
+    )
+    return parser.parse_args(argv)
+
+
+def install_excepthook() -> None:
+    """Необработанная ошибка: пишем трассировку в лог и показываем диалог."""
+
+    def hook(exc_type, exc, tb) -> None:
+        logger.critical("Необработанная ошибка: %s", exc, exc_info=(exc_type, exc, tb))
+        text = "".join(traceback.format_exception(exc_type, exc, tb))
+        app = QApplication.instance()
+        if app is not None:
+            box = QMessageBox()
+            box.setIcon(QMessageBox.Critical)
+            box.setWindowTitle("Внутренняя ошибка")
+            box.setText(str(exc) or exc_type.__name__)
+            box.setInformativeText(f"Подробности в журнале:\n{log_file_path()}")
+            box.setDetailedText(text)
+            box.exec_()
+
+    sys.excepthook = hook
+
+
+def install_qt_message_handler() -> None:
+    """Пишет сообщения Qt (предупреждения и ошибки) в общий журнал."""
+    from PyQt5.QtCore import qInstallMessageHandler
+
+    levels = {
+        0: logging.DEBUG,
+        1: logging.WARNING,
+        2: logging.ERROR,
+        3: logging.CRITICAL,
+    }
+
+    seen: set[str] = set()
+
+    def handler(mode, context, message) -> None:
+        text = str(message)
+        level = levels.get(mode, logging.INFO)
+        # Одинаковые сообщения Qt пишем подробно один раз, дальше — в DEBUG.
+        # Иначе одно предупреждение о шрифтах забивает весь журнал.
+        if text in seen:
+            level = logging.DEBUG
+        else:
+            seen.add(text)
+        logging.getLogger("qt").log(level, "%s", text)
+
+    qInstallMessageHandler(handler)
+
+
+def show_startup_error(exc: BaseException) -> None:
+    """Показывает ошибку запуска; сам не должен падать."""
+    try:
+        box = QMessageBox()
+        box.setIcon(QMessageBox.Critical)
+        box.setWindowTitle("Не удалось запустить приложение")
+        box.setText(str(exc) or exc.__class__.__name__)
+        box.setInformativeText(
+            "Подробности в журнале:\n"
+            f"{log_file_path()}\n\n"
+            "Открыть журнал можно кнопкой ниже."
+        )
+        log_button = box.addButton("Открыть лог", QMessageBox.ActionRole)
+        box.addButton("Выход", QMessageBox.RejectRole)
+        box.exec_()
+        if box.clickedButton() is log_button:
+            open_log()
+    except Exception:  # noqa: BLE001 - диалог не должен скрывать причину
+        logger.exception("Не удалось показать окно ошибки запуска")
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Запуск приложения. Возвращает код выхода."""
+    args = parse_args(argv if argv is not None else sys.argv[1:])
+
+    # Конфиг читаем до логирования: из него берётся каталог журналов.
+    try:
+        config = load_config()
+    except Exception as exc:  # noqa: BLE001 - без конфига нет и каталога логов
+        print(f"Не удалось прочитать config.json: {exc}", file=sys.stderr)
+        traceback.print_exc()
+        return 2
+
+    if args.db:
+        config.set("database", "path", args.db)
+        try:
+            config.save()
+        except OSError as exc:
+            print(f"Не удалось сохранить config.json: {exc}", file=sys.stderr)
+
+    try:
+        setup_logging(
+            config.log_dir,
+            str(config.value("logging", "level", "INFO")),
+            int(config.value("logging", "max_bytes", 2 * 1024 * 1024)),
+            int(config.value("logging", "backup_count", 5)),
+        )
+    except Exception as exc:  # noqa: BLE001 - лог не должен мешать запуску
+        print(f"Не удалось настроить журнал: {exc}", file=sys.stderr)
+        traceback.print_exc()
+        return 2
+
+    enable_crash_log(config.log_dir)
+    log_environment()
+    logger.info("Старт %s v%s (Python %s)", APP_NAME, APP_VERSION, sys.version.split()[0])
+    logger.info("Файл БД по конфигу: %s", config.db_path)
+
+    exit_code = 1
+    try:
+        logger.info("Создаю QApplication")
+        app = QApplication(sys.argv[:1])
+        app.setApplicationName(APP_NAME)
+        app.setApplicationVersion(APP_VERSION)
+        install_excepthook()
+        install_qt_message_handler()
+
+        logger.info("Применяю тему: %s", config.theme)
+        style.set_app_icon(app)
+        style.apply_theme(app, config.theme)
+
+        logger.info("Проверяю базу данных")
+        database = prepare_database(config)
+        if database is None:
+            logger.warning("Запуск остановлен на этапе проверки БД")
+            return 1
+
+        if args.seed_demo > 0:
+            created = seed_demo(database, config.current_user, args.seed_demo)
+            logger.info("Демо-данные: %s", created)
+
+        services = AppServices(
+            database,
+            user=config.current_user,
+            lenient_codes=config.lenient_codes,
+            table_limit=config.table_limit,
+        )
+
+        logger.info("Создаю главное окно")
+        window = MainWindow(services, config)
+        window.show()
+        logger.info("Окно открыто: %s", config.db_path)
+
+        exit_code = app.exec_()
+        database.close()
+        logger.info("Завершение работы, код %s", exit_code)
+    except Exception as exc:  # noqa: BLE001 - показываем причину, а не молчим
+        logger.exception("Ошибка запуска приложения: %s", exc)
+        show_startup_error(exc)
+        exit_code = 1
+    return exit_code
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,219 @@
+"""
+Смоук-запуск GUI без дисплея: проверка окна, данных и тем, скриншоты.
+
+Запуск: python tools/smoke_gui.py
+Результат: PNG-снимки главного окна в двух темах и карточки РМ,
+печать счётчиков и путей к файлам.
+"""
+from __future__ import annotations
+
+import os
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+# Без дисплея: Qt рисует в память, снимки сохраняются через widget.grab().
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from PyQt5.QtWidgets import QApplication  # noqa: E402
+
+from db.connection import Database, ensure_database  # noqa: E402
+from services import AppServices  # noqa: E402
+from ui import style  # noqa: E402
+from ui.dialogs.assignment_dialog import AssignmentDialog  # noqa: E402
+from ui.dialogs.card_dialog import CardDialog  # noqa: E402
+from ui.dialogs.diff_dialog import DiffDialog  # noqa: E402
+from ui.dialogs.help_dialog import HelpDialog  # noqa: E402
+from ui.dialogs.history_dialog import HistoryDialog  # noqa: E402
+from ui.dialogs.link_dialog import LinkDialog  # noqa: E402
+from ui.dialogs.state_at_date_dialog import StateAtDateDialog  # noqa: E402
+from ui.dialogs.workplace_dialog import WorkplaceDialog  # noqa: E402
+from ui.main_window import MainWindow  # noqa: E402
+from utils.config import DEFAULTS, AppConfig  # noqa: E402
+from utils.demo import seed_demo  # noqa: E402
+from utils.export import default_name, export_csv  # noqa: E402
+from utils.fields import FIELDS  # noqa: E402
+
+
+def pump(app: QApplication, times: int = 5) -> None:
+    """Прокручивает очередь событий, чтобы интерфейс отрисовался."""
+    for _ in range(times):
+        app.processEvents()
+
+
+def register_system_fonts() -> None:
+    """Подгружает шрифты для offscreen-отрисовки.
+
+    В безоконном режиме Qt на Windows не видит системные шрифты (0 семейств),
+    и текст на снимках пропадает. Приложению это не нужно: там шрифты даёт
+    обычная оконная платформа.
+    """
+    from PyQt5.QtGui import QFontDatabase
+
+    fonts = QFontDatabase()
+    if fonts.families():
+        return
+    candidates = []
+    windows_dir = Path(os.environ.get("WINDIR", "C:/Windows")) / "Fonts"
+    candidates.extend(windows_dir / name for name in ("segoeui.ttf", "arial.ttf", "tahoma.ttf"))
+    candidates.extend(
+        Path(path)
+        for path in (
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+        )
+    )
+    for path in candidates:
+        if path.exists():
+            fonts.addApplicationFont(str(path))
+    print("Шрифты для снимков:", fonts.families())
+
+
+def main() -> int:
+    workdir = Path(tempfile.mkdtemp(prefix="cmdb_smoke_"))
+    shots = Path(tempfile.gettempdir()) / "cmdb_shots"
+    shots.mkdir(parents=True, exist_ok=True)
+
+    db_path = workdir / "cmdb.db"
+    ensure_database(db_path)
+    database = Database(db_path)
+    created = seed_demo(database, "demo", 40)
+    print("Демо-данные:", created)
+
+    services = AppServices(database, user="demo", lenient_codes=False, table_limit=500)
+    config = AppConfig(path=workdir / "config.json", data={name: dict(value) if isinstance(value, dict) else value for name, value in DEFAULTS.items()})
+    config.set("database", "path", str(db_path))
+    config.set("export", "dir", str(workdir / "exports"))
+
+    app = QApplication.instance() or QApplication([])
+    register_system_fonts()
+    style.apply_theme(app, "Тёмная (Catppuccin Mocha)")
+
+    window = MainWindow(services, config)
+    window.resize(1380, 860)
+    window.show()
+    # Тема из QSettings прошлого запуска не должна влиять на снимки.
+    window.apply_theme("Тёмная (Catppuccin Mocha)")
+    pump(app)
+
+    dark_path = shots / "cmdb_dark.png"
+    window.grab().save(str(dark_path))
+    print("Снимок (тёмная тема):", dark_path)
+
+    # Карточка РМ с привязанной техникой — в тёмной теме.
+    dialog = CardDialog(services, "workplaces", "РМ-0001", window)
+    dialog.show()
+    pump(app)
+    card_path = shots / "cmdb_card.png"
+    dialog.grab().save(str(card_path))
+    print("Снимок (карточка РМ):", card_path)
+    assert dialog.tabs.count() == 3, "в карточке должны быть три вкладки"
+    assert [dialog.tabs.tabText(i) for i in range(3)] == [
+        "Пользователь", "Рабочее место", "История"
+    ], "неверные названия вкладок карточки"
+    dialog.close()
+
+    # Карточка пользователя: техника и рабочие места.
+    user_card = CardDialog(services, "users", "user001", window)
+    user_card.show()
+    pump(app)
+    print("Карточка пользователя: вкладок", user_card.tabs.count())
+    user_card.close()
+
+    window.apply_theme("Светлая (Catppuccin Latte)")
+    pump(app)
+    light_path = shots / "cmdb_light.png"
+    window.grab().save(str(light_path))
+    print("Снимок (светлая тема):", light_path)
+
+    # История версий: делаем правку, чтобы появилась вторая версия.
+    services.workplaces.update("РМ-0002", {"location": "Корпус Г, каб. 501"}, "demo")
+    history = services.workplaces.get_history("РМ-0002")
+    print("Версий у РМ-0002:", len(history))
+    assert len(history) == 2
+
+    # Остальные диалоги: история, сравнение версий, состояние на дату, привязка.
+    history_dialog = HistoryDialog(services.workplaces, "workplaces", "РМ-0002", window)
+    history_dialog.show()
+    pump(app)
+    history_path = shots / "cmdb_history.png"
+    history_dialog.grab().save(str(history_path))
+    print("Снимок (история версий):", history_path)
+
+    diff_dialog = DiffDialog(history[1], history[0], FIELDS["workplaces"], parent=window)
+    diff_dialog.show()
+    pump(app)
+    diff_dialog.close()
+
+    at_date = StateAtDateDialog(
+        services.workplaces, "workplaces", "РМ-0002", FIELDS["workplaces"], window
+    )
+    at_date.show()
+    pump(app)
+    at_date.close()
+
+    link_dialog = LinkDialog(services, "РМ-0003", window)
+    link_dialog.show()
+    pump(app)
+    link_dialog.close()
+    history_dialog.close()
+
+    # Выдача техники и справка.
+    assignment_dialog = AssignmentDialog(services, user_login="user001", parent=window)
+    assignment_dialog.show()
+    pump(app)
+    assignment_dialog.close()
+
+    help_dialog = HelpDialog(window)
+    help_dialog.show()
+    pump(app)
+    print("Справка: вкладок", help_dialog.tabs.count())
+    assert help_dialog.tabs.count() == 2
+    help_dialog.close()
+
+    # Раздел поиска: запрос идёт в фоновом потоке.
+    window.nav.setCurrentRow(9)
+    window.search_tab.search.setText("РМ-0007")
+    window.search_tab.run_search()
+    for _ in range(100):
+        app.processEvents()
+        if window.search_tab.model.rowCount():
+            break
+        time.sleep(0.05)
+    assert window.search_tab.model.rowCount() > 0, "поиск на вкладке не дал результатов"
+    print("Поиск на вкладке: найдено", window.search_tab.model.rowCount())
+
+    # Экспорт CSV.
+    rows = services.workplaces.list_current()
+    csv_path = workdir / default_name("workplaces", "csv")
+    columns = [("code", "Код РМ"), ("location", "Расположение"),
+               ("user_fio", "Ответственный"), ("status", "Статус")]
+    count = export_csv(csv_path, columns, rows, ";", "utf-8-sig")
+    print("CSV:", count, "строк →", csv_path)
+
+    # Проверки.
+    assert window.nav.count() == 11, "ожидалось 11 разделов"
+    assert window.stack.count() == 11, "ожидалось 11 страниц навигации"
+    assert window.workplaces_tab.model.rowCount() == 40
+    assert window.users_tab.model.rowCount() == 22
+    assert window.links_tab.model.rowCount() >= 100
+    assert window.assignments_tab.model.rowCount() > 0
+    assert services.search.search("РМ-0005"), "поиск по коду РМ не работает"
+    assert services.search.search("user001"), "поиск пользователя не работает"
+    assert services.consistency.check() == [], "нарушений быть не должно"
+
+    stats = database.stats()
+    print("Счётчики БД:", stats)
+    print("Проверки смоука пройдены.")
+
+    database.close()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

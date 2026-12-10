@@ -1,0 +1,94 @@
+"""
+Сервисный слой: единая точка доступа к данным для интерфейса.
+
+AppServices собирает все сервисы один раз при старте и передаётся вкладкам,
+чтобы UI не создавал репозитории и не собирал SQL вручную.
+"""
+from __future__ import annotations
+
+from db.connection import Database
+from repositories.audit import AuditRepository
+from services.assignment_service import AssignmentService
+from services.computer_service import ComputerService
+from services.consistency_service import ConsistencyService
+from services.laptop_service import LaptopService
+from services.link_service import LinkService
+from services.monitor_service import MonitorService
+from services.phone_service import PhoneService
+from services.printer_service import PrinterService
+from services.search_service import SearchService
+from services.user_service import UserService
+from services.workplace_service import WorkplaceService
+
+
+class AppServices:
+    """Набор сервисов приложения с общими настройками пользователя и лимита."""
+
+    def __init__(
+        self,
+        database: Database,
+        user: str = "",
+        lenient_codes: bool = False,
+        table_limit: int = 500,
+    ):
+        self.database = database
+        self.user = user or "system"
+        self.table_limit = int(table_limit)
+
+        self.workplaces = WorkplaceService(database, self.user, lenient_codes)
+        self.users = UserService(database, self.user, lenient_codes)
+        self.computers = ComputerService(database, self.user, lenient_codes)
+        self.laptops = LaptopService(database, self.user, lenient_codes)
+        self.printers = PrinterService(database, self.user, lenient_codes)
+        self.monitors = MonitorService(database, self.user, lenient_codes)
+        self.phones = PhoneService(database, self.user, lenient_codes)
+        self.links = LinkService(database, self.user)
+        self.assignments = AssignmentService(database, self.user)
+        self.search = SearchService(database)
+        self.audit = AuditRepository(database)
+        self.consistency = ConsistencyService(database)
+
+    def entity_service(self, entity: str):
+        """Сервис сущности по её имени."""
+        mapping = {
+            "workplaces": self.workplaces,
+            "users": self.users,
+            "computers": self.computers,
+            "laptops": self.laptops,
+            "printers": self.printers,
+            "monitors": self.monitors,
+            "phones": self.phones,
+        }
+        if entity not in mapping:
+            raise KeyError(f"Неизвестная сущность: {entity}")
+        return mapping[entity]
+
+    def equipment_service(self, equipment_type: str):
+        """Сервис техники по типу оборудования (pc, laptop, printer…)."""
+        mapping = {
+            "pc": self.computers,
+            "laptop": self.laptops,
+            "printer": self.printers,
+            "monitor": self.monitors,
+            "phone": self.phones,
+        }
+        if equipment_type not in mapping:
+            raise KeyError(f"Неизвестный тип оборудования: {equipment_type}")
+        return mapping[equipment_type]
+
+
+__all__ = [
+    "AppServices",
+    "AssignmentService",
+    "AuditRepository",
+    "ComputerService",
+    "ConsistencyService",
+    "LaptopService",
+    "LinkService",
+    "MonitorService",
+    "PhoneService",
+    "PrinterService",
+    "SearchService",
+    "UserService",
+    "WorkplaceService",
+]

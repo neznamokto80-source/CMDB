@@ -1,0 +1,346 @@
+"""
+Базовый репозиторий сущностей с историей SCD Type 2.
+
+Правила записи одинаковы для всех таблиц:
+  * создание — одна строка с valid_from = сейчас и valid_to = NULL;
+  * изменение — в одной транзакции закрыть текущую версию и вставить новую;
+  * удаление — закрыть текущую версию, новую не вставлять (soft-delete);
+  * пустой diff — версия не создаётся, возвращается «без изменений».
+
+valid_to закрываемой версии всегда равен valid_from новой: интервалы
+[valid_from, valid_to) стыкуются без дыр и пересечений.
+
+Справочные поля (kind="reference", например ответственный пользователь)
+проверяются на существование актуальной версии в своей таблице.
+"""
+from __future__ import annotations
+
+import logging
+import sqlite3
+from datetime import datetime
+
+from db.connection import Database
+from repositories.audit import AuditRepository
+from utils import validators
+from utils.diff import diff_dicts
+from utils.errors import ConflictError, NotFoundError, ValidationError
+from utils.fields import FIELDS, Field, field_map
+from utils.timeutil import next_after, now_utc, to_utc_iso
+
+logger = logging.getLogger(__name__)
+
+
+class VersionedRepository:
+    """Общая часть репозиториев версионных сущностей."""
+
+    entity: str = ""
+    table: str = ""
+    key_field: str = ""
+    label: str = "Запись"
+    #: Бизнес-ключ в верхнем регистре (коды и инвентарные номера) или в нижнем (логины).
+    key_upper: bool = True
+
+    def __init__(self, database: Database, lenient_codes: bool = False):
+        self.db = database
+        self.lenient = bool(lenient_codes)
+        self.fields: tuple[Field, ...] = FIELDS[self.entity]
+        self._fields: dict[str, Field] = field_map(self.entity)
+        self.columns: tuple[str, ...] = tuple(field.name for field in self.fields)
+        self.reference_fields: tuple[str, ...] = tuple(
+            field.name for field in self.fields if field.kind == "reference"
+        )
+
+    # ------------------------------------------------------------------ #
+    #  Нормализация и проверка значений
+    # ------------------------------------------------------------------ #
+    def normalize_key(self, key: str) -> str:
+        """Бизнес-ключ приводится к единому регистру и обрезается."""
+        text = (key or "").strip()
+        return text.upper() if self.key_upper else text.lower()
+
+    def clean(self, values: dict, partial: bool = False) -> dict:
+        """Проверяет и нормализует значения полей.
+
+        partial=True — обновление: проверяются только переданные поля,
+        остальные берутся из текущей версии.
+        """
+        result: dict = {}
+        for name in self.columns:
+            field = self._fields[name]
+            if name not in values:
+                if partial:
+                    continue
+                if name == self.key_field:
+                    raise ValidationError(name, f"{field.label}: поле обязательно")
+                result[name] = "active" if field.kind == "combo" else None
+                continue
+
+            raw = values[name]
+            if name == self.key_field:
+                result[name] = self._check_key(raw)
+            elif name == "fio":
+                result[name] = validators.validate_fio(raw, name)
+            elif name in ("phone", "phone_number"):
+                result[name] = validators.validate_phone_number(raw, name)
+            elif name == "email":
+                result[name] = validators.validate_email(raw, name)
+            elif name == "imei":
+                result[name] = validators.validate_imei(raw, name)
+            elif field.kind == "combo":
+                result[name] = validators.validate_status(raw, name)
+            elif field.kind == "ip":
+                result[name] = validators.validate_ip(raw, name)
+            elif field.kind == "mac":
+                result[name] = validators.validate_mac(raw, name)
+            elif field.kind == "int":
+                result[name] = validators.validate_positive_int(
+                    raw, name, field.label, max_value=1_000_000
+                )
+            elif field.kind == "float":
+                result[name] = validators.validate_positive_float(
+                    raw, name, field.label, max_value=10_000.0
+                )
+            elif field.kind == "reference":
+                result[name] = validators.validate_text(raw, name, field.label,
+                                                        field.max_len or 32)
+            else:
+                result[name] = validators.validate_text(
+                    raw, name, field.label, field.max_len, field.required
+                )
+
+        if not partial and self.key_field not in result:
+            raise ValidationError(
+                self.key_field, f"{self._fields[self.key_field].label}: поле обязательно"
+            )
+        return result
+
+    def _check_key(self, raw: str) -> str:
+        """Проверка бизнес-ключа по типу сущности."""
+        if self.entity == "workplaces":
+            return validators.validate_workplace_code(raw, self.lenient)
+        if self.entity == "users":
+            return validators.validate_login(raw)
+        return validators.validate_inventory_no(raw, self.lenient)
+
+    def _validate_references(self, conn: sqlite3.Connection, values: dict) -> None:
+        """Существование связанных записей справочников (сейчас — пользователи)."""
+        for name in self.reference_fields:
+            value = values.get(name)
+            if not value:
+                continue
+            if self._fields[name].reference == "users":
+                validators.validate_user_exists(conn, str(value))
+
+    # ------------------------------------------------------------------ #
+    #  Чтение
+    # ------------------------------------------------------------------ #
+    def _current_row(self, conn: sqlite3.Connection, key: str) -> sqlite3.Row | None:
+        return conn.execute(
+            f"SELECT * FROM {self.table} WHERE {self.key_field} = ? AND valid_to IS NULL",
+            (key,),
+        ).fetchone()
+
+    def get_current(self, key: str) -> dict | None:
+        """Актуальная версия записи или None."""
+        row = self._current_row(self.db.connection(), self.normalize_key(key))
+        return dict(row) if row else None
+
+    def get_at(self, key: str, moment: str | datetime) -> dict | None:
+        """Версия, действовавшая на указанный момент (UTC)."""
+        stamp = moment if isinstance(moment, str) else to_utc_iso(moment)
+        row = self.db.query_one(
+            f"SELECT * FROM {self.table}"
+            f" WHERE {self.key_field} = ? AND valid_from <= ?"
+            " AND (valid_to IS NULL OR valid_to > ?)"
+            " ORDER BY valid_from DESC LIMIT 1",
+            (self.normalize_key(key), stamp, stamp),
+        )
+        return dict(row) if row else None
+
+    def get_history(self, key: str) -> list[dict]:
+        """Все версии записи, новые сверху."""
+        rows = self.db.query(
+            f"SELECT * FROM {self.table} WHERE {self.key_field} = ?"
+            " ORDER BY valid_from DESC",
+            (self.normalize_key(key),),
+        )
+        return [dict(row) for row in rows]
+
+    def list_current(
+        self,
+        search: str = "",
+        status: str = "",
+        limit: int | None = None,
+    ) -> list[dict]:
+        """Актуальные версии с поиском по всем полям."""
+        sql = f"SELECT * FROM {self.table} WHERE valid_to IS NULL"
+        params: list = []
+
+        text = (search or "").strip()
+        if text:
+            like = f"%{text}%"
+            conditions = " OR ".join(f"{name} LIKE ?" for name in self.columns)
+            sql += f" AND ({conditions})"
+            params.extend([like] * len(self.columns))
+
+        if status:
+            sql += " AND status = ?"
+            params.append(status)
+
+        sql += f" ORDER BY {self.key_field}"
+        if limit:
+            sql += " LIMIT ?"
+            params.append(int(limit))
+
+        return [dict(row) for row in self.db.query(sql, params)]
+
+    def count_current(self) -> int:
+        """Число актуальных записей."""
+        return int(
+            self.db.scalar(
+                f"SELECT COUNT(*) FROM {self.table} WHERE valid_to IS NULL", default=0
+            )
+        )
+
+    def list_keys(self) -> list[str]:
+        """Ключи всех актуальных записей."""
+        rows = self.db.query(
+            f"SELECT {self.key_field} FROM {self.table} WHERE valid_to IS NULL"
+            f" ORDER BY {self.key_field}"
+        )
+        return [str(row[0]) for row in rows]
+
+    # ------------------------------------------------------------------ #
+    #  Запись
+    # ------------------------------------------------------------------ #
+    def create(self, entity: dict | None = None, user: str = "", **values) -> int:
+        """Создаёт первую версию записи. Возвращает row_id."""
+        data = dict(entity or {})
+        data.update(values)
+        cleaned = self.clean(data)
+        key = cleaned[self.key_field]
+        moment = now_utc()
+        diff = diff_dicts(None, cleaned, self.columns)
+
+        with self.db.transaction() as conn:
+            validators.validate_unique_current(
+                conn,
+                self.table,
+                self.key_field,
+                key,
+                field=self.key_field,
+                message=f"{self.label} «{key}» уже есть в актуальных записях",
+            )
+            self._validate_references(conn, cleaned)
+            row_id = self._insert_version(conn, cleaned, moment, user)
+            AuditRepository.write(conn, self.table, key, "CREATE", moment, user, diff)
+        logger.info("Создана запись %s %s (row_id=%s)", self.table, key, row_id)
+        return row_id
+
+    def update(
+        self, business_key: str, changes: dict, user: str = ""
+    ) -> tuple[int, bool]:
+        """Изменяет запись по SCD2. Возвращает (row_id, были ли изменения)."""
+        key = self.normalize_key(business_key)
+        prepared = dict(changes)
+        # Бизнес-ключ меняется не правкой, а созданием новой записи.
+        prepared.pop(self.key_field, None)
+        cleaned = self.clean(prepared, partial=True)
+
+        with self.db.transaction() as conn:
+            current = self._current_row(conn, key)
+            if current is None:
+                raise NotFoundError(f"{self.label} «{key}» не найдена")
+
+            before = dict(current)
+            merged = {name: before.get(name) for name in self.columns}
+            merged.update(cleaned)
+
+            diff = diff_dicts(before, merged, self.columns)
+            if not diff:
+                return int(current["row_id"]), False
+
+            self._validate_references(conn, merged)
+            moment = next_after(str(current["valid_from"]))
+            self._close_version(conn, int(current["row_id"]), moment)
+            row_id = self._insert_version(conn, merged, moment, user)
+            AuditRepository.write(conn, self.table, key, "UPDATE", moment, user, diff)
+
+        logger.info("Обновлена запись %s %s: %s", self.table, key, sorted(diff))
+        return row_id, True
+
+    def soft_delete(self, business_key: str, user: str = "") -> None:
+        """Закрывает актуальную версию без вставки новой (удаление)."""
+        key = self.normalize_key(business_key)
+        with self.db.transaction() as conn:
+            current = self._current_row(conn, key)
+            if current is None:
+                raise NotFoundError(f"{self.label} «{key}» не найдена")
+            moment = next_after(str(current["valid_from"]))
+            self._close_version(conn, int(current["row_id"]), moment)
+            AuditRepository.write(
+                conn,
+                self.table,
+                key,
+                "DELETE",
+                moment,
+                user,
+                {"deleted": [False, True]},
+            )
+        logger.info("Удалена (закрыта) запись %s %s", self.table, key)
+
+    # ------------------------------------------------------------------ #
+    #  Служебные операции записи
+    # ------------------------------------------------------------------ #
+    def _close_version(self, conn: sqlite3.Connection, row_id: int, moment: str) -> None:
+        """Ставит valid_to текущей версии."""
+        conn.execute(
+            f"UPDATE {self.table} SET valid_to = ? WHERE row_id = ? AND valid_to IS NULL",
+            (moment, int(row_id)),
+        )
+
+    def _insert_version(
+        self,
+        conn: sqlite3.Connection,
+        values: dict,
+        moment: str,
+        user: str,
+    ) -> int:
+        """Вставляет новую версию записи."""
+        columns = list(self.columns) + ["valid_from", "valid_to", "created_by"]
+        params = [values.get(name) for name in self.columns] + [moment, None, user]
+        placeholders = ", ".join("?" for _ in columns)
+        sql = (
+            f"INSERT INTO {self.table} ({', '.join(columns)}) VALUES ({placeholders})"
+        )
+        try:
+            cursor = conn.execute(sql, params)
+        except sqlite3.IntegrityError as exc:
+            raise ConflictError(self._humanize(exc, values)) from exc
+        return int(cursor.lastrowid)
+
+    def _humanize(self, exc: sqlite3.IntegrityError, values: dict) -> str:
+        """Технический текст ошибки SQLite → понятное сообщение."""
+        text = str(exc)
+        key = values.get(self.key_field, "")
+        if "UNIQUE constraint failed" in text and self.table in text:
+            return f"{self.label} «{key}» уже существует в актуальной версии"
+        if "CHECK constraint failed" in text:
+            return (
+                "Нарушено ограничение данных: проверьте числа (ОЗУ, диск, "
+                "диагональ) и интервал действия версии"
+            )
+        return f"Ошибка сохранения {self.label}: {text}"
+
+    # ------------------------------------------------------------------ #
+    #  Хелперы
+    # ------------------------------------------------------------------ #
+    def as_dict(self, row: sqlite3.Row | dict | None) -> dict | None:
+        """Строка sqlite3 → обычный словарь."""
+        if row is None:
+            return None
+        return dict(row)
+
+    def escape_like(self, text: str) -> str:
+        """Экранирование спецсимволов LIKE."""
+        return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")

@@ -1,0 +1,405 @@
+"""
+Подключение к SQLite, создание и проверка схемы.
+
+Режимы работы:
+  * локальный файл — журнал WAL (быстрый, поддерживает параллельное чтение);
+  * сетевой ресурс (UNC-путь или явный флаг) — журнал DELETE: WAL требует
+    общей памяти и на SMB-шарах работает ненадёжно, а DELETE и больший
+    busy_timeout дают стабильную работу нескольких пользователей.
+
+Транзакции начинаются с BEGIN IMMEDIATE: блокировка записи берётся сразу,
+и при занятости операция повторяется с паузой (database is locked).
+"""
+from __future__ import annotations
+
+import logging
+import sqlite3
+import threading
+import time
+from contextlib import contextmanager
+from datetime import datetime
+from pathlib import Path
+from typing import Iterator, Sequence
+
+from db.migrations import (
+    SCHEMA_VERSION,
+    apply_migrations,
+    current_version,
+    ensure_version_record,
+)
+from utils.errors import DatabaseError
+from utils.paths import resource_path
+
+logger = logging.getLogger(__name__)
+
+SQLITE_HEADER = b"SQLite format 3\x00"
+
+REQUIRED_TABLES = (
+    "workplaces",
+    "users",
+    "computers",
+    "laptops",
+    "printers",
+    "monitors",
+    "phones",
+    "workplace_equipment",
+    "user_equipment",
+    "audit_log",
+    "schema_version",
+)
+REQUIRED_VIEWS = (
+    "v_workplaces_current",
+    "v_users_current",
+    "v_computers_current",
+    "v_laptops_current",
+    "v_printers_current",
+    "v_monitors_current",
+    "v_phones_current",
+    "v_workplace_devices",
+    "v_user_equipment_active",
+    "v_workplaces_history",
+    "v_users_history",
+    "v_computers_history",
+    "v_laptops_history",
+    "v_printers_history",
+    "v_monitors_history",
+    "v_phones_history",
+    "v_workplace_equipment_history",
+    "v_user_equipment_history",
+)
+REQUIRED_INDEXES = (
+    "ux_workplaces_current",
+    "ix_workplaces_history",
+    "ux_users_current",
+    "ix_users_history",
+    "ux_computers_current",
+    "ux_laptops_current",
+    "ux_printers_current",
+    "ux_monitors_current",
+    "ux_phones_current",
+    "ux_wp_equipment_pair",
+    "ux_equipment_active_owner",
+    "ux_user_equipment_pair",
+)
+REQUIRED_OBJECTS = REQUIRED_TABLES + REQUIRED_VIEWS + REQUIRED_INDEXES
+
+_schema_cache: str | None = None
+_views_cache: str | None = None
+
+
+def schema_sql() -> str:
+    """Текст DDL таблиц из db/schema.sql (читается один раз)."""
+    global _schema_cache
+    if _schema_cache is None:
+        path = resource_path("db", "schema.sql")
+        try:
+            _schema_cache = path.read_text(encoding="utf-8")
+        except OSError as exc:
+            raise DatabaseError(f"Не найден файл схемы {path}: {exc}") from exc
+    return _schema_cache
+
+
+def schema_views_sql() -> str:
+    """DDL представлений: выполняется после миграций.
+
+    Представления ссылаются на колонки, которые появляются в новых версиях
+    схемы. Поэтому их нельзя создавать до миграции старой БД.
+    """
+    global _views_cache
+    if _views_cache is None:
+        path = resource_path("db", "schema_views.sql")
+        try:
+            _views_cache = path.read_text(encoding="utf-8")
+        except OSError as exc:
+            raise DatabaseError(f"Не найден файл представлений {path}: {exc}") from exc
+    return _views_cache
+
+
+def file_state(path: Path) -> str:
+    """Состояние файла БД: missing | empty | ok | corrupt | unreadable."""
+    path = Path(path)
+    if not path.exists():
+        return "missing"
+    try:
+        if path.stat().st_size == 0:
+            return "empty"
+        with path.open("rb") as fh:
+            header = fh.read(len(SQLITE_HEADER))
+    except OSError:
+        return "unreadable"
+    return "ok" if header == SQLITE_HEADER else "corrupt"
+
+
+def connect(
+    path: Path,
+    timeout: float = 10.0,
+    journal_mode: str = "WAL",
+    busy_timeout_ms: int = 10_000,
+) -> sqlite3.Connection:
+    """Открывает соединение с настройками под локальный или сетевой режим."""
+    conn = sqlite3.connect(
+        str(path),
+        timeout=float(timeout),
+        isolation_level=None,  # транзакциями управляем сами
+        check_same_thread=True,
+    )
+    conn.row_factory = sqlite3.Row
+    # На сетевой шаре WAL не используется: журнал в файле, а не в памяти.
+    conn.execute(f"PRAGMA journal_mode={journal_mode}")
+    conn.execute("PRAGMA synchronous=NORMAL" if journal_mode == "WAL" else "PRAGMA synchronous=FULL")
+    conn.execute("PRAGMA foreign_keys=ON")
+    conn.execute(f"PRAGMA busy_timeout={int(busy_timeout_ms)}")
+    return conn
+
+
+def is_locked_error(exc: BaseException) -> bool:
+    """Похожа ли ошибка на занятую блокировку БД."""
+    text = str(exc).lower()
+    return "locked" in text or "busy" in text
+
+
+def schema_objects(conn: sqlite3.Connection) -> set[str]:
+    """Имена всех таблиц, индексов, представлений и триггеров."""
+    rows = conn.execute("SELECT name FROM sqlite_master").fetchall()
+    return {str(row[0]) for row in rows}
+
+
+def verify_schema(conn: sqlite3.Connection) -> list[str]:
+    """Возвращает список отсутствующих обязательных объектов схемы."""
+    existing = schema_objects(conn)
+    return [name for name in REQUIRED_OBJECTS if name not in existing]
+
+
+def ensure_database(
+    path: Path,
+    timeout: float = 10.0,
+    journal_mode: str = "WAL",
+    busy_timeout_ms: int = 10_000,
+) -> bool:
+    """Проверяет БД и при необходимости создаёт её.
+
+    Возвращает True, если файл создан этим вызовом, и False, если БД уже
+    существовала (схема всё равно проверяется и дополняется).
+    """
+    path = Path(path)
+    state = file_state(path)
+    if state == "corrupt":
+        raise DatabaseError(
+            f"Файл {path} не является базой SQLite. "
+            "Укажите другой файл или переименуйте повреждённый."
+        )
+    if state == "unreadable":
+        raise DatabaseError(f"Нет доступа к файлу БД {path}.")
+
+    created = state in ("missing", "empty")
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise DatabaseError(f"Не удалось создать каталог для БД: {exc}") from exc
+
+    try:
+        conn = connect(path, timeout, journal_mode, busy_timeout_ms)
+    except sqlite3.Error as exc:
+        logger.exception("Не удалось подключиться к БД %s", path)
+        raise DatabaseError(f"Не удалось подключиться к {path}: {exc}") from exc
+
+    try:
+        logger.info("Проверяю схему БД: %s (версия до обновления: %s)",
+                    path, current_version(conn))
+        # 1. Таблицы и индексы, которые безопасны для старой схемы.
+        conn.executescript(schema_sql())
+        ensure_version_record(conn)
+        # 2. Миграции: добавляют колонки и новые таблицы.
+        applied = apply_migrations(conn)
+        if applied:
+            logger.info("Миграции схемы применены: %s", applied)
+        # 3. Представления — только после миграций.
+        conn.executescript(schema_views_sql())
+
+        missing = verify_schema(conn)
+        if missing:
+            raise DatabaseError("В схеме отсутствуют объекты: " + ", ".join(missing))
+        logger.info(
+            "%s: %s (схема v%s, журнал %s)",
+            "БД создана" if created else "БД открыта",
+            path,
+            current_version(conn),
+            journal_mode,
+        )
+    except sqlite3.Error as exc:
+        logger.exception("Ошибка схемы БД %s: %s", path, exc)
+        raise DatabaseError(f"Ошибка при создании схемы: {exc}") from exc
+    except DatabaseError:
+        logger.exception("Схема БД %s не прошла проверку", path)
+        raise
+    finally:
+        conn.close()
+
+    return created
+
+
+class Database:
+    """Обёртка над sqlite3: соединение на поток, повторы и транзакции."""
+
+    def __init__(
+        self,
+        path: Path | str,
+        timeout: float = 10.0,
+        journal_mode: str = "WAL",
+        busy_timeout_ms: int = 10_000,
+        retries: int = 3,
+    ):
+        self.path = Path(path)
+        self.timeout = float(timeout)
+        self.journal_mode = journal_mode
+        self.busy_timeout_ms = int(busy_timeout_ms)
+        self.retries = max(1, int(retries))
+        self._local = threading.local()
+
+    # --- соединение ---------------------------------------------------
+    def connection(self) -> sqlite3.Connection:
+        """Соединение текущего потока (создаётся при первом обращении)."""
+        conn = getattr(self._local, "conn", None)
+        if conn is None:
+            conn = connect(
+                self.path, self.timeout, self.journal_mode, self.busy_timeout_ms
+            )
+            self._local.conn = conn
+        return conn
+
+    def close(self) -> None:
+        """Закрывает соединение текущего потока."""
+        conn = getattr(self._local, "conn", None)
+        if conn is not None:
+            try:
+                conn.close()
+            finally:
+                self._local.conn = None
+
+    # --- повторы при блокировке --------------------------------------
+    def _retry(self, action, description: str):
+        """Выполняет действие, повторяя его при «database is locked»."""
+        delay = 0.2
+        last_error: Exception | None = None
+        for attempt in range(1, self.retries + 1):
+            try:
+                return action()
+            except sqlite3.OperationalError as exc:
+                if not is_locked_error(exc):
+                    raise
+                last_error = exc
+                logger.warning(
+                    "%s: БД занята (попытка %s из %s)",
+                    description,
+                    attempt,
+                    self.retries,
+                )
+                time.sleep(delay)
+                delay = min(delay * 2, 2.0)
+        raise DatabaseError(
+            f"База данных занята другим пользователем. {description}. "
+            "Повторите операцию позже."
+        ) from last_error
+
+    # --- запросы ------------------------------------------------------
+    def query(self, sql: str, params: Sequence | dict = ()) -> list[sqlite3.Row]:
+        """SELECT → список строк."""
+        return self.connection().execute(sql, params).fetchall()
+
+    def query_one(self, sql: str, params: Sequence | dict = ()) -> sqlite3.Row | None:
+        """SELECT → одна строка или None."""
+        return self.connection().execute(sql, params).fetchone()
+
+    def scalar(self, sql: str, params: Sequence | dict = (), default=None):
+        """SELECT → первое значение первой строки."""
+        row = self.query_one(sql, params)
+        if row is None or row[0] is None:
+            return default
+        return row[0]
+
+    def execute(self, sql: str, params: Sequence | dict = ()) -> sqlite3.Cursor:
+        """Одиночный INSERT/UPDATE/DELETE (авто-коммит)."""
+        return self.connection().execute(sql, params)
+
+    @contextmanager
+    def transaction(self) -> Iterator[sqlite3.Connection]:
+        """Транзакция BEGIN IMMEDIATE с повтором при блокировке."""
+        conn = self.connection()
+
+        def begin() -> None:
+            conn.execute("BEGIN IMMEDIATE")
+
+        self._retry(begin, "Начало транзакции")
+        try:
+            yield conn
+            self._retry(lambda: conn.execute("COMMIT"), "Сохранение изменений")
+        except Exception:
+            try:
+                conn.execute("ROLLBACK")
+            except sqlite3.Error:  # pragma: no cover - соединение уже мертво
+                pass
+            raise
+
+    # --- обслуживание -------------------------------------------------
+    def backup(self, dest_dir: Path, keep: int = 7) -> Path | None:
+        """Резервная копия БД: не чаще одного раза в день.
+
+        При работе нескольких пользователей ежедневная копия достаточна,
+        а копирование на каждый запуск только нагружало бы сеть.
+        """
+        dest_dir = Path(dest_dir)
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        today = datetime.now().strftime("%Y%m%d")
+        existing = sorted(dest_dir.glob(f"cmdb_{today}_*.db"))
+        if existing:
+            return existing[-1]
+
+        dest = dest_dir / f"cmdb_{today}_{datetime.now():%H%M%S}.db"
+        target = sqlite3.connect(str(dest))
+        try:
+            self.connection().backup(target)
+        finally:
+            target.close()
+        logger.info("Резервная копия БД: %s", dest)
+
+        copies = sorted(
+            dest_dir.glob("cmdb_*.db"), key=lambda p: p.stat().st_mtime, reverse=True
+        )
+        for old in copies[max(1, int(keep)):]:
+            try:
+                old.unlink()
+            except OSError:  # pragma: no cover
+                logger.warning("Не удалось удалить старую копию %s", old)
+        return dest
+
+    def schema_version(self) -> int:
+        """Применённая версия схемы."""
+        return current_version(self.connection())
+
+    def stats(self) -> dict[str, int]:
+        """Число актуальных записей по каждой сущности."""
+        tables = (
+            ("workplaces", "workplaces"),
+            ("users", "users"),
+            ("computers", "computers"),
+            ("laptops", "laptops"),
+            ("printers", "printers"),
+            ("monitors", "monitors"),
+            ("phones", "phones"),
+            ("placement", "workplace_equipment"),
+            ("assignment", "user_equipment"),
+        )
+        result: dict[str, int] = {}
+        for name, table in tables:
+            result[name] = int(
+                self.scalar(
+                    f"SELECT COUNT(*) FROM {table} WHERE valid_to IS NULL", default=0
+                )
+            )
+        result["audit"] = int(self.scalar("SELECT COUNT(*) FROM audit_log", default=0))
+        return result
+
+
+def expected_schema_version() -> int:
+    """Версия схемы, ожидаемая этой сборкой приложения."""
+    return SCHEMA_VERSION

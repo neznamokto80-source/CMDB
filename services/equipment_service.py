@@ -1,0 +1,97 @@
+"""
+Общий сервис для техники: компьютеры, ноутбуки, принтеры, мониторы, телефоны.
+
+Перед soft-delete закрываются обе связи: размещение на РМ и выдача
+пользователям. Иначе остались бы «висячие» ссылки на несуществующую
+технику.
+"""
+from __future__ import annotations
+
+import logging
+from datetime import datetime
+
+from db.connection import Database
+from repositories.base import VersionedRepository
+from repositories.links import LinkRepository
+from repositories.user_equipment import UserEquipmentRepository
+
+logger = logging.getLogger(__name__)
+
+
+class EquipmentService:
+    """Базовые операции над версионной единицей техники."""
+
+    entity: str = ""
+    equipment_type: str = ""
+    repo_class: type[VersionedRepository] = VersionedRepository
+    label: str = "Техника"
+
+    def __init__(self, database: Database, user: str = "", lenient_codes: bool = False):
+        self.db = database
+        self.user = user or "system"
+        self.repo = self.repo_class(database, lenient_codes)
+        self.links = LinkRepository(database)
+        self.user_links = UserEquipmentRepository(database)
+
+    # --- запись -------------------------------------------------------
+    def create(self, entity: dict, user: str | None = None) -> int:
+        return self.repo.create(entity or {}, user or self.user)
+
+    def update(self, business_key: str, changes: dict,
+               user: str | None = None) -> tuple[int, bool]:
+        return self.repo.update(business_key, changes or {}, user or self.user)
+
+    def soft_delete(self, business_key: str, user: str | None = None) -> None:
+        """Закрывает связи (РМ и пользователи), затем саму версию."""
+        author = user or self.user
+        placements = self.links.detach_all_for_equipment(
+            self.equipment_type, business_key, author
+        )
+        assignments = self.user_links.detach_all_for_equipment(
+            self.equipment_type, business_key, author
+        )
+        if placements or assignments:
+            logger.info(
+                "При удалении %s %s закрыто: размещений %s, выдач %s",
+                self.equipment_type,
+                business_key,
+                placements,
+                assignments,
+            )
+        self.repo.soft_delete(business_key, author)
+
+    # --- чтение -------------------------------------------------------
+    def get_current(self, business_key: str) -> dict | None:
+        """Актуальная версия с добавленными связями (РМ и пользователи)."""
+        data = self.repo.get_current(business_key)
+        if data is None:
+            return None
+        number = str(data.get(self.repo.key_field, business_key))
+        data["placement"] = self.links.owner_of(self.equipment_type, number)
+        data["users"] = self.user_links.users_of_device(self.equipment_type, number)
+        return data
+
+    def get_at(self, business_key: str, moment: str | datetime) -> dict | None:
+        return self.repo.get_at(business_key, moment)
+
+    def get_history(self, business_key: str) -> list[dict]:
+        return self.repo.get_history(business_key)
+
+    def list_current(self, search: str = "", status: str = "",
+                     limit: int | None = None) -> list[dict]:
+        return self.repo.list_current(search, status, limit)
+
+    def count_current(self) -> int:
+        return self.repo.count_current()
+
+    def list_keys(self) -> list[str]:
+        return self.repo.list_keys()
+
+    # --- связи --------------------------------------------------------
+    def owner(self, business_key: str) -> dict | None:
+        """Рабочее место устройства."""
+        return self.links.owner_of(self.equipment_type, business_key)
+
+    def users(self, business_key: str) -> list[dict]:
+        """Пользователи устройства."""
+        return self.user_links.users_of_device(self.equipment_type, business_key)

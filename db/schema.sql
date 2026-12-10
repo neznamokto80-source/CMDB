@@ -1,0 +1,234 @@
+-- Схема БД CMDB версии 2: SCD Type 2 для всех сущностей.
+-- Каждая строка версионной таблицы — версия, действовавшая в интервале
+-- [valid_from, valid_to). valid_to IS NULL — актуальная версия.
+-- Частичные UNIQUE-индексы гарантируют ровно одну актуальную версию
+-- на бизнес-ключ. Физических DELETE нет: удаление = закрытие интервала.
+--
+-- Версия 2 добавила: справочник пользователей, ноутбуки, телефоны,
+-- версионную выдачу техники пользователям (user_equipment) и разрешила
+-- несколько устройств одного типа на одном рабочем месте.
+
+-- 1. Рабочие места ---------------------------------------------------------
+CREATE TABLE IF NOT EXISTS workplaces (
+    row_id        INTEGER PRIMARY KEY AUTOINCREMENT,
+    code          TEXT NOT NULL,
+    location      TEXT,
+    user_login    TEXT,
+    status        TEXT NOT NULL DEFAULT 'active',
+    valid_from    TEXT NOT NULL,
+    valid_to      TEXT,
+    created_by    TEXT NOT NULL,
+    CHECK (valid_to IS NULL OR valid_to > valid_from)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_workplaces_current
+    ON workplaces(code) WHERE valid_to IS NULL;
+CREATE INDEX IF NOT EXISTS ix_workplaces_history
+    ON workplaces(code, valid_from DESC);
+CREATE INDEX IF NOT EXISTS ix_workplaces_valid_to
+    ON workplaces(code, valid_to);
+
+-- 2. Пользователи (справочник) --------------------------------------------
+CREATE TABLE IF NOT EXISTS users (
+    row_id        INTEGER PRIMARY KEY AUTOINCREMENT,
+    login         TEXT NOT NULL,
+    fio           TEXT,
+    position      TEXT,
+    department    TEXT,
+    phone         TEXT,
+    email         TEXT,
+    status        TEXT NOT NULL DEFAULT 'active',
+    valid_from    TEXT NOT NULL,
+    valid_to      TEXT,
+    created_by    TEXT NOT NULL,
+    CHECK (valid_to IS NULL OR valid_to > valid_from)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_users_current
+    ON users(login) WHERE valid_to IS NULL;
+CREATE INDEX IF NOT EXISTS ix_users_history
+    ON users(login, valid_from DESC);
+CREATE INDEX IF NOT EXISTS ix_users_valid_to
+    ON users(login, valid_to);
+
+-- 3. Компьютеры -----------------------------------------------------------
+CREATE TABLE IF NOT EXISTS computers (
+    row_id        INTEGER PRIMARY KEY AUTOINCREMENT,
+    inventory_no  TEXT NOT NULL,
+    model         TEXT,
+    cpu           TEXT,
+    ram_gb        INTEGER,
+    disk_gb       INTEGER,
+    os            TEXT,
+    ip            TEXT,
+    mac           TEXT,
+    status        TEXT NOT NULL DEFAULT 'active',
+    valid_from    TEXT NOT NULL,
+    valid_to      TEXT,
+    created_by    TEXT NOT NULL,
+    CHECK (valid_to IS NULL OR valid_to > valid_from),
+    CHECK (ram_gb IS NULL OR ram_gb > 0),
+    CHECK (disk_gb IS NULL OR disk_gb > 0)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_computers_current
+    ON computers(inventory_no) WHERE valid_to IS NULL;
+CREATE INDEX IF NOT EXISTS ix_computers_history
+    ON computers(inventory_no, valid_from DESC);
+CREATE INDEX IF NOT EXISTS ix_computers_valid_to
+    ON computers(inventory_no, valid_to);
+
+-- 4. Ноутбуки -------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS laptops (
+    row_id        INTEGER PRIMARY KEY AUTOINCREMENT,
+    inventory_no  TEXT NOT NULL,
+    model         TEXT,
+    cpu           TEXT,
+    ram_gb        INTEGER,
+    disk_gb       INTEGER,
+    os            TEXT,
+    ip            TEXT,
+    mac           TEXT,
+    serial_no     TEXT,
+    status        TEXT NOT NULL DEFAULT 'active',
+    valid_from    TEXT NOT NULL,
+    valid_to      TEXT,
+    created_by    TEXT NOT NULL,
+    CHECK (valid_to IS NULL OR valid_to > valid_from),
+    CHECK (ram_gb IS NULL OR ram_gb > 0),
+    CHECK (disk_gb IS NULL OR disk_gb > 0)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_laptops_current
+    ON laptops(inventory_no) WHERE valid_to IS NULL;
+CREATE INDEX IF NOT EXISTS ix_laptops_history
+    ON laptops(inventory_no, valid_from DESC);
+CREATE INDEX IF NOT EXISTS ix_laptops_valid_to
+    ON laptops(inventory_no, valid_to);
+
+-- 5. Принтеры -------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS printers (
+    row_id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    inventory_no    TEXT NOT NULL,
+    model           TEXT,
+    ip              TEXT,
+    cartridge_model TEXT,
+    status          TEXT NOT NULL DEFAULT 'active',
+    valid_from      TEXT NOT NULL,
+    valid_to        TEXT,
+    created_by      TEXT NOT NULL,
+    CHECK (valid_to IS NULL OR valid_to > valid_from)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_printers_current
+    ON printers(inventory_no) WHERE valid_to IS NULL;
+CREATE INDEX IF NOT EXISTS ix_printers_history
+    ON printers(inventory_no, valid_from DESC);
+CREATE INDEX IF NOT EXISTS ix_printers_valid_to
+    ON printers(inventory_no, valid_to);
+
+-- 6. Мониторы -------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS monitors (
+    row_id        INTEGER PRIMARY KEY AUTOINCREMENT,
+    inventory_no  TEXT NOT NULL,
+    model         TEXT,
+    diagonal      REAL,
+    serial_no     TEXT,
+    status        TEXT NOT NULL DEFAULT 'active',
+    valid_from    TEXT NOT NULL,
+    valid_to      TEXT,
+    created_by    TEXT NOT NULL,
+    CHECK (valid_to IS NULL OR valid_to > valid_from),
+    CHECK (diagonal IS NULL OR diagonal > 0)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_monitors_current
+    ON monitors(inventory_no) WHERE valid_to IS NULL;
+CREATE INDEX IF NOT EXISTS ix_monitors_history
+    ON monitors(inventory_no, valid_from DESC);
+CREATE INDEX IF NOT EXISTS ix_monitors_valid_to
+    ON monitors(inventory_no, valid_to);
+
+-- 7. Телефоны -------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS phones (
+    row_id        INTEGER PRIMARY KEY AUTOINCREMENT,
+    inventory_no  TEXT NOT NULL,
+    model         TEXT,
+    phone_number  TEXT,
+    imei          TEXT,
+    status        TEXT NOT NULL DEFAULT 'active',
+    valid_from    TEXT NOT NULL,
+    valid_to      TEXT,
+    created_by    TEXT NOT NULL,
+    CHECK (valid_to IS NULL OR valid_to > valid_from)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_phones_current
+    ON phones(inventory_no) WHERE valid_to IS NULL;
+CREATE INDEX IF NOT EXISTS ix_phones_history
+    ON phones(inventory_no, valid_from DESC);
+CREATE INDEX IF NOT EXISTS ix_phones_valid_to
+    ON phones(inventory_no, valid_to);
+
+-- 8. Размещение техники на РМ (версионная связь) --------------------------
+CREATE TABLE IF NOT EXISTS workplace_equipment (
+    row_id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    workplace_code  TEXT NOT NULL,
+    equipment_type  TEXT NOT NULL
+                    CHECK (equipment_type IN ('pc','laptop','printer','monitor','phone')),
+    equipment_no    TEXT NOT NULL,
+    valid_from      TEXT NOT NULL,
+    valid_to        TEXT,
+    comment         TEXT,
+    created_by      TEXT NOT NULL,
+    CHECK (valid_to IS NULL OR valid_to > valid_from)
+);
+-- Одна и та же пара «РМ — устройство» не дублируется; устройств одного типа
+-- на РМ может быть несколько (два монитора, принтер и МФУ и т.п.).
+CREATE UNIQUE INDEX IF NOT EXISTS ux_wp_equipment_pair
+    ON workplace_equipment(workplace_code, equipment_type, equipment_no)
+    WHERE valid_to IS NULL;
+-- Устройство стоит на одном рабочем месте (сетевой принтер обслуживает
+-- нескольких пользователей — это отдельная связь в user_equipment).
+CREATE UNIQUE INDEX IF NOT EXISTS ux_equipment_active_owner
+    ON workplace_equipment(equipment_type, equipment_no) WHERE valid_to IS NULL;
+CREATE INDEX IF NOT EXISTS ix_wp_equipment_history
+    ON workplace_equipment(workplace_code, equipment_type, valid_from DESC);
+CREATE INDEX IF NOT EXISTS ix_wp_equipment_device
+    ON workplace_equipment(equipment_type, equipment_no, valid_from DESC);
+
+-- 9. Выдача техники пользователям (версионная связь, много-ко-многим) ------
+CREATE TABLE IF NOT EXISTS user_equipment (
+    row_id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_login      TEXT NOT NULL,
+    equipment_type  TEXT NOT NULL
+                    CHECK (equipment_type IN ('pc','laptop','printer','monitor','phone')),
+    equipment_no    TEXT NOT NULL,
+    relation        TEXT NOT NULL DEFAULT 'owner',  -- owner | shared | responsible
+    valid_from      TEXT NOT NULL,
+    valid_to        TEXT,
+    comment         TEXT,
+    created_by      TEXT NOT NULL,
+    CHECK (valid_to IS NULL OR valid_to > valid_from)
+);
+-- Повторная выдача той же техники тому же пользователю запрещена.
+CREATE UNIQUE INDEX IF NOT EXISTS ux_user_equipment_pair
+    ON user_equipment(user_login, equipment_type, equipment_no)
+    WHERE valid_to IS NULL;
+-- У устройства может быть несколько пользователей (сетевой принтер),
+-- поэтому уникальности по устройству здесь нет — только индекс.
+CREATE INDEX IF NOT EXISTS ix_user_equipment_device
+    ON user_equipment(equipment_type, equipment_no) WHERE valid_to IS NULL;
+CREATE INDEX IF NOT EXISTS ix_user_equipment_history
+    ON user_equipment(user_login, equipment_type, valid_from DESC);
+
+-- 10. Журнал действий (не источник истории) -------------------------------
+CREATE TABLE IF NOT EXISTS audit_log (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    table_name   TEXT NOT NULL,
+    business_key TEXT NOT NULL,
+    action       TEXT NOT NULL,   -- CREATE | UPDATE | DELETE | ATTACH | DETACH
+    changed_at   TEXT NOT NULL,
+    changed_by   TEXT NOT NULL,
+    details      TEXT             -- JSON: {поле: [было, стало]}
+);
+CREATE INDEX IF NOT EXISTS ix_audit_key
+    ON audit_log(table_name, business_key, changed_at DESC);
+CREATE INDEX IF NOT EXISTS ix_audit_time
+    ON audit_log(changed_at DESC);
+
+-- 11. Версия схемы --------------------------------------------------------
+CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL);

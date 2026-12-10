@@ -1,0 +1,368 @@
+"""
+Сборка EXE через PyInstaller (по образцу BO_API/build_exe.py).
+
+Использование:
+    python build_exe.py              # GUI + CLI, один файл
+    python build_exe.py --gui        # только GUI
+    python build_exe.py --cli        # только CLI
+    python build_exe.py --dir        # папка с файлами (быстрый запуск)
+    python build_exe.py --clean      # только очистка dist/ и build/
+
+Ключевые моменты:
+  * ezPyQt5 собирается с --collect-binaries и --collect-data, иначе
+    --onefile падает с «DLL load failed»;
+  * hidden-import'ы фильтруются по фактической импортируемости, поэтому
+    отсутствие openpyxl или pytest не ломает сборку;
+  * версия приложения в имя EXE не попадает: она видна только в справке
+    приложения, поэтому обновление версии не меняет путь к файлу на сетевом
+    диске и ярлыки пользователей продолжают работать.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import importlib
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+PROJECT_ROOT = Path(__file__).resolve().parent
+DIST_DIR = PROJECT_ROOT / "dist"
+BUILD_DIR = PROJECT_ROOT / "build"
+
+# Версия приложения — только для отчёта о сборке, не для имени файла.
+sys.path.insert(0, str(PROJECT_ROOT))
+try:
+    from gui.version import APP_VERSION
+except Exception:  # pragma: no cover - сборка не должна падать из-за версии
+    APP_VERSION = "0"
+
+# Обязательные для PyQt5 модули: без них EXE не запускается.
+HIDDEN_IMPORTS = [
+    "PyQt5",
+    "PyQt5.QtWidgets",
+    "PyQt5.QtCore",
+    "PyQt5.QtGui",
+    "PyQt5.QtSql",
+    "PyQt5.sip",
+    "sqlite3",
+    "sqlite3.dbapi2",
+    "openpyxl",
+    "openpyxl.styles",
+    "openpyxl.utils",
+    "logging.handlers",
+    "ipaddress",
+    "getpass",
+]
+
+# Данные, которые нужны приложению в рантайме (схема, шаблон конфига, иконка).
+DATAS = [
+    (PROJECT_ROOT / "config.example.json", "."),
+    (PROJECT_ROOT / "db" / "schema.sql", "db"),
+    (PROJECT_ROOT / "db" / "schema_views.sql", "db"),
+    (PROJECT_ROOT / "assets", "assets"),
+    (PROJECT_ROOT / "docs", "docs"),
+    (PROJECT_ROOT / "README.md", "."),
+    (PROJECT_ROOT / "ChangeLog.md", "."),
+]
+
+ICON_PATH = PROJECT_ROOT / "assets" / "cmdb.ico"
+
+# Другие Qt-биндинги и тяжёлые библиотеки в сборку не попадают.
+EXCLUDED_MODULES = [
+    "PyQt6",
+    "PySide2",
+    "PySide6",
+    "pandas",
+    "numpy",
+    "matplotlib",
+    "oracledb",
+    "tkinter",
+]
+
+# Модули проекта для проверки импортируемости перед сборкой.
+PROJECT_MODULES = [
+    "db.connection",
+    "repositories.base",
+    "repositories.workplaces",
+    "repositories.users",
+    "repositories.laptops",
+    "repositories.phones",
+    "repositories.links",
+    "repositories.user_equipment",
+    "services",
+    "ui.main_window",
+    "ui.tabs.workplaces_tab",
+    "ui.tabs.users_tab",
+    "ui.tabs.assignments_tab",
+    "ui.tabs.search_tab",
+    "ui.dialogs.card_dialog",
+    "ui.dialogs.help_dialog",
+    "utils.validators",
+    "utils.export",
+    "utils.startup",
+    "main",
+    "main_cli",
+]
+
+
+# --------------------------------------------------------------------------- #
+#  Служебные функции
+# --------------------------------------------------------------------------- #
+def clean() -> None:
+    """Удаляет каталоги dist/ и build/."""
+    for folder in (DIST_DIR, BUILD_DIR):
+        if folder.exists():
+            shutil.rmtree(folder)
+    for spec in PROJECT_ROOT.glob("*.spec"):
+        spec.unlink()
+    print("Очистка завершена: удалены dist/, build/ и *.spec")
+
+
+def ensure_pyinstaller() -> None:
+    """Проверяет PyInstaller и при отсутствии ставит его через pip."""
+    try:
+        import PyInstaller  # noqa: F401
+    except ImportError:
+        print("PyInstaller не установлен. Устанавливаю...")
+        subprocess.check_call([sys.executable, "-m", "pip", "install", "pyinstaller"])
+    import PyInstaller
+
+    print(f"PyInstaller: {PyInstaller.__version__}")
+
+
+def ensure_pyqt5() -> None:
+    """Проверяет PyQt5 и при отсутствии ставит его через pip."""
+    try:
+        from PyQt5.QtCore import QT_VERSION_STR
+
+        print(f"PyQt5: Qt {QT_VERSION_STR}")
+    except ImportError:
+        print("PyQt5 не установлен. Устанавливаю...")
+        subprocess.check_call([sys.executable, "-m", "pip", "install", "PyQt5"])
+
+
+def filter_hidden_imports(hidden_imports: list[str]) -> list[str]:
+    """Оставляет только реально импортируемые модули.
+
+    Без фильтра PyInstaller падает на --hidden-import для неустановленной
+    опциональной библиотеки (например, openpyxl).
+    """
+    kept: list[str] = []
+    for name in hidden_imports:
+        try:
+            importlib.import_module(name)
+        except (ImportError, ModuleNotFoundError):
+            print(f"  [пропущен hidden-import] {name} — не установлен/не найден")
+            continue
+        kept.append(name)
+    return kept
+
+
+def check_project() -> bool:
+    """Проверяет импортируемость модулей и наличие обязательных файлов."""
+    print("\n=== Проверка проекта ===")
+    ok = True
+
+    for module in PROJECT_MODULES:
+        try:
+            importlib.import_module(module)
+        except Exception as exc:  # noqa: BLE001 - показываем причину
+            print(f"  [ошибка импорта] {module}: {exc}")
+            ok = False
+    if ok:
+        print(f"  модули: {len(PROJECT_MODULES)} — импортируются")
+
+    required = [
+        PROJECT_ROOT / "config.example.json",
+        PROJECT_ROOT / "db" / "schema.sql",
+        PROJECT_ROOT / "db" / "schema_views.sql",
+        PROJECT_ROOT / "assets" / "cmdb.ico",
+        PROJECT_ROOT / "main.py",
+        PROJECT_ROOT / "run_gui.py",
+        PROJECT_ROOT / "main_cli.py",
+    ]
+    for path in required:
+        if not path.exists():
+            print(f"  [нет файла] {path}")
+            ok = False
+    if not ICON_PATH.exists():
+        print(f"  [нет иконки] {ICON_PATH} — создайте: python tools/make_icon.py")
+    print(f"  версия приложения: {APP_VERSION}")
+    return ok
+
+
+def _datas_existing() -> list[tuple[Path, str]]:
+    """Только существующие элементы DATAS (отсутствие не ломает сборку)."""
+    result = []
+    for source, destination in DATAS:
+        if source.exists():
+            result.append((source, destination))
+        else:
+            print(f"  [пропущены данные] {source} — файл не найден")
+    return result
+
+
+def _build_command(name: str, entry: Path, windowed: bool, onefile: bool) -> list[str]:
+    """Собирает командную строку PyInstaller."""
+    command = [
+        sys.executable,
+        "-m",
+        "PyInstaller",
+        "--name",
+        name,
+        "--console" if not windowed else "--windowed",
+        "--noconfirm",
+        "--clean",
+        "--onefile" if onefile else "--onedir",
+    ]
+
+    if ICON_PATH.exists():
+        command.extend(["--icon", str(ICON_PATH)])
+
+    # Без этих двух ключей --onefile с PyQt5 не запускается (DLL/плагины).
+    command.extend(["--collect-binaries", "PyQt5"])
+    command.extend(["--collect-data", "PyQt5"])
+
+    for hidden in filter_hidden_imports(HIDDEN_IMPORTS):
+        command.extend(["--hidden-import", hidden])
+
+    for module in EXCLUDED_MODULES:
+        command.extend(["--exclude-module", module])
+
+    import os
+
+    for source, destination in _datas_existing():
+        command.extend(["--add-data", f"{source}{os.pathsep}{destination}"])
+
+    command.append(str(entry))
+    return command
+
+
+def _run_build(title: str, name: str, entry: Path, windowed: bool, onefile: bool) -> bool:
+    """Запускает сборку одного варианта и печатает команду."""
+    print(f"\n=== Сборка {title} ===")
+    if not entry.exists():
+        print(f"  [ошибка] нет точки входа {entry}")
+        return False
+
+    command = _build_command(name, entry, windowed, onefile)
+    print("Команда: " + " ".join(command))
+    result = subprocess.run(command, cwd=str(PROJECT_ROOT))
+    return result.returncode == 0
+
+
+def build_gui(onefile: bool = True) -> bool:
+    """Собирает GUI-версию."""
+    return _run_build(
+        "GUI",
+        "CMDB",
+        PROJECT_ROOT / "run_gui.py",
+        windowed=True,
+        onefile=onefile,
+    )
+
+
+def build_cli(onefile: bool = True) -> bool:
+    """Собирает CLI-версию."""
+    return _run_build(
+        "CLI",
+        "CMDB_CLI",
+        PROJECT_ROOT / "main_cli.py",
+        windowed=False,
+        onefile=onefile,
+    )
+
+
+def copy_runtime_files() -> None:
+    """Кладёт рядом с EXE config.json и рабочие каталоги logs/ и data/."""
+    if not DIST_DIR.exists():
+        return
+
+    targets: list[Path] = []
+    for item in DIST_DIR.iterdir():
+        if item.is_dir():
+            targets.append(item)
+    if any(item.is_file() for item in DIST_DIR.iterdir()):
+        targets.append(DIST_DIR)
+
+    for target in targets:
+        config_path = target / "config.json"
+        source = PROJECT_ROOT / "config.example.json"
+        if source.exists() and not config_path.exists():
+            shutil.copy2(source, config_path)
+        (target / "logs").mkdir(exist_ok=True)
+        (target / "data").mkdir(exist_ok=True)
+        print(f"  рабочие файлы: {target}")
+
+
+def _sha256(path: Path) -> str:
+    """Контрольная сумма файла."""
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for block in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def report() -> None:
+    """Итоговый отчёт: файлы в dist/, размер и SHA-256."""
+    print("\n=== Итоги ===")
+    if not DIST_DIR.exists():
+        print("  dist/ не создан")
+        return
+    for item in sorted(DIST_DIR.rglob("*")):
+        if item.is_file() and item.suffix.lower() in (".exe", ""):
+            size = item.stat().st_size / (1024 * 1024)
+            print(f"  {item.relative_to(DIST_DIR)}  {size:.1f} МБ")
+            print(f"    sha256: {_sha256(item)}")
+
+
+# --------------------------------------------------------------------------- #
+#  Точка входа
+# --------------------------------------------------------------------------- #
+def main(argv: list[str] | None = None) -> int:
+    """Разбирает аргументы и выполняет сборку."""
+    parser = argparse.ArgumentParser(description="Сборка EXE для CMDB")
+    parser.add_argument("--gui", action="store_true", help="только GUI")
+    parser.add_argument("--cli", action="store_true", help="только CLI")
+    parser.add_argument("--onefile", action="store_true", help="один файл (по умолчанию)")
+    parser.add_argument("--dir", action="store_true", help="папка с файлами")
+    parser.add_argument("--clean", action="store_true", help="только очистка")
+    args = parser.parse_args(argv)
+
+    if args.clean:
+        clean()
+        return 0
+
+    onefile = not args.dir
+    print("Режим:", "onefile" if onefile else "onedir")
+
+    ensure_pyinstaller()
+    ensure_pyqt5()
+
+    if not check_project():
+        print("\nПроверка проекта выявила проблемы. Сборка остановлена.")
+        return 2
+
+    clean()
+    results: list[tuple[str, bool]] = []
+
+    if not args.cli:
+        results.append(("GUI", build_gui(onefile)))
+    if not args.gui:
+        results.append(("CLI", build_cli(onefile)))
+
+    copy_runtime_files()
+
+    print("\n=== Итоги сборки ===")
+    for name, success in results:
+        print(f"  {name}: {'OK' if success else 'ОШИБКА'}")
+    report()
+
+    return 0 if all(success for _name, success in results) else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

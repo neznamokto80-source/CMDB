@@ -1,0 +1,197 @@
+"""
+Описание полей сущностей.
+
+Один список полей управляет всем: формой ввода, колонками таблиц, набором
+валидируемых значений, подписями CSV и выпадающими списками справочников.
+Поле с kind="reference" рисуется как QComboBox, значения берутся из
+указанной сущности (например, пользователь из справочника users).
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from utils.validators import (
+    EQUIPMENT_LABELS,
+    EQUIPMENT_TYPES,
+    RELATION_LABELS,
+    RELATIONS,
+    STATUS_LABELS,
+    STATUSES,
+)
+
+
+@dataclass(frozen=True)
+class Field:
+    """Поле сущности.
+
+    kind: text | int | float | combo | ip | mac | reference
+    reference: имя сущности-справочника для kind="reference"
+    """
+
+    name: str
+    label: str
+    kind: str = "text"
+    required: bool = False
+    max_len: int = 200
+    hint: str = ""
+    reference: str = ""
+
+
+# --- рабочие места --------------------------------------------------------
+WORKPLACE_FIELDS: tuple[Field, ...] = (
+    Field("code", "Код РМ", required=True, max_len=32, hint="Например: РМ-0101"),
+    Field("location", "Расположение", max_len=200, hint="Корпус, этаж, кабинет"),
+    Field("user_login", "Ответственный", kind="reference", reference="users",
+          hint="Пользователь из справочника"),
+    Field("status", "Статус", kind="combo"),
+)
+
+# --- пользователи ---------------------------------------------------------
+USER_FIELDS: tuple[Field, ...] = (
+    Field("login", "Логин", required=True, max_len=32, hint="Например: ivanov"),
+    Field("fio", "ФИО", max_len=100, hint="Фамилия, имя, отчество"),
+    Field("position", "Должность", max_len=120),
+    Field("department", "Подразделение", max_len=120),
+    Field("phone", "Телефон", max_len=24, hint="+7 (900) 000-00-00"),
+    Field("email", "Почта", max_len=120, hint="ivanov@example.ru"),
+    Field("status", "Статус", kind="combo"),
+)
+
+# --- компьютеры и ноутбуки ------------------------------------------------
+COMPUTER_FIELDS: tuple[Field, ...] = (
+    Field("inventory_no", "Инвентарный №", required=True, max_len=32,
+          hint="Например: INV-PC-0001"),
+    Field("model", "Модель", max_len=100, hint="Например: Dell OptiPlex 7010"),
+    Field("cpu", "Процессор", max_len=100),
+    Field("ram_gb", "ОЗУ, ГБ", kind="int", max_len=6),
+    Field("disk_gb", "Диск, ГБ", kind="int", max_len=8),
+    Field("os", "ОС", max_len=100),
+    Field("ip", "IP-адрес", kind="ip", max_len=15, hint="192.168.0.10"),
+    Field("mac", "MAC-адрес", kind="mac", max_len=17, hint="AA:BB:CC:DD:EE:FF"),
+    Field("status", "Статус", kind="combo"),
+)
+
+LAPTOP_FIELDS: tuple[Field, ...] = (
+    Field("inventory_no", "Инвентарный №", required=True, max_len=32),
+    Field("model", "Модель", max_len=100, hint="Например: Lenovo ThinkPad T14"),
+    Field("cpu", "Процессор", max_len=100),
+    Field("ram_gb", "ОЗУ, ГБ", kind="int", max_len=6),
+    Field("disk_gb", "Диск, ГБ", kind="int", max_len=8),
+    Field("os", "ОС", max_len=100),
+    Field("ip", "IP-адрес", kind="ip", max_len=15),
+    Field("mac", "MAC-адрес", kind="mac", max_len=17),
+    Field("serial_no", "Серийный №", max_len=64),
+    Field("status", "Статус", kind="combo"),
+)
+
+# --- принтеры, мониторы, телефоны -----------------------------------------
+PRINTER_FIELDS: tuple[Field, ...] = (
+    Field("inventory_no", "Инвентарный №", required=True, max_len=32),
+    Field("model", "Модель", max_len=100, hint="Например: HP LaserJet M404"),
+    Field("ip", "IP-адрес", kind="ip", max_len=15),
+    Field("cartridge_model", "Картридж", max_len=100, hint="Модель картриджа"),
+    Field("status", "Статус", kind="combo"),
+)
+
+MONITOR_FIELDS: tuple[Field, ...] = (
+    Field("inventory_no", "Инвентарный №", required=True, max_len=32),
+    Field("model", "Модель", max_len=100, hint="Например: Dell P2419H"),
+    Field("diagonal", "Диагональ, \"", kind="float", max_len=6,
+          hint="Диагональ в дюймах"),
+    Field("serial_no", "Серийный №", max_len=64),
+    Field("status", "Статус", kind="combo"),
+)
+
+PHONE_FIELDS: tuple[Field, ...] = (
+    Field("inventory_no", "Инвентарный №", required=True, max_len=32),
+    Field("model", "Модель", max_len=100, hint="Например: Yealink T31P"),
+    Field("phone_number", "Номер", max_len=24, hint="+7 (495) 000-00-00"),
+    Field("imei", "IMEI / серийный", max_len=32),
+    Field("status", "Статус", kind="combo"),
+)
+
+# Имя сущности → набор полей.
+FIELDS: dict[str, tuple[Field, ...]] = {
+    "workplaces": WORKPLACE_FIELDS,
+    "users": USER_FIELDS,
+    "computers": COMPUTER_FIELDS,
+    "laptops": LAPTOP_FIELDS,
+    "printers": PRINTER_FIELDS,
+    "monitors": MONITOR_FIELDS,
+    "phones": PHONE_FIELDS,
+}
+
+ENTITY_LABELS = {
+    "workplaces": "Рабочее место",
+    "users": "Пользователь",
+    "computers": "Компьютер",
+    "laptops": "Ноутбук",
+    "printers": "Принтер",
+    "monitors": "Монитор",
+    "phones": "Телефон",
+}
+ENTITY_LABELS_PLURAL = {
+    "workplaces": "Рабочие места",
+    "users": "Пользователи",
+    "computers": "Компьютеры",
+    "laptops": "Ноутбуки",
+    "printers": "Принтеры",
+    "monitors": "Мониторы",
+    "phones": "Телефоны",
+}
+
+# Бизнес-ключ каждой сущности.
+ENTITY_KEYS = {
+    "workplaces": "code",
+    "users": "login",
+    "computers": "inventory_no",
+    "laptops": "inventory_no",
+    "printers": "inventory_no",
+    "monitors": "inventory_no",
+    "phones": "inventory_no",
+}
+
+# Таблицы БД для сущностей.
+ENTITY_TABLES = {
+    "workplaces": "workplaces",
+    "users": "users",
+    "computers": "computers",
+    "laptops": "laptops",
+    "printers": "printers",
+    "monitors": "monitors",
+    "phones": "phones",
+}
+
+# Сущности техники: имя сущности совпадает с типом, кроме компьютеров.
+ENTITY_EQUIPMENT_TYPE = {
+    "computers": "pc",
+    "laptops": "laptop",
+    "printers": "printer",
+    "monitors": "monitor",
+    "phones": "phone",
+}
+
+
+def field_names(entity: str) -> tuple[str, ...]:
+    """Имена полей сущности в порядке формы."""
+    return tuple(field.name for field in FIELDS[entity])
+
+
+def field_map(entity: str) -> dict[str, Field]:
+    """Поля сущности по имени."""
+    return {field.name: field for field in FIELDS[entity]}
+
+
+def status_options() -> list[tuple[str, str]]:
+    """Пары (значение, подпись) для списка статусов."""
+    return [(value, STATUS_LABELS[value]) for value in STATUSES]
+
+
+def equipment_options() -> list[tuple[str, str]]:
+    """Пары (значение, подпись) для списка типов оборудования."""
+    return [(value, EQUIPMENT_LABELS[value]) for value in EQUIPMENT_TYPES]
+
+
+def relation_options() -> list[tuple[str, str]]:
+    """Пары (значение, подпись) для роли пользователя в связи."""
+    return [(value, RELATION_LABELS[value]) for value in RELATIONS]

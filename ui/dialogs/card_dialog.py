@@ -1,0 +1,609 @@
+"""
+Карточка объекта: пользователь, рабочее место, история.
+
+Карточка одна для всех сущностей: рабочие места, пользователи и любая
+единица техники. Сверху всегда видны реквизиты записи, ниже — три вкладки:
+
+  * «Пользователь» — кто отвечает за объект и кому выдана техника;
+  * «Рабочее место» — где размещена техника или какие РМ у пользователя;
+  * «История» — все версии записи и история принадлежности.
+"""
+from __future__ import annotations
+
+from PyQt5.QtCore import Qt
+from PyQt5.QtWidgets import (
+    QAbstractItemView,
+    QDialog,
+    QHBoxLayout,
+    QLabel,
+    QMessageBox,
+    QPushButton,
+    QTabWidget,
+    QTableWidget,
+    QTableWidgetItem,
+    QVBoxLayout,
+    QWidget,
+)
+
+from services import AppServices
+from ui.dialogs.assignment_dialog import AssignmentDialog
+from ui.dialogs.link_dialog import LinkDialog
+from utils.errors import CmdbError
+from utils.fields import ENTITY_LABELS, FIELDS
+from utils.timeutil import to_local_text
+from utils.validators import EQUIPMENT_LABELS, RELATION_LABELS, STATUS_LABELS
+
+# Сущность техники → тип оборудования.
+EQUIPMENT_ENTITY: dict[str, str] = {
+    "computers": "pc",
+    "laptops": "laptop",
+    "printers": "printer",
+    "monitors": "monitor",
+    "phones": "phone",
+}
+
+
+def _value_text(field_kind: str, value) -> str:
+    """Человекочитаемое значение реквизита."""
+    if value is None or value == "":
+        return "—"
+    if field_kind == "status":
+        return STATUS_LABELS.get(str(value), str(value))
+    if field_kind == "int":
+        return f"{value} ГБ"
+    return str(value)
+
+
+def _table(headers: tuple[str, ...], parent=None) -> QTableWidget:
+    """Таблица карточки только для чтения."""
+    view = QTableWidget(0, len(headers), parent)
+    view.setHorizontalHeaderLabels(list(headers))
+    view.setEditTriggers(QAbstractItemView.NoEditTriggers)
+    view.setSelectionBehavior(QAbstractItemView.SelectRows)
+    view.setSelectionMode(QAbstractItemView.SingleSelection)
+    view.verticalHeader().setVisible(False)
+    view.horizontalHeader().setStretchLastSection(True)
+    view.setAlternatingRowColors(True)
+    return view
+
+
+def _clear(layout: QVBoxLayout) -> None:
+    """Удаляет все виджеты вкладки перед повторным заполнением."""
+    while layout.count():
+        item = layout.takeAt(0)
+        widget = item.widget()
+        if widget is not None:
+            widget.deleteLater()
+        child = item.layout()
+        if child is not None:
+            _clear(child)  # type: ignore[arg-type]
+
+
+class CardDialog(QDialog):
+    """Карточка с вкладками «Пользователь», «Рабочее место», «История»."""
+
+    def __init__(self, services: AppServices, entity: str, key: str, parent=None):
+        super().__init__(parent)
+        self.services = services
+        self.entity = entity
+        self.key = str(key or "").strip()
+        self.equipment_type = EQUIPMENT_ENTITY.get(entity, "")
+        self.service = services.entity_service(entity)
+
+        label = ENTITY_LABELS.get(entity, entity)
+        self.setWindowTitle(f"{label}: {self.key}")
+        self.resize(900, 700)
+        self.setMinimumSize(760, 560)
+
+        self.details_view = _table(("Поле", "Значение"), self)
+        self.versions_view = _table(
+            ("Действует с", "Действует по", "Статус", "Автор"), self
+        )
+        self.history_links_view = _table(
+            ("Действует с", "Действует по", "Пользователь / РМ", "Техника и роль"),
+            self,
+        )
+
+        self._build_ui()
+        self.missing = not self._load()
+
+    # ------------------------------------------------------------------ #
+    #  Построение
+    # ------------------------------------------------------------------ #
+    def _build_ui(self) -> None:
+        root = QVBoxLayout(self)
+        root.setContentsMargins(16, 16, 16, 16)
+        root.setSpacing(10)
+
+        self.title_label = QLabel("")
+        self.title_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        root.addWidget(self.title_label)
+
+        self.details_view.setMinimumHeight(140)
+        self.details_view.setMaximumHeight(200)
+        root.addWidget(self.details_view)
+
+        self.tabs = QTabWidget(self)
+        self.user_page = QWidget(self)
+        self.user_layout = QVBoxLayout(self.user_page)
+        self.user_layout.setContentsMargins(0, 8, 0, 0)
+        self.user_layout.setSpacing(8)
+
+        self.place_page = QWidget(self)
+        self.place_layout = QVBoxLayout(self.place_page)
+        self.place_layout.setContentsMargins(0, 8, 0, 0)
+        self.place_layout.setSpacing(8)
+
+        history_page = QWidget(self)
+        history_layout = QVBoxLayout(history_page)
+        history_layout.setContentsMargins(0, 8, 0, 0)
+        history_layout.addWidget(QLabel("Версии записи (статус и реквизиты):"))
+        history_layout.addWidget(self.versions_view, 1)
+        history_layout.addWidget(QLabel("История принадлежности (РМ и пользователи):"))
+        history_layout.addWidget(self.history_links_view, 1)
+
+        self.tabs.addTab(self.user_page, "Пользователь")
+        self.tabs.addTab(self.place_page, "Рабочее место")
+        self.tabs.addTab(history_page, "История")
+        root.addWidget(self.tabs, 1)
+
+        buttons = QHBoxLayout()
+        self.edit_button = QPushButton("Изменить")
+        self.edit_button.setObjectName("primary")
+        self.edit_button.clicked.connect(self._edit)
+        self.refresh_button = QPushButton("Обновить")
+        self.refresh_button.setObjectName("secondary")
+        self.refresh_button.clicked.connect(self.reload)
+        close_button = QPushButton("Закрыть")
+        close_button.clicked.connect(self.accept)
+        buttons.addWidget(self.edit_button)
+        buttons.addWidget(self.refresh_button)
+        buttons.addStretch(1)
+        buttons.addWidget(close_button)
+        root.addLayout(buttons)
+
+    # ------------------------------------------------------------------ #
+    #  Данные
+    # ------------------------------------------------------------------ #
+    def _current(self) -> dict | None:
+        if self.entity == "workplaces":
+            # Карточка РМ дополнительно содержит ответственного и технику.
+            return self.services.workplaces.card(self.key)
+        return self.service.get_current(self.key)
+
+    def _load(self) -> bool:
+        """Заполняет все вкладки. False — запись не найдена."""
+        current = self._current()
+        if current is None:
+            QMessageBox.warning(
+                self,
+                "Запись не найдена",
+                f"{ENTITY_LABELS.get(self.entity, self.entity)} «{self.key}» "
+                "отсутствует в актуальных данных.",
+            )
+            return False
+        self.title_label.setText(
+            f"<h2 style='margin:0'>{ENTITY_LABELS.get(self.entity, self.entity)} "
+            f"{self.key}</h2>"
+        )
+        self._fill_details(current)
+        self._fill_user_tab(current)
+        self._fill_place_tab(current)
+        self._fill_history()
+        return True
+
+    def reload(self) -> None:
+        """Перечитывает карточку после изменений."""
+        self._load()
+
+    def _fill_details(self, current: dict) -> None:
+        """Реквизиты: подпись поля и значение."""
+        rows: list[tuple[str, str]] = []
+        for field in FIELDS[self.entity]:
+            kind = "status" if field.name == "status" else field.kind
+            value = current.get(field.name)
+            text = _value_text(kind, value)
+            if field.kind == "reference" and value:
+                user = current.get("user") or {}
+                if user.get("login") == value:
+                    text = f"{user.get('fio') or value} ({value})"
+            rows.append((field.label, text))
+        rows.append(("Действует с", to_local_text(str(current.get("valid_from", "")))))
+        rows.append((
+            "Действует по",
+            to_local_text(str(current.get("valid_to", "") or "")) or "по настоящее время",
+        ))
+        rows.append(("Автор версии", str(current.get("created_by") or "—")))
+
+        self.details_view.setRowCount(len(rows))
+        for row, (caption, value) in enumerate(rows):
+            self.details_view.setItem(row, 0, QTableWidgetItem(caption))
+            self.details_view.setItem(row, 1, QTableWidgetItem(value))
+        self.details_view.resizeColumnsToContents()
+        self.details_view.setColumnWidth(0, 240)
+
+    # ------------------------------------------------------------------ #
+    #  Вкладка «Пользователь»
+    # ------------------------------------------------------------------ #
+    def _fill_user_tab(self, current: dict) -> None:
+        _clear(self.user_layout)
+
+        if self.entity == "workplaces":
+            responsible = current.get("user") or {}
+            if responsible:
+                text = (
+                    f"Ответственный: <b>{responsible.get('fio') or responsible['login']}</b>"
+                    f" ({responsible['login']})"
+                )
+            else:
+                text = "Ответственный не назначен"
+            label = QLabel(text)
+            self.user_layout.addWidget(label)
+
+            self.user_layout.addWidget(QLabel("Пользователи техники этого РМ:"))
+            view = _table(("Логин", "ФИО", "Техника", "Роль"), self)
+            rows = self.services.assignments.users_of_workplace(self.key)
+            view.setRowCount(len(rows))
+            for row, link in enumerate(rows):
+                values = (
+                    str(link["user_login"]),
+                    str(link.get("fio") or ""),
+                    f"{EQUIPMENT_LABELS.get(str(link['equipment_type']), '')} "
+                    f"{link['equipment_no']}",
+                    RELATION_LABELS.get(str(link.get("relation") or ""), ""),
+                )
+                for column, value in enumerate(values):
+                    item = QTableWidgetItem(value)
+                    if column == 0:
+                        item.setData(Qt.UserRole, int(link["row_id"]))
+                    view.setItem(row, column, item)
+            view.resizeColumnsToContents()
+            self.user_layout.addWidget(view, 1)
+            self._user_buttons(view, workplace=True)
+            return
+
+        if self.entity == "users":
+            self.user_layout.addWidget(QLabel("Техника пользователя:"))
+            view = _table(("Тип", "Инвентарный №", "Роль", "Комментарий", "Выдано с"), self)
+            devices = current.get("devices") or []
+            view.setRowCount(len(devices))
+            for row, link in enumerate(devices):
+                values = (
+                    EQUIPMENT_LABELS.get(str(link["equipment_type"]), ""),
+                    str(link["equipment_no"]),
+                    RELATION_LABELS.get(str(link.get("relation") or ""), ""),
+                    str(link.get("comment") or ""),
+                    to_local_text(str(link.get("valid_from") or "")),
+                )
+                for column, value in enumerate(values):
+                    item = QTableWidgetItem(value)
+                    if column == 0:
+                        item.setData(Qt.UserRole, int(link["row_id"]))
+                    view.setItem(row, column, item)
+            view.resizeColumnsToContents()
+            self.user_layout.addWidget(view, 1)
+            self._user_buttons(view, workplace=False)
+            return
+
+        # Техника: кому выдана.
+        self.user_layout.addWidget(QLabel("Выдана пользователям:"))
+        view = _table(("Логин", "ФИО", "Роль", "Выдано с"), self)
+        users = current.get("users") or []
+        view.setRowCount(len(users))
+        for row, link in enumerate(users):
+            values = (
+                str(link["user_login"]),
+                str(link.get("fio") or ""),
+                RELATION_LABELS.get(str(link.get("relation") or ""), ""),
+                to_local_text(str(link.get("valid_from") or "")),
+            )
+            for column, value in enumerate(values):
+                item = QTableWidgetItem(value)
+                if column == 0:
+                    item.setData(Qt.UserRole, int(link["row_id"]))
+                view.setItem(row, column, item)
+        view.resizeColumnsToContents()
+        self.user_layout.addWidget(view, 1)
+        self._user_buttons(view, workplace=False)
+
+    def _user_buttons(self, view: QTableWidget, workplace: bool) -> None:
+        """Кнопки выдачи и отзыва на вкладке «Пользователь»."""
+        row = QHBoxLayout()
+        assign_button = QPushButton("Выдать технику")
+        assign_button.setObjectName("primary")
+        assign_button.clicked.connect(self._open_assignment_dialog)
+        return_button = QPushButton("Отозвать")
+        return_button.setObjectName("danger")
+        return_button.clicked.connect(lambda: self._detach_assignment(view))
+        row.addWidget(assign_button)
+        row.addWidget(return_button)
+        if workplace:
+            edit_button = QPushButton("Сменить ответственного")
+            edit_button.setObjectName("secondary")
+            edit_button.clicked.connect(self._edit)
+            row.addWidget(edit_button)
+        row.addStretch(1)
+        self.user_layout.addLayout(row)
+
+    # ------------------------------------------------------------------ #
+    #  Вкладка «Рабочее место»
+    # ------------------------------------------------------------------ #
+    def _fill_place_tab(self, current: dict) -> None:
+        _clear(self.place_layout)
+
+        if self.entity == "workplaces":
+            self.place_layout.addWidget(QLabel("Размещённая техника:"))
+            view = _table(("Тип", "Инвентарный №", "Комментарий", "Размещено с"), self)
+            devices = current.get("devices") or []
+            view.setRowCount(len(devices))
+            for row, link in enumerate(devices):
+                values = (
+                    EQUIPMENT_LABELS.get(str(link["equipment_type"]), ""),
+                    str(link["equipment_no"]),
+                    str(link.get("comment") or ""),
+                    to_local_text(str(link.get("valid_from") or "")),
+                )
+                for column, value in enumerate(values):
+                    item = QTableWidgetItem(value)
+                    if column == 0:
+                        item.setData(Qt.UserRole, int(link["row_id"]))
+                    view.setItem(row, column, item)
+            view.resizeColumnsToContents()
+            self.place_layout.addWidget(view, 1)
+
+            row = QHBoxLayout()
+            place_button = QPushButton("Разместить технику")
+            place_button.setObjectName("primary")
+            place_button.clicked.connect(self._open_link_dialog)
+            detach_button = QPushButton("Снять с РМ")
+            detach_button.setObjectName("danger")
+            detach_button.clicked.connect(lambda: self._detach_workplace_device(view))
+            row.addWidget(place_button)
+            row.addWidget(detach_button)
+            row.addStretch(1)
+            self.place_layout.addLayout(row)
+            return
+
+        if self.entity == "users":
+            self.place_layout.addWidget(QLabel("Рабочие места, где он ответственный:"))
+            view = _table(("Код РМ", "Расположение", "Статус"), self)
+            workplaces = current.get("workplaces") or []
+            view.setRowCount(len(workplaces))
+            for row, workplace in enumerate(workplaces):
+                values = (
+                    str(workplace["code"]),
+                    str(workplace.get("location") or ""),
+                    STATUS_LABELS.get(str(workplace.get("status") or ""), ""),
+                )
+                for column, value in enumerate(values):
+                    view.setItem(row, column, QTableWidgetItem(value))
+            view.resizeColumnsToContents()
+            self.place_layout.addWidget(view, 1)
+            self.place_layout.addWidget(
+                QLabel("Новое рабочее место назначается в его карточке.")
+            )
+            return
+
+        # Техника: где стоит.
+        placement = current.get("placement")
+        if placement:
+            text = (
+                f"Размещена на РМ <b>{placement['workplace_code']}</b> с "
+                f"{to_local_text(str(placement.get('valid_from') or ''))}"
+            )
+        else:
+            text = "Не размещена на рабочем месте"
+        self.place_layout.addWidget(QLabel(text))
+        self.place_layout.addStretch(1)
+
+        row = QHBoxLayout()
+        place_button = QPushButton("Разместить на РМ")
+        place_button.setObjectName("primary")
+        place_button.clicked.connect(self._open_link_dialog)
+        detach_button = QPushButton("Снять с РМ")
+        detach_button.setObjectName("danger")
+        detach_button.clicked.connect(self._detach_placement)
+        row.addWidget(place_button)
+        row.addWidget(detach_button)
+        row.addStretch(1)
+        self.place_layout.addLayout(row)
+
+    # ------------------------------------------------------------------ #
+    #  История
+    # ------------------------------------------------------------------ #
+    def _fill_history(self) -> None:
+        versions = self.service.get_history(self.key)
+        self.versions_view.setRowCount(len(versions))
+        for row, version in enumerate(versions):
+            values = (
+                to_local_text(str(version.get("valid_from") or "")),
+                to_local_text(str(version.get("valid_to") or "")) or "по настоящее время",
+                STATUS_LABELS.get(str(version.get("status") or ""), ""),
+                str(version.get("created_by") or ""),
+            )
+            for column, value in enumerate(values):
+                self.versions_view.setItem(row, column, QTableWidgetItem(value))
+        self.versions_view.resizeColumnsToContents()
+
+        links = self._link_history()
+        self.history_links_view.setRowCount(len(links))
+        for row, link in enumerate(links):
+            values = (
+                to_local_text(str(link.get("valid_from") or "")),
+                to_local_text(str(link.get("valid_to") or "")) or "действует",
+                str(link.get("_who") or ""),
+                str(link.get("_what") or ""),
+            )
+            for column, value in enumerate(values):
+                self.history_links_view.setItem(row, column, QTableWidgetItem(value))
+        self.history_links_view.resizeColumnsToContents()
+
+    def _link_history(self) -> list[dict]:
+        """История размещений и выдач, относящаяся к объекту."""
+        if self.entity == "workplaces":
+            rows = self.services.links.list_history(workplace_code=self.key)
+            for row in rows:
+                row["_who"] = f"РМ {row['workplace_code']}"
+                row["_what"] = (
+                    f"{EQUIPMENT_LABELS.get(str(row['equipment_type']), '')} "
+                    f"{row['equipment_no']}"
+                )
+            return rows
+
+        if self.entity == "users":
+            rows = self.services.assignments.list_history(user_login=self.key)
+            for row in rows:
+                row["_who"] = str(row["user_login"])
+                row["_what"] = (
+                    f"{EQUIPMENT_LABELS.get(str(row['equipment_type']), '')} "
+                    f"{row['equipment_no']} · "
+                    f"{RELATION_LABELS.get(str(row.get('relation') or ''), '')}"
+                )
+            return rows
+
+        if not self.equipment_type:
+            return []
+        rows = self.services.links.list_history(
+            equipment_type=self.equipment_type, equipment_no=self.key
+        )
+        for row in rows:
+            row["_who"] = f"РМ {row['workplace_code']}"
+            row["_what"] = (
+                f"{EQUIPMENT_LABELS.get(str(row['equipment_type']), '')} "
+                f"{row['equipment_no']} · размещение"
+            )
+        assignments = self.services.assignments.list_history(
+            equipment_type=self.equipment_type, equipment_no=self.key
+        )
+        for row in assignments:
+            row["_who"] = str(row["user_login"])
+            row["_what"] = (
+                f"{EQUIPMENT_LABELS.get(str(row['equipment_type']), '')} "
+                f"{row['equipment_no']} · "
+                f"{RELATION_LABELS.get(str(row.get('relation') or ''), '')}"
+            )
+        rows.extend(assignments)
+        rows.sort(key=lambda item: str(item.get("valid_from") or ""), reverse=True)
+        return rows
+
+    # ------------------------------------------------------------------ #
+    #  Действия
+    # ------------------------------------------------------------------ #
+    def _edit(self) -> None:
+        """Открывает форму изменения и перечитывает карточку."""
+        from ui.dialogs.computer_dialog import ComputerDialog
+        from ui.dialogs.laptop_dialog import LaptopDialog
+        from ui.dialogs.monitor_dialog import MonitorDialog
+        from ui.dialogs.phone_dialog import PhoneDialog
+        from ui.dialogs.printer_dialog import PrinterDialog
+        from ui.dialogs.user_dialog import UserDialog
+        from ui.dialogs.workplace_dialog import WorkplaceDialog
+
+        mapping = {
+            "workplaces": WorkplaceDialog,
+            "users": UserDialog,
+            "computers": ComputerDialog,
+            "laptops": LaptopDialog,
+            "printers": PrinterDialog,
+            "monitors": MonitorDialog,
+            "phones": PhoneDialog,
+        }
+        dialog_class = mapping.get(self.entity)
+        if dialog_class is None:
+            return
+        dialog = dialog_class(self.services, self.key, self)
+        if dialog.exec_() == QDialog.Accepted:
+            self.reload()
+
+    def _open_link_dialog(self) -> None:
+        """Размещение техники на РМ."""
+        if self.entity == "workplaces":
+            dialog = LinkDialog(self.services, self.key, self)
+        else:
+            dialog = LinkDialog(
+                self.services, "", self,
+                equipment_type=self.equipment_type, equipment_no=self.key,
+            )
+        if dialog.exec_() == QDialog.Accepted:
+            self.reload()
+
+    def _open_assignment_dialog(self) -> None:
+        """Выдача техники пользователю."""
+        if self.entity == "users":
+            dialog = AssignmentDialog(self.services, user_login=self.key, parent=self)
+        elif self.entity == "workplaces":
+            dialog = AssignmentDialog(self.services, parent=self)
+        else:
+            dialog = AssignmentDialog(
+                self.services,
+                equipment_type=self.equipment_type,
+                equipment_no=self.key,
+                parent=self,
+            )
+        if dialog.exec_() == QDialog.Accepted:
+            self.reload()
+
+    def _detach_assignment(self, view: QTableWidget) -> None:
+        """Отзывает выбранную выдачу пользователю."""
+        selected = view.selectionModel().selectedRows()
+        if not selected:
+            QMessageBox.information(self, "Отзыв", "Выберите строку в таблице.")
+            return
+        item = view.item(selected[0].row(), 0)
+        row_id = item.data(Qt.UserRole) if item is not None else None
+        if row_id is None:
+            return
+        login = item.text()
+        question = f"Отозвать технику у пользователя {login}?"
+        if QMessageBox.question(self, "Отзыв техники", question) != QMessageBox.Yes:
+            return
+        try:
+            self.services.assignments.detach_by_row(int(row_id), self.services.user)
+        except CmdbError as exc:
+            QMessageBox.warning(self, "Не удалось отозвать", str(exc))
+            return
+        self.reload()
+
+    def _detach_placement(self) -> None:
+        """Снимает технику с рабочего места."""
+        current = self._current() or {}
+        placement = current.get("placement")
+        if not placement:
+            QMessageBox.information(self, "Снятие", "Техника не размещена на РМ.")
+            return
+        question = (
+            f"Снять {self.key} с РМ {placement['workplace_code']}?\n"
+            "История размещения сохранится."
+        )
+        if QMessageBox.question(self, "Снять размещение", question) != QMessageBox.Yes:
+            return
+        try:
+            self.services.links.detach_by_row(
+                int(placement["row_id"]), self.services.user
+            )
+        except CmdbError as exc:
+            QMessageBox.warning(self, "Не удалось снять", str(exc))
+            return
+        self.reload()
+
+    def _detach_workplace_device(self, view: QTableWidget) -> None:
+        """Снимает выбранное устройство с рабочего места."""
+        selected = view.selectionModel().selectedRows()
+        if not selected:
+            QMessageBox.information(self, "Снятие", "Выберите технику в таблице.")
+            return
+        row = selected[0].row()
+        type_item = view.item(row, 0)
+        row_id = type_item.data(Qt.UserRole) if type_item is not None else None
+        if row_id is None:
+            return
+        number = view.item(row, 1).text() if view.item(row, 1) else ""
+        question = f"Снять {number} с РМ {self.key}?\nИстория сохранится."
+        if QMessageBox.question(self, "Снять оборудование", question) != QMessageBox.Yes:
+            return
+        try:
+            self.services.links.detach_by_row(int(row_id), self.services.user)
+        except CmdbError as exc:
+            QMessageBox.warning(self, "Не удалось снять", str(exc))
+            return
+        self.reload()

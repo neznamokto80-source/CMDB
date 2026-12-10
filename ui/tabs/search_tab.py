@@ -1,0 +1,146 @@
+"""
+Вкладка «Поиск».
+
+Поиск идёт в фоновом потоке (QThreadPool): на 500+ РМ и 1500+ единиц
+техники запрос не должен подвешивать интерфейс. Двойной клик по строке
+открывает карточку найденного объекта.
+"""
+from __future__ import annotations
+
+from PyQt5.QtCore import QSortFilterProxyModel, Qt, QThreadPool, pyqtSignal
+from PyQt5.QtWidgets import (
+    QAbstractItemView,
+    QComboBox,
+    QHBoxLayout,
+    QHeaderView,
+    QLabel,
+    QMessageBox,
+    QPushButton,
+    QTableView,
+    QVBoxLayout,
+    QWidget,
+)
+
+from services import AppServices
+from services.search_service import SEARCH_KINDS
+from ui.models.search_model import SearchModel
+from ui.widgets.search_widget import SearchLineEdit
+from utils.tasks import FunctionTask
+
+
+class SearchTab(QWidget):
+    """Сквозной поиск по РМ, технике и связям."""
+
+    #: Запрос открыть карточку: (сущность, ключ).
+    openRequested = pyqtSignal(str, str)
+
+    def __init__(self, services: AppServices, parent=None):
+        super().__init__(parent)
+        self.services = services
+        self.model = SearchModel(self)
+        self.proxy = QSortFilterProxyModel(self)
+        self.pool = QThreadPool.globalInstance()
+        self._task: FunctionTask | None = None
+        self._build_ui()
+
+    def _build_ui(self) -> None:
+        root = QVBoxLayout(self)
+        root.setContentsMargins(12, 12, 12, 12)
+        root.setSpacing(10)
+
+        row = QHBoxLayout()
+        self.kind_combo = QComboBox(self)
+        for value, label in SEARCH_KINDS:
+            self.kind_combo.addItem(label, value)
+        row.addWidget(self.kind_combo)
+
+        self.search = SearchLineEdit("Код РМ, инвентарный номер, ФИО, модель, IP…", 400)
+        self.search.setMinimumWidth(320)
+        self.search.searchTriggered.connect(lambda _text: self.run_search())
+        self.search.returnPressed.connect(self.run_search)
+        row.addWidget(self.search, 1)
+
+        self.search_button = QPushButton("Найти")
+        self.search_button.setObjectName("primary")
+        self.search_button.clicked.connect(self.run_search)
+        row.addWidget(self.search_button)
+        root.addLayout(row)
+
+        self.view = QTableView(self)
+        self.proxy.setSourceModel(self.model)
+        self.proxy.setSortCaseSensitivity(Qt.CaseInsensitive)
+        self.view.setModel(self.proxy)
+        self.view.setSortingEnabled(True)
+        self.view.setAlternatingRowColors(True)
+        self.view.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.view.setSelectionMode(QAbstractItemView.SingleSelection)
+        self.view.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.view.verticalHeader().setVisible(False)
+        self.view.horizontalHeader().setStretchLastSection(True)
+        self.view.horizontalHeader().setSectionResizeMode(QHeaderView.Interactive)
+        self.view.doubleClicked.connect(self._open_selected)
+        root.addWidget(self.view, 1)
+
+        self.hint = QLabel("Введите запрос: поиск идёт по всем актуальным записям.")
+        self.hint.setObjectName("hint")
+        root.addWidget(self.hint)
+
+    # ------------------------------------------------------------------ #
+    #  Поиск
+    # ------------------------------------------------------------------ #
+    def run_search(self) -> None:
+        """Запускает поиск в фоновом потоке."""
+        text = self.search.text().strip()
+        if not text:
+            self.model.set_rows([])
+            self.hint.setText("Введите запрос.")
+            return
+        if self._task is not None:
+            return  # предыдущий запрос ещё выполняется
+
+        self.search_button.setEnabled(False)
+        self.hint.setText("Идёт поиск…")
+        kind = str(self.kind_combo.currentData() or "all")
+
+        task = FunctionTask(
+            self.services.search.search, text, kind, self.services.table_limit
+        )
+        task.signals.finished.connect(self._on_finished)
+        task.signals.failed.connect(self._on_failed)
+        self._task = task
+        self.pool.start(task)
+
+    def _on_finished(self, rows) -> None:
+        """Показывает результаты поиска."""
+        self._task = None
+        self.search_button.setEnabled(True)
+        self.model.set_rows(list(rows or []))
+        self.view.resizeColumnsToContents()
+        self.hint.setText(f"Найдено записей: {self.model.rowCount()}")
+
+    def _on_failed(self, message: str) -> None:
+        """Ошибка поиска: показываем и разблокируем кнопку."""
+        self._task = None
+        self.search_button.setEnabled(True)
+        self.hint.setText("Поиск не выполнен.")
+        QMessageBox.warning(self, "Ошибка поиска", message)
+
+    # ------------------------------------------------------------------ #
+    #  Переход к карточке
+    # ------------------------------------------------------------------ #
+    def _open_selected(self, index) -> None:
+        """Двойной клик: открыть карточку найденного объекта."""
+        source_index = self.proxy.mapToSource(index)
+        target = self.model.row_entity(source_index.row())
+        if target is None:
+            return
+        entity, key = target
+        if entity == "links":
+            self.openRequested.emit("links", key)
+            return
+        self.openRequested.emit(entity, key)
+
+    def focus_search(self) -> None:
+        """Переводит фокус в строку поиска (Ctrl+F)."""
+        self.search.setFocus()
+        self.search.selectAll()

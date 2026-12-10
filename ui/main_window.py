@@ -1,0 +1,340 @@
+"""
+Главное окно CMDB с боковой навигацией.
+
+Слева — список разделов (пользователи, рабочие места, техника, связи, поиск,
+журнал), справа — выбранный раздел. Карточка объекта открывается двойным
+кликом. Тема переключается в меню «Вид», справка — по F1. Версия программы
+видна только в справке.
+"""
+from __future__ import annotations
+
+import logging
+
+from PyQt5.QtCore import QSettings, Qt
+from PyQt5.QtGui import QKeySequence
+from PyQt5.QtWidgets import (
+    QAction,
+    QActionGroup,
+    QApplication,
+    QHBoxLayout,
+    QListWidget,
+    QMainWindow,
+    QMessageBox,
+    QStackedWidget,
+    QVBoxLayout,
+    QWidget,
+)
+
+from gui.version import APP_NAME, app_title
+from services import AppServices
+from ui import style
+from ui.dialogs.help_dialog import HelpDialog
+from ui.tabs.assignments_tab import AssignmentsTab
+from ui.tabs.audit_tab import AuditTab
+from ui.tabs.computers_tab import ComputersTab
+from ui.tabs.laptops_tab import LaptopsTab
+from ui.tabs.links_tab import LinksTab
+from ui.tabs.monitors_tab import MonitorsTab
+from ui.tabs.phones_tab import PhonesTab
+from ui.tabs.printers_tab import PrintersTab
+from ui.tabs.search_tab import SearchTab
+from ui.tabs.users_tab import UsersTab
+from ui.tabs.workplaces_tab import WorkplacesTab
+from ui.themes import DEFAULT_THEME, THEMES
+from ui.widgets.status_bar import AppStatusBar
+from utils.startup import open_log
+
+logger = logging.getLogger(__name__)
+
+
+class MainWindow(QMainWindow):
+    """Единое окно приложения с боковым списком разделов."""
+
+    def __init__(self, services: AppServices, config, parent=None):
+        super().__init__(parent)
+        self.services = services
+        self.config = config
+        self.settings = QSettings("CMDB", "App")
+
+        # Версия в заголовке не дублируется — она есть только в справке.
+        self.setWindowTitle(f"{app_title()} — учёт рабочих мест и техники")
+        self.setMinimumSize(1180, 720)
+        self.resize(1480, 900)
+
+        self._build_ui()
+        self._build_menu()
+        self._build_status_bar()
+
+        theme = str(self.settings.value("ui/theme", config.theme))
+        self.apply_theme(theme)
+
+        geometry = self.settings.value("window/geometry")
+        if geometry:
+            self.restoreGeometry(geometry)
+
+        self.refresh_counts()
+
+    # ------------------------------------------------------------------ #
+    #  Построение окна
+    # ------------------------------------------------------------------ #
+    def _build_ui(self) -> None:
+        central = QWidget(self)
+        central.setObjectName("content_area")
+        layout = QHBoxLayout(central)
+        layout.setContentsMargins(8, 8, 8, 6)
+        layout.setSpacing(8)
+
+        self.nav = QListWidget(central)
+        self.nav.setObjectName("sidebar")
+        self.nav.setFixedWidth(200)
+        self.nav.setSpacing(2)
+        layout.addWidget(self.nav)
+
+        self.stack = QStackedWidget(central)
+        layout.addWidget(self.stack, 1)
+        self.setCentralWidget(central)
+
+        self.workplaces_tab = WorkplacesTab(self.services, self.config, self)
+        self.users_tab = UsersTab(self.services, self.config, self)
+        self.computers_tab = ComputersTab(self.services, self.config, self)
+        self.laptops_tab = LaptopsTab(self.services, self.config, self)
+        self.printers_tab = PrintersTab(self.services, self.config, self)
+        self.monitors_tab = MonitorsTab(self.services, self.config, self)
+        self.phones_tab = PhonesTab(self.services, self.config, self)
+        self.assignments_tab = AssignmentsTab(self.services, self.config, self)
+        self.links_tab = LinksTab(self.services, self.config, self)
+        self.search_tab = SearchTab(self.services, self)
+        self.audit_tab = AuditTab(self.services, self.config, self)
+
+        self.entity_tabs = (
+            self.workplaces_tab,
+            self.users_tab,
+            self.computers_tab,
+            self.laptops_tab,
+            self.printers_tab,
+            self.monitors_tab,
+            self.phones_tab,
+        )
+
+        sections = (
+            (self.workplaces_tab, "Рабочие места"),
+            (self.users_tab, "Пользователи"),
+            (self.computers_tab, "ПК"),
+            (self.laptops_tab, "Ноутбуки"),
+            (self.printers_tab, "Принтеры"),
+            (self.monitors_tab, "Мониторы"),
+            (self.phones_tab, "Телефоны"),
+            (self.assignments_tab, "Выдача"),
+            (self.links_tab, "Размещение"),
+            (self.search_tab, "Поиск"),
+            (self.audit_tab, "Журнал изменений"),
+        )
+        for widget, title in sections:
+            item_text = f"  {title}"
+            self.nav.addItem(item_text)
+            self.stack.addWidget(widget)
+
+        self.nav.currentRowChanged.connect(self._on_section_changed)
+        self.nav.setCurrentRow(0)
+
+        for tab in self.entity_tabs + (self.assignments_tab, self.links_tab):
+            tab.recordsChanged.connect(self._on_records_changed)
+
+        self.search_tab.openRequested.connect(self.open_record)
+
+    def _build_menu(self) -> None:
+        menu_bar = self.menuBar()
+
+        file_menu = menu_bar.addMenu("Файл")
+        export_action = QAction("Экспорт текущей вкладки в CSV…", self)
+        export_action.setShortcut(QKeySequence("Ctrl+E"))
+        export_action.triggered.connect(self._export_current)
+        file_menu.addAction(export_action)
+
+        consistency_action = QAction("Проверка согласованности…", self)
+        consistency_action.triggered.connect(self.run_consistency_check)
+        file_menu.addAction(consistency_action)
+
+        file_menu.addSeparator()
+        exit_action = QAction("Выход", self)
+        exit_action.setShortcut(QKeySequence("Ctrl+Q"))
+        exit_action.triggered.connect(self.close)
+        file_menu.addAction(exit_action)
+
+        view_menu = menu_bar.addMenu("Вид")
+        refresh_action = QAction("Обновить", self)
+        refresh_action.setShortcut(QKeySequence("F5"))
+        refresh_action.triggered.connect(self.refresh_all)
+        view_menu.addAction(refresh_action)
+
+        find_action = QAction("Перейти к поиску", self)
+        find_action.setShortcut(QKeySequence("Ctrl+F"))
+        find_action.triggered.connect(self._focus_search)
+        view_menu.addAction(find_action)
+
+        view_menu.addSeparator()
+        theme_menu = view_menu.addMenu("Тема")
+        self.theme_group = QActionGroup(self)
+        self.theme_group.setExclusive(True)
+        self.theme_actions: dict[str, QAction] = {}
+        for name in THEMES:
+            action = QAction(name, self, checkable=True)
+            action.triggered.connect(lambda _checked, theme=name: self.apply_theme(theme))
+            self.theme_group.addAction(action)
+            theme_menu.addAction(action)
+            self.theme_actions[name] = action
+
+        help_menu = menu_bar.addMenu("Справка")
+        help_action = QAction("Руководство и разработчик", self)
+        help_action.setShortcut(QKeySequence.HelpContents)  # F1
+        help_action.triggered.connect(self.show_help)
+        help_menu.addAction(help_action)
+
+        log_action = QAction("Открыть журнал", self)
+        log_action.triggered.connect(lambda: open_log(self))
+        help_menu.addAction(log_action)
+
+    def _build_status_bar(self) -> None:
+        self.status = AppStatusBar(self)
+        self.setStatusBar(self.status)
+        self.status.set_database(
+            self.services.database.path, self.services.database.schema_version()
+        )
+        self.status.set_user(self.services.user)
+
+    # ------------------------------------------------------------------ #
+    #  Навигация
+    # ------------------------------------------------------------------ #
+    def _on_section_changed(self, index: int) -> None:
+        """Смена раздела: обновляем счётчики и фокус."""
+        self.stack.setCurrentIndex(index)
+        self.refresh_counts()
+
+    def current_section(self) -> QWidget:
+        """Виджет активного раздела."""
+        return self.stack.currentWidget()
+
+    def show_section(self, widget: QWidget) -> None:
+        """Переключает боковую навигацию на нужный раздел."""
+        index = self.stack.indexOf(widget)
+        if index >= 0:
+            self.nav.setCurrentRow(index)
+
+    # ------------------------------------------------------------------ #
+    #  Тема
+    # ------------------------------------------------------------------ #
+    def apply_theme(self, name: str) -> None:
+        """Применяет тему и сохраняет выбор."""
+        theme = style.apply_theme(QApplication.instance(), name)
+        for action_name, action in self.theme_actions.items():
+            action.setChecked(action_name == theme)
+        self.settings.setValue("ui/theme", theme)
+        self.config.set("ui", "theme", theme)
+        try:
+            self.config.save()
+        except OSError as exc:  # pragma: no cover - права доступа
+            logger.warning("Не удалось сохранить тему в config.json: %s", exc)
+
+    # ------------------------------------------------------------------ #
+    #  Данные
+    # ------------------------------------------------------------------ #
+    def refresh_all(self) -> None:
+        """Перечитывает все разделы."""
+        for tab in self.entity_tabs:
+            tab.refresh()
+        self.assignments_tab.refresh()
+        self.links_tab.refresh()
+        self.audit_tab.refresh()
+        self.refresh_counts()
+        self.status.flash("Данные обновлены")
+
+    def refresh_counts(self) -> None:
+        """Обновляет счётчики в статус-баре."""
+        if not hasattr(self, "status"):
+            return  # окно ещё строится: строка состояния появится позже
+        try:
+            self.status.set_counts(self.services.database.stats())
+        except Exception as exc:  # noqa: BLE001 - статус не должен падать
+            logger.warning("Не удалось прочитать статистику: %s", exc)
+
+    def _on_records_changed(self) -> None:
+        """После изменения данных: пересчёт и обновление журнала."""
+        self.refresh_counts()
+        self.audit_tab.refresh()
+
+    def open_record(self, entity: str, key: str) -> None:
+        """Открывает карточку объекта из поиска."""
+        if entity in ("placements", "links"):
+            self.show_section(self.links_tab)
+            self.links_tab.refresh()
+            return
+        if entity == "assignments":
+            self.show_section(self.assignments_tab)
+            self.assignments_tab.refresh()
+            return
+
+        mapping = {
+            "workplaces": self.workplaces_tab,
+            "users": self.users_tab,
+            "computers": self.computers_tab,
+            "laptops": self.laptops_tab,
+            "printers": self.printers_tab,
+            "monitors": self.monitors_tab,
+            "phones": self.phones_tab,
+        }
+        tab = mapping.get(entity)
+        if tab is None:
+            return
+        self.show_section(tab)
+        tab.refresh()
+        tab.open_card(key)
+
+    def _focus_search(self) -> None:
+        """Ctrl+F: фокус на поиске текущего раздела."""
+        search = getattr(self.current_section(), "search", None)
+        if search is not None:
+            search.setFocus()
+            search.selectAll()
+        else:
+            self.show_section(self.search_tab)
+            self.search_tab.focus_search()
+
+    def _export_current(self) -> None:
+        """Экспорт в CSV текущего раздела."""
+        exporter = getattr(self.current_section(), "export_csv", None)
+        if callable(exporter):
+            exporter()
+        else:
+            QMessageBox.information(
+                self, "Экспорт", "Для этого раздела экспорт не предусмотрен."
+            )
+
+    # ------------------------------------------------------------------ #
+    #  Проверки и справка
+    # ------------------------------------------------------------------ #
+    def run_consistency_check(self) -> None:
+        """Проверка целостности данных и вывод отчёта."""
+        try:
+            summary = self.services.consistency.summary()
+        except Exception as exc:  # noqa: BLE001
+            logger.exception("Ошибка проверки согласованности")
+            QMessageBox.critical(self, "Проверка", f"Не удалось выполнить: {exc}")
+            return
+        box = QMessageBox(self)
+        box.setWindowTitle("Проверка согласованности")
+        box.setIcon(QMessageBox.Information)
+        box.setText("Результат проверки данных")
+        box.setDetailedText(summary)
+        box.exec_()
+
+    def show_help(self) -> None:
+        """Справка: руководство и сведения о разработчике (F1)."""
+        HelpDialog(self).exec_()
+
+    # ------------------------------------------------------------------ #
+    #  Завершение
+    # ------------------------------------------------------------------ #
+    def closeEvent(self, event) -> None:  # noqa: N802 - имя из Qt
+        """Сохраняет геометрию окна."""
+        self.settings.setValue("window/geometry", self.saveGeometry())
+        super().closeEvent(event)

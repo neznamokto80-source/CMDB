@@ -1,0 +1,139 @@
+"""Тест миграции старой базы версии 1 на схему версии 2.
+
+Старая база не содержит колонки workplaces.user_login и таблиц users,
+laptops, phones, user_equipment. Приложение обязано обновить её, а не
+упасть при старте.
+"""
+from __future__ import annotations
+
+import sqlite3
+
+from db.connection import Database, ensure_database, verify_schema
+
+OLD_SCHEMA = """
+CREATE TABLE workplaces (
+    row_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    code TEXT NOT NULL,
+    location TEXT,
+    employee_fio TEXT,
+    status TEXT NOT NULL DEFAULT 'active',
+    valid_from TEXT NOT NULL,
+    valid_to TEXT,
+    created_by TEXT NOT NULL,
+    CHECK (valid_to IS NULL OR valid_to > valid_from)
+);
+CREATE UNIQUE INDEX ux_workplaces_current ON workplaces(code) WHERE valid_to IS NULL;
+
+CREATE TABLE computers (
+    row_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    inventory_no TEXT NOT NULL,
+    model TEXT, cpu TEXT, ram_gb INTEGER, disk_gb INTEGER, os TEXT, ip TEXT, mac TEXT,
+    status TEXT NOT NULL DEFAULT 'active',
+    valid_from TEXT NOT NULL, valid_to TEXT, created_by TEXT NOT NULL,
+    CHECK (valid_to IS NULL OR valid_to > valid_from)
+);
+CREATE TABLE printers (
+    row_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    inventory_no TEXT NOT NULL, model TEXT, ip TEXT, cartridge_model TEXT,
+    status TEXT NOT NULL DEFAULT 'active',
+    valid_from TEXT NOT NULL, valid_to TEXT, created_by TEXT NOT NULL,
+    CHECK (valid_to IS NULL OR valid_to > valid_from)
+);
+CREATE TABLE monitors (
+    row_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    inventory_no TEXT NOT NULL, model TEXT, diagonal REAL, serial_no TEXT,
+    status TEXT NOT NULL DEFAULT 'active',
+    valid_from TEXT NOT NULL, valid_to TEXT, created_by TEXT NOT NULL,
+    CHECK (valid_to IS NULL OR valid_to > valid_from)
+);
+
+CREATE TABLE workplace_equipment (
+    row_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    workplace_code TEXT NOT NULL,
+    equipment_type TEXT NOT NULL
+        CHECK (equipment_type IN ('pc','printer','monitor')),
+    equipment_no TEXT NOT NULL,
+    valid_from TEXT NOT NULL, valid_to TEXT, comment TEXT, created_by TEXT NOT NULL,
+    CHECK (valid_to IS NULL OR valid_to > valid_from)
+);
+CREATE UNIQUE INDEX ux_wp_equipment_active
+    ON workplace_equipment(workplace_code, equipment_type) WHERE valid_to IS NULL;
+
+CREATE TABLE audit_log (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    table_name TEXT NOT NULL, business_key TEXT NOT NULL, action TEXT NOT NULL,
+    changed_at TEXT NOT NULL, changed_by TEXT NOT NULL, details TEXT
+);
+CREATE TABLE schema_version (version INTEGER NOT NULL);
+INSERT INTO schema_version(version) VALUES (1);
+"""
+
+
+def _make_old_db(path) -> None:
+    """Создаёт минимальную базу версии 1 с одной записью."""
+    conn = sqlite3.connect(path)
+    conn.executescript(OLD_SCHEMA)
+    conn.execute(
+        "INSERT INTO workplaces(code, location, employee_fio, status,"
+        " valid_from, valid_to, created_by) VALUES (?,?,?,?,?,NULL,?)",
+        ("РМ-0001", "Каб. 101", "Иванов Иван", "active",
+         "2026-01-01T00:00:00.000000Z", "tester"),
+    )
+    conn.execute(
+        "INSERT INTO computers(inventory_no, model, status, valid_from,"
+        " valid_to, created_by) VALUES (?,?,?,?,NULL,?)",
+        ("INV-PC-0001", "Dell", "active", "2026-01-01T00:00:00.000000Z", "tester"),
+    )
+    conn.execute(
+        "INSERT INTO workplace_equipment(workplace_code, equipment_type,"
+        " equipment_no, valid_from, valid_to, created_by)"
+        " VALUES (?,?,?,?,NULL,?)",
+        ("РМ-0001", "pc", "INV-PC-0001", "2026-01-01T00:00:00.000000Z", "tester"),
+    )
+    conn.commit()
+    conn.close()
+
+
+def test_old_database_is_upgraded_to_v2(tmp_path):
+    """Миграция добавляет user_login, новые таблицы и представления."""
+    path = tmp_path / "old.db"
+    _make_old_db(path)
+
+    ensure_database(path)
+
+    database = Database(path)
+    try:
+        assert database.schema_version() == 2
+        assert verify_schema(database.connection()) == []
+
+        columns = [row[1] for row in database.query("PRAGMA table_info(workplaces)")]
+        assert "user_login" in columns
+        # Прежние данные сохранились.
+        assert database.scalar("SELECT employee_fio FROM workplaces") == "Иванов Иван"
+        # Старое ограничение заменено: телефон и ноутбук теперь разрешены.
+        database.execute(
+            "INSERT INTO workplace_equipment(workplace_code, equipment_type,"
+            " equipment_no, valid_from, valid_to, created_by)"
+            " VALUES ('РМ-0001', 'phone', 'INV-PH-0001',"
+            " '2026-01-02T00:00:00.000000Z', NULL, 'tester')"
+        )
+        assert database.scalar(
+            "SELECT COUNT(*) FROM workplace_equipment WHERE equipment_type = 'phone'"
+        ) == 1
+    finally:
+        database.close()
+
+
+def test_second_run_is_idempotent(tmp_path):
+    """Повторный запуск на уже обновлённой базе ничего не ломает."""
+    path = tmp_path / "old.db"
+    _make_old_db(path)
+    ensure_database(path)
+    ensure_database(path)
+
+    database = Database(path)
+    try:
+        assert database.schema_version() == 2
+        assert verify_schema(database.connection()) == []
+    finally:
+        database.close()

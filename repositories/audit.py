@@ -1,0 +1,78 @@
+"""
+Журнал действий (audit_log).
+
+История значений живёт в самих версионных таблицах, а audit_log отвечает на
+вопрос «кто и когда что сделал» и хранит diff в JSON. Запись в журнал идёт
+в той же транзакции, что и изменение данных.
+"""
+from __future__ import annotations
+
+import logging
+import sqlite3
+
+from db.connection import Database
+from utils.diff import diff_from_json
+
+logger = logging.getLogger(__name__)
+
+
+class AuditRepository:
+    """Чтение и запись журнала действий."""
+
+    table = "audit_log"
+
+    def __init__(self, database: Database):
+        self.db = database
+
+    @staticmethod
+    def write(
+        conn: sqlite3.Connection,
+        table_name: str,
+        business_key: str,
+        action: str,
+        changed_at: str,
+        changed_by: str,
+        details: dict | None = None,
+    ) -> None:
+        """Пишет запись журнала в переданной транзакции.
+
+        details: словарь {поле: [было, стало]} или None.
+        """
+        import json
+
+        payload = json.dumps(details, ensure_ascii=False) if details else None
+        conn.execute(
+            "INSERT INTO audit_log(table_name, business_key, action, changed_at,"
+            " changed_by, details) VALUES (?,?,?,?,?,?)",
+            (table_name, business_key, action, changed_at, changed_by, payload),
+        )
+
+    def list_recent(
+        self,
+        limit: int = 500,
+        table_name: str = "",
+        business_key: str = "",
+    ) -> list[dict]:
+        """Последние записи журнала (новые сверху)."""
+        sql = "SELECT * FROM audit_log WHERE 1=1"
+        params: list = []
+        if table_name:
+            sql += " AND table_name = ?"
+            params.append(table_name)
+        if business_key:
+            sql += " AND business_key LIKE ?"
+            params.append(f"%{business_key.strip()}%")
+        sql += " ORDER BY id DESC LIMIT ?"
+        params.append(int(limit))
+
+        rows = self.db.query(sql, params)
+        result = []
+        for row in rows:
+            item = dict(row)
+            item["diff"] = diff_from_json(item.get("details"))
+            result.append(item)
+        return result
+
+    def count(self) -> int:
+        """Всего записей в журнале."""
+        return int(self.db.scalar("SELECT COUNT(*) FROM audit_log", default=0))

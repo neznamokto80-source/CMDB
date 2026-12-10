@@ -1,0 +1,106 @@
+"""Репозиторий рабочих мест."""
+from __future__ import annotations
+
+from repositories.base import VersionedRepository
+
+
+class WorkplaceRepository(VersionedRepository):
+    """Версионная таблица workplaces с бизнес-ключом code."""
+
+    entity = "workplaces"
+    table = "workplaces"
+    key_field = "code"
+    label = "Рабочее место"
+
+    # --- чтение -------------------------------------------------------
+    def list_current(self, search: str = "", status: str = "",
+                     limit: int | None = None) -> list[dict]:
+        """Актуальные РМ с ФИО ответственного и перечнем техники."""
+        rows = super().list_current(search, status, limit)
+        if not rows:
+            return rows
+
+        codes = [str(row["code"]) for row in rows]
+        placeholders = ", ".join("?" for _ in codes)
+        links = self.db.query(
+            "SELECT workplace_code, equipment_type, equipment_no"
+            " FROM workplace_equipment"
+            f" WHERE valid_to IS NULL AND workplace_code IN ({placeholders})"
+            " ORDER BY equipment_type, equipment_no",
+            codes,
+        )
+        devices: dict[str, list[str]] = {}
+        for link in links:
+            devices.setdefault(str(link["workplace_code"]), []).append(
+                str(link["equipment_no"])
+            )
+
+        logins = sorted({str(row["user_login"]) for row in rows if row.get("user_login")})
+        fio_by_login: dict[str, str] = {}
+        if logins:
+            marks = ", ".join("?" for _ in logins)
+            for user_row in self.db.query(
+                f"SELECT login, fio FROM users WHERE valid_to IS NULL AND login IN ({marks})",
+                logins,
+            ):
+                fio_by_login[str(user_row["login"])] = str(user_row["fio"] or "")
+
+        for row in rows:
+            login = str(row.get("user_login") or "")
+            row["user_fio"] = fio_by_login.get(login, login)
+            row["devices"] = ", ".join(devices.get(str(row["code"]), []))
+        return rows
+
+    # --- карточка -----------------------------------------------------
+    def devices(self, code: str) -> list[dict]:
+        """Вся техника, размещённая на РМ (активные связи)."""
+        rows = self.db.query(
+            "SELECT row_id, equipment_type, equipment_no, comment, valid_from"
+            " FROM workplace_equipment"
+            " WHERE workplace_code = ? AND valid_to IS NULL"
+            " ORDER BY equipment_type, equipment_no",
+            (self.normalize_key(code),),
+        )
+        return [dict(row) for row in rows]
+
+    def card(self, code: str) -> dict | None:
+        """Карточка РМ: реквизиты, ответственный и список техники."""
+        current = self.get_current(code)
+        if current is None:
+            return None
+        card = dict(current)
+        card["user"] = None
+        if current.get("user_login"):
+            row = self.db.query_one(
+                "SELECT login, fio, department, position FROM users"
+                " WHERE login = ? AND valid_to IS NULL",
+                (str(current["user_login"]),),
+            )
+            card["user"] = dict(row) if row else None
+        card["devices"] = self.devices(code)
+        return card
+
+    def with_equipment(self, limit: int = 500, search: str = "") -> list[dict]:
+        """Список РМ с перечнем техники одной строкой (для обзора)."""
+        sql = (
+            "SELECT w.code, w.location, w.user_login, w.status,"
+            " u.fio AS user_fio,"
+            " (SELECT GROUP_CONCAT(e.equipment_no, ', ')"
+            "   FROM workplace_equipment e"
+            "   WHERE e.workplace_code = w.code AND e.valid_to IS NULL) AS devices"
+            " FROM workplaces w"
+            " LEFT JOIN users u ON u.login = w.user_login AND u.valid_to IS NULL"
+            " WHERE w.valid_to IS NULL"
+        )
+        params: list = []
+        text = (search or "").strip()
+        if text:
+            like = f"%{text}%"
+            sql += (
+                " AND (w.code LIKE ? OR w.location LIKE ? OR w.user_login LIKE ?"
+                " OR u.fio LIKE ? OR devices LIKE ?)"
+            )
+            params.extend([like] * 5)
+        sql += " ORDER BY w.code LIMIT ?"
+        params.append(int(limit))
+        return [dict(row) for row in self.db.query(sql, params)]

@@ -1,0 +1,206 @@
+"""
+Стартовые проверки с диалогами.
+
+Порядок: драйвер sqlite3 → файл БД (нет/повреждён) → создание схемы →
+проверка объектов схемы → резервная копия. Ошибки не «глотаются»: окно
+предлагает открыть лог, выбрать другой путь или выйти.
+"""
+from __future__ import annotations
+
+import logging
+import sqlite3
+from pathlib import Path
+
+from PyQt5.QtCore import QUrl
+from PyQt5.QtGui import QDesktopServices
+from PyQt5.QtWidgets import QFileDialog, QMessageBox
+
+from db.connection import Database, ensure_database, file_state, verify_schema
+from utils.config import AppConfig
+from utils.errors import DatabaseError
+from utils.logging import log_file_path
+
+logger = logging.getLogger(__name__)
+
+MAX_ATTEMPTS = 5
+
+
+def open_log(parent=None) -> None:
+    """Открывает текущий файл журнала системным просмотрщиком."""
+    path = log_file_path()
+    if path and Path(path).exists():
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
+    elif parent is not None:
+        QMessageBox.information(parent, "Журнал", "Файл журнала ещё не создан.")
+
+
+def choose_db_path(cfg: AppConfig, parent=None) -> bool:
+    """Диалог выбора другого файла БД; путь сохраняется в config.json."""
+    start = str(cfg.db_path.parent if cfg.db_path.parent.exists() else Path.home())
+    chosen, _filter = QFileDialog.getSaveFileName(
+        parent,
+        "Указать файл базы данных",
+        start,
+        "База SQLite (*.db *.sqlite *.sqlite3);;Все файлы (*)",
+    )
+    if not chosen:
+        return False
+    cfg.set("database", "path", chosen)
+    try:
+        cfg.save()
+    except OSError as exc:
+        logger.error("Не удалось сохранить конфиг: %s", exc)
+    logger.info("Выбран новый путь БД: %s", chosen)
+    return True
+
+
+def ask_create_database(path: Path, parent=None) -> bool:
+    """«БД не найдена. Создать новую?» — Да/Нет/Указать другой путь."""
+    box = QMessageBox(parent)
+    box.setIcon(QMessageBox.Question)
+    box.setWindowTitle("База данных не найдена")
+    box.setText(f"Файл базы данных не найден:\n{path}")
+    box.setInformativeText("Создать новую базу с полной схемой?")
+    yes = box.addButton("Создать", QMessageBox.AcceptRole)
+    choose = box.addButton("Указать другой путь", QMessageBox.ActionRole)
+    box.addButton("Выход", QMessageBox.RejectRole)
+    box.setDefaultButton(yes)
+    box.exec_()
+
+    clicked = box.clickedButton()
+    if clicked is yes:
+        return True
+    if clicked is choose:
+        raise _ChooseAnother()
+    raise _UserExit()
+
+
+class _ChooseAnother(Exception):
+    """Пользователь хочет указать другой файл БД."""
+
+
+class _UserExit(Exception):
+    """Пользователь отказался продолжать работу."""
+
+
+def show_db_error(title: str, text: str, cfg: AppConfig, parent=None) -> str:
+    """Критическая ошибка БД: Открыть лог / Другой путь / Выход."""
+    box = QMessageBox(parent)
+    box.setIcon(QMessageBox.Critical)
+    box.setWindowTitle(title)
+    box.setText(text)
+    box.setInformativeText(f"Файл БД: {cfg.db_path}\nЖурнал: {log_file_path()}")
+    log_button = box.addButton("Открыть лог", QMessageBox.ActionRole)
+    path_button = box.addButton("Указать другой путь к БД", QMessageBox.ActionRole)
+    exit_button = box.addButton("Выход", QMessageBox.RejectRole)
+    box.setDefaultButton(exit_button)
+    box.exec_()
+
+    clicked = box.clickedButton()
+    if clicked is log_button:
+        return "log"
+    if clicked is path_button:
+        return "path"
+    return "exit"
+
+
+def prepare_database(cfg: AppConfig, parent=None) -> Database | None:
+    """Проверяет и готовит БД, показывая диалоги при проблемах.
+
+    Возвращает Database или None, если пользователь решил выйти.
+    """
+    logger.info("Подготовка БД: %s", cfg.db_path)
+    # 1. Драйвер sqlite3 (встроен в Python, но в урезанных сборках бывает нет).
+    try:
+        sqlite3.connect(":memory:").close()
+    except sqlite3.Error as exc:  # pragma: no cover - экзотика
+        QMessageBox.critical(
+            parent,
+            "Драйвер SQLite недоступен",
+            f"Модуль sqlite3 не работает: {exc}\nПереустановите Python.",
+        )
+        return None
+
+    for attempt in range(1, MAX_ATTEMPTS + 1):
+        path = cfg.db_path
+        state = file_state(path)
+        logger.info("Проверка БД (попытка %s/%s): %s, состояние %s",
+                    attempt, MAX_ATTEMPTS, path, state)
+
+        # 2. Файла нет — спрашиваем разрешение на создание.
+        if state in ("missing", "empty"):
+            try:
+                if not ask_create_database(path, parent):
+                    logger.warning("Пользователь отказался создавать БД: %s", path)
+                    return None
+            except _ChooseAnother:
+                if not choose_db_path(cfg, parent):
+                    return None
+                continue
+            except _UserExit:
+                return None
+
+        # 3. Повреждённый файл — не перезаписываем, предлагаем выбор.
+        if state == "corrupt":
+            answer = show_db_error(
+                "Файл БД повреждён",
+                "Файл не является базой SQLite или повреждён.\n"
+                "Приложение не будет его изменять.",
+                cfg,
+                parent,
+            )
+            if answer == "log":
+                open_log(parent)
+                continue
+            if answer == "path":
+                if not choose_db_path(cfg, parent):
+                    return None
+                continue
+            return None
+
+        # 4. Создание/доводка схемы.
+        try:
+            created = ensure_database(path)
+        except DatabaseError as exc:
+            logger.exception("Не удалось подготовить БД %s", path)
+            answer = show_db_error("Ошибка базы данных", str(exc), cfg, parent)
+            if answer == "log":
+                open_log(parent)
+                continue
+            if answer == "path":
+                if not choose_db_path(cfg, parent):
+                    return None
+                continue
+            return None
+
+        database = Database(path, float(cfg.value("database", "timeout", 10.0)))
+
+        # 5. Проверка объектов схемы после открытия.
+        missing = verify_schema(database.connection())
+        if missing:
+            logger.error("В схеме БД %s не хватает объектов: %s", path, missing)
+            database.close()
+            answer = show_db_error(
+                "Схема неполная",
+                "Не хватает объектов: " + ", ".join(missing),
+                cfg,
+                parent,
+            )
+            if answer == "path" and choose_db_path(cfg, parent):
+                continue
+            return None
+
+        # 6. Резервная копия существующей БД.
+        if cfg.backup_on_start and not created:
+            try:
+                database.backup(cfg.db_path.parent / "backup", cfg.backup_keep)
+            except Exception as exc:  # noqa: BLE001 - бэкап не должен мешать работе
+                logger.warning("Резервная копия не создана: %s", exc, exc_info=True)
+
+        logger.info("БД готова к работе: %s", path)
+        return database
+
+    QMessageBox.critical(
+        parent, "Не удалось открыть БД", "Слишком много попыток. Смотрите журнал."
+    )
+    return None
