@@ -33,6 +33,7 @@ from services import AppServices
 from ui import style
 from ui.dialogs.database_dialog import DatabaseDialog
 from ui.dialogs.help_dialog import HelpDialog
+from ui.dialogs.import_dialog import ImportDialog
 from ui.tabs.assignments_tab import AssignmentsTab
 from ui.tabs.audit_tab import AuditTab
 from ui.tabs.computers_tab import ComputersTab
@@ -161,6 +162,11 @@ class MainWindow(QMainWindow):
         export_action.setShortcut(QKeySequence("Ctrl+E"))
         export_action.triggered.connect(self._export_current)
         file_menu.addAction(export_action)
+
+        import_action = QAction("Импорт из CSV или Excel…", self)
+        import_action.setShortcut(QKeySequence("Ctrl+I"))
+        import_action.triggered.connect(self.open_import)
+        file_menu.addAction(import_action)
 
         consistency_action = QAction("Проверка согласованности…", self)
         consistency_action.triggered.connect(self.run_consistency_check)
@@ -352,6 +358,18 @@ class MainWindow(QMainWindow):
         else:
             self.show_section(self.search_tab)
             self.search_tab.focus_search()
+
+    def open_import(self) -> None:
+        """Импорт из CSV или Excel. Раздел — тот, что открыт в списке слева."""
+        current = self.current_section()
+        entity = getattr(current, "ENTITY", None)
+        dialog = ImportDialog(self.services, self.config, entity=entity, parent=self)
+        if dialog.exec_() == QDialog.Accepted:
+            self.refresh_all()
+            for tab in self.entity_tabs:
+                if getattr(tab, "ENTITY", None) == entity:
+                    self.show_section(tab)
+                    break
 
     def _export_current(self) -> None:
         """Экспорт в CSV текущего раздела."""

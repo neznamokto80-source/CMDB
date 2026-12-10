@@ -5,7 +5,7 @@
 окна и в имени EXE её нет — так требует заказчик.
 """
 
-APP_VERSION = "2.1.5"
+APP_VERSION = "2.2.0"
 APP_VERSION_LABEL = f"v{APP_VERSION}"
 APP_VERSION_PEP440 = APP_VERSION
 

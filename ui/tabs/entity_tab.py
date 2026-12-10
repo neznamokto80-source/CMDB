@@ -29,6 +29,7 @@ from PyQt5.QtCore import QSortFilterProxyModel
 from services import AppServices
 from ui.dialogs.card_dialog import CardDialog
 from ui.dialogs.history_dialog import HistoryDialog
+from ui.dialogs.import_dialog import ImportDialog
 from ui.dialogs.state_at_date_dialog import StateAtDateDialog
 from ui.models.base import DictTableModel
 from ui.widgets.search_widget import SearchLineEdit
@@ -114,6 +115,11 @@ class EntityTab(QWidget):
         self.add_button.setObjectName("primary")
         self.add_button.clicked.connect(self.open_create)
 
+        self.import_button = QPushButton("Импорт")
+        self.import_button.setObjectName("secondary")
+        self.import_button.setToolTip("Загрузить записи из CSV или Excel")
+        self.import_button.clicked.connect(self.open_import)
+
         self.card_button = QPushButton("Карточка")
         self.card_button.setObjectName("primary")
         self.card_button.clicked.connect(self.open_card)
@@ -140,6 +146,7 @@ class EntityTab(QWidget):
 
         for button in (
             self.add_button,
+            self.import_button,
             self.card_button,
             self.edit_button,
             self.delete_button,
@@ -231,6 +238,15 @@ class EntityTab(QWidget):
         if self.dialog_class is None:
             return
         dialog = self.dialog_class(self.services, None, self)
+        if dialog.exec_() == QDialog.Accepted:
+            self.refresh()
+            self.recordsChanged.emit()
+
+    def open_import(self) -> None:
+        """Импорт записей из CSV или Excel для этого раздела."""
+        dialog = ImportDialog(
+            self.services, self.config, entity=self.ENTITY, parent=self
+        )
         if dialog.exec_() == QDialog.Accepted:
             self.refresh()
             self.recordsChanged.emit()

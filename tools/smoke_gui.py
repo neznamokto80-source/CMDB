@@ -224,6 +224,39 @@ def main() -> int:
     assert services.search.search("user001"), "поиск пользователя не работает"
     assert services.consistency.check() == [], "нарушений быть не должно"
 
+    # Импорт CSV: диалог показывает строки и ловит пустые обязательные поля.
+    from ui.dialogs.import_dialog import ImportDialog  # noqa: E402
+    from utils.importer import apply_rows, prepare_rows, read_table  # noqa: E402
+
+    import_path = workdir / "users_import.csv"
+    import_path.write_text(
+        "Логин;ФИО\nsmoke_user;Тестовый Пользователь\n;Без логина\n",
+        encoding="utf-8-sig",
+    )
+    import_dialog = ImportDialog(services, config, entity="users", parent=window)
+    import_dialog.show()
+    pump(app)
+    import_dialog.path = import_path
+    import_dialog.path_label.setText(str(import_path))
+    import_dialog._reload()
+    good = sum(1 for row in import_dialog.rows if row.ok)
+    bad = len(import_dialog.rows) - good
+    print("Импорт: готово", good, "с ошибками", bad)
+    assert (good, bad) == (1, 1), "импорт должен отсеять пустой логин"
+    assert import_dialog.entity_combo.count() == 7
+    assert import_dialog.load_button.isEnabled()
+    import_path_shot = shots / "cmdb_import.png"
+    import_dialog.grab().save(str(import_path_shot))
+    print("Снимок (импорт):", import_path_shot)
+    import_dialog.close()
+
+    table = read_table(import_path)
+    prepared = prepare_rows("users", table[0], table, services.users)
+    outcome = apply_rows(services.users, prepared)
+    assert outcome.imported == 1 and outcome.skipped == 1
+    assert services.users.get_current("smoke_user") is not None
+    services.users.soft_delete("smoke_user", "demo")
+
     stats = database.stats()
     print("Счётчики БД:", stats)
     print("Проверки смоука пройдены.")
