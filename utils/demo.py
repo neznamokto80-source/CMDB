@@ -59,7 +59,11 @@ CARTRIDGES = ("CF259A", "TK-1170", "Cartridge 057")
 MONITOR_MODELS = ("Dell P2419H", "AOC 24B2XH", "Samsung S24R350", "LG 24MK430H")
 DIAGONALS = (21.5, 23.8, 24.0, 27.0)
 PHONE_MODELS = ("Yealink T31P", "Cisco 7821", "Avaya 1608-I", "Panasonic KX-TS880")
+# Статусы демо-данных по областям применения справочника: техника,
+# пользователи и рабочие места (для РМ — только статусы «любого объекта»).
 STATUSES = ("active", "active", "active", "repair", "storage")
+USER_STATUSES = ("active", "active", "active", "works", "fired")
+WORKPLACE_STATUSES = ("active",)
 
 
 def _fio(rng: random.Random) -> str:
@@ -176,7 +180,7 @@ def seed_demo(
                     rng.choice(DEPARTMENTS),
                     f"+7 (900) {index:03d}-{index % 100:02d}-00",
                     f"{login}@example.ru",
-                    rng.choice(STATUSES),
+                    rng.choice(USER_STATUSES),
                     past,
                     user,
                 ),
@@ -196,7 +200,7 @@ def seed_demo(
                     code,
                     rng.choice(LOCATIONS),
                     logins[(index - 1) % len(logins)],
-                    rng.choice(STATUSES),
+                    rng.choice(WORKPLACE_STATUSES),
                     past,
                     user,
                 ),

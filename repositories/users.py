@@ -11,6 +11,7 @@ class UserRepository(VersionedRepository):
     table = "users"
     key_field = "login"
     label = "Пользователь"
+    key_prefix = "user"
     key_upper = False
 
     # --- карточка -----------------------------------------------------

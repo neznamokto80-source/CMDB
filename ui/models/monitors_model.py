@@ -22,5 +22,6 @@ class MonitorsModel(DictTableModel):
         self.service = service
         self.limit = int(limit)
 
-    def load_rows(self, search: str = "", status: str = "") -> list[dict]:
-        return self.service.list_current(search, status, self.limit)
+    def load_rows(self, search: str = "", status: str = "",
+                  filters: dict | None = None) -> list[dict]:
+        return self.service.list_current(search, status, self.limit, filters)

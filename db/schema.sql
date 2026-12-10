@@ -15,6 +15,7 @@ CREATE TABLE IF NOT EXISTS workplaces (
     location      TEXT,
     user_login    TEXT,
     status        TEXT NOT NULL DEFAULT 'active',
+    comment       TEXT,
     valid_from    TEXT NOT NULL,
     valid_to      TEXT,
     created_by    TEXT NOT NULL,
@@ -37,6 +38,7 @@ CREATE TABLE IF NOT EXISTS users (
     phone         TEXT,
     email         TEXT,
     status        TEXT NOT NULL DEFAULT 'active',
+    comment       TEXT,
     valid_from    TEXT NOT NULL,
     valid_to      TEXT,
     created_by    TEXT NOT NULL,
@@ -61,6 +63,7 @@ CREATE TABLE IF NOT EXISTS computers (
     ip            TEXT,
     mac           TEXT,
     status        TEXT NOT NULL DEFAULT 'active',
+    comment       TEXT,
     valid_from    TEXT NOT NULL,
     valid_to      TEXT,
     created_by    TEXT NOT NULL,
@@ -88,6 +91,7 @@ CREATE TABLE IF NOT EXISTS laptops (
     mac           TEXT,
     serial_no     TEXT,
     status        TEXT NOT NULL DEFAULT 'active',
+    comment       TEXT,
     valid_from    TEXT NOT NULL,
     valid_to      TEXT,
     created_by    TEXT NOT NULL,
@@ -130,6 +134,7 @@ CREATE TABLE IF NOT EXISTS monitors (
     diagonal      REAL,
     serial_no     TEXT,
     status        TEXT NOT NULL DEFAULT 'active',
+    comment       TEXT,
     valid_from    TEXT NOT NULL,
     valid_to      TEXT,
     created_by    TEXT NOT NULL,
@@ -151,6 +156,7 @@ CREATE TABLE IF NOT EXISTS phones (
     phone_number  TEXT,
     imei          TEXT,
     status        TEXT NOT NULL DEFAULT 'active',
+    comment       TEXT,
     valid_from    TEXT NOT NULL,
     valid_to      TEXT,
     created_by    TEXT NOT NULL,
@@ -230,5 +236,49 @@ CREATE INDEX IF NOT EXISTS ix_audit_key
 CREATE INDEX IF NOT EXISTS ix_audit_time
     ON audit_log(changed_at DESC);
 
--- 11. Версия схемы --------------------------------------------------------
+-- 11. Справочник статусов -------------------------------------------------
+-- Не версионная таблица: это настройка. code — значение поля status
+-- сущностей, label — подпись в интерфейсе, applies_to — к какому объекту
+-- относится статус: equipment (техника), user (пользователь), workplace
+-- (рабочее место), all (любой).
+CREATE TABLE IF NOT EXISTS statuses (
+    status_id     INTEGER PRIMARY KEY AUTOINCREMENT,
+    code          TEXT NOT NULL UNIQUE,
+    label         TEXT NOT NULL,
+    applies_to    TEXT NOT NULL DEFAULT 'all'
+                  CHECK (applies_to IN ('equipment','user','workplace','all')),
+    sort_order    INTEGER NOT NULL DEFAULT 0,
+    comment       TEXT,
+    is_system     INTEGER NOT NULL DEFAULT 0,
+    deleted       INTEGER NOT NULL DEFAULT 0,
+    created_by    TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS ix_statuses_scope
+    ON statuses(applies_to, sort_order);
+INSERT OR IGNORE INTO statuses(code, label, applies_to, sort_order) VALUES
+    ('active',      'Активен',   'all',       10),
+    ('repair',      'В ремонте', 'equipment', 20),
+    ('storage',     'На складе', 'equipment', 30),
+    ('written_off', 'Списан',    'equipment', 40),
+    ('works',       'Работает',  'user',      50),
+    ('fired',       'Уволен',    'user',      60);
+-- Служебный статус «Удалён» добавляет миграция v6: на старой базе колонки
+-- is_system ещё нет, и вставка здесь упала бы до миграций.
+-- Он ставится при удалении записи и в формах не выбирается.
+
+-- 12. Справочник значений атрибутов ---------------------------------------
+-- Значения, которые пользователь добавил кнопкой «…» в форме. Нужны, чтобы
+-- значение было в списке, даже когда ни одна запись его ещё не использует.
+CREATE TABLE IF NOT EXISTS attribute_values (
+    value_id      INTEGER PRIMARY KEY AUTOINCREMENT,
+    entity        TEXT NOT NULL,
+    field         TEXT NOT NULL,
+    value         TEXT NOT NULL,
+    created_by    TEXT NOT NULL DEFAULT '',
+    created_at    TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_attribute_values
+    ON attribute_values(entity, field, value);
+
+-- 13. Версия схемы --------------------------------------------------------
 CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL);

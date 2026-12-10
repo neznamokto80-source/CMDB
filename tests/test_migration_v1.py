@@ -9,6 +9,7 @@ from __future__ import annotations
 import sqlite3
 
 from db.connection import Database, ensure_database, verify_schema
+from db.migrations import SCHEMA_VERSION
 
 OLD_SCHEMA = """
 CREATE TABLE workplaces (
@@ -110,7 +111,7 @@ def test_old_database_is_upgraded_to_v2(tmp_path):
 
     database = Database(path)
     try:
-        assert database.schema_version() == 2
+        assert database.schema_version() == SCHEMA_VERSION
         assert verify_schema(database.connection()) == []
 
         columns = [row[1] for row in database.query("PRAGMA table_info(workplaces)")]
@@ -167,7 +168,7 @@ def test_partial_migration_is_repaired(tmp_path):
 
     database = Database(path)
     try:
-        assert database.schema_version() == 2
+        assert database.schema_version() == SCHEMA_VERSION
         assert verify_schema(database.connection()) == []
         assert database.scalar("SELECT COUNT(*) FROM workplace_equipment") == 1
         assert database.scalar(
@@ -187,7 +188,7 @@ def test_second_run_is_idempotent(tmp_path):
 
     database = Database(path)
     try:
-        assert database.schema_version() == 2
+        assert database.schema_version() == SCHEMA_VERSION
         assert verify_schema(database.connection()) == []
     finally:
         database.close()

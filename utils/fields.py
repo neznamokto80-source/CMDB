@@ -16,7 +16,8 @@ from utils.validators import (
     RELATION_LABELS,
     RELATIONS,
     STATUS_LABELS,
-    STATUSES,
+    STATUS_SYSTEM,
+    status_scope,
 )
 
 
@@ -44,6 +45,7 @@ WORKPLACE_FIELDS: tuple[Field, ...] = (
     Field("user_login", "Ответственный", kind="reference", reference="users",
           hint="Пользователь из справочника"),
     Field("status", "Статус", kind="combo"),
+    Field("comment", "Комментарий", max_len=200, hint="Свободный текст"),
 )
 
 # --- пользователи ---------------------------------------------------------
@@ -55,6 +57,7 @@ USER_FIELDS: tuple[Field, ...] = (
     Field("phone", "Телефон", max_len=24, hint="+7 (900) 000-00-00"),
     Field("email", "Почта", max_len=120, hint="ivanov@example.ru"),
     Field("status", "Статус", kind="combo"),
+    Field("comment", "Комментарий", max_len=200, hint="Свободный текст"),
 )
 
 # --- компьютеры и ноутбуки ------------------------------------------------
@@ -69,6 +72,7 @@ COMPUTER_FIELDS: tuple[Field, ...] = (
     Field("ip", "IP-адрес", kind="ip", max_len=15, hint="192.168.0.10"),
     Field("mac", "MAC-адрес", kind="mac", max_len=17, hint="AA:BB:CC:DD:EE:FF"),
     Field("status", "Статус", kind="combo"),
+    Field("comment", "Комментарий", max_len=200, hint="Свободный текст"),
 )
 
 LAPTOP_FIELDS: tuple[Field, ...] = (
@@ -82,6 +86,7 @@ LAPTOP_FIELDS: tuple[Field, ...] = (
     Field("mac", "MAC-адрес", kind="mac", max_len=17),
     Field("serial_no", "Серийный №", max_len=64),
     Field("status", "Статус", kind="combo"),
+    Field("comment", "Комментарий", max_len=200, hint="Свободный текст"),
 )
 
 # --- принтеры, мониторы, телефоны -----------------------------------------
@@ -91,6 +96,7 @@ PRINTER_FIELDS: tuple[Field, ...] = (
     Field("ip", "IP-адрес", kind="ip", max_len=15),
     Field("cartridge_model", "Картридж", max_len=100, hint="Модель картриджа"),
     Field("status", "Статус", kind="combo"),
+    Field("comment", "Комментарий", max_len=200, hint="Свободный текст"),
 )
 
 MONITOR_FIELDS: tuple[Field, ...] = (
@@ -100,6 +106,7 @@ MONITOR_FIELDS: tuple[Field, ...] = (
           hint="Диагональ в дюймах"),
     Field("serial_no", "Серийный №", max_len=64),
     Field("status", "Статус", kind="combo"),
+    Field("comment", "Комментарий", max_len=200, hint="Свободный текст"),
 )
 
 PHONE_FIELDS: tuple[Field, ...] = (
@@ -108,6 +115,7 @@ PHONE_FIELDS: tuple[Field, ...] = (
     Field("phone_number", "Номер", max_len=24, hint="+7 (495) 000-00-00"),
     Field("imei", "IMEI / серийный", max_len=32),
     Field("status", "Статус", kind="combo"),
+    Field("comment", "Комментарий", max_len=200, hint="Свободный текст"),
 )
 
 # Имя сущности → набор полей.
@@ -171,6 +179,22 @@ ENTITY_EQUIPMENT_TYPE = {
     "phones": "phone",
 }
 
+# Какие статусы допустимы для сущности (область применения из справочника).
+ENTITY_STATUS_SCOPE = {
+    "workplaces": "workplace",
+    "users": "user",
+    "computers": "equipment",
+    "laptops": "equipment",
+    "printers": "equipment",
+    "monitors": "equipment",
+    "phones": "equipment",
+}
+
+
+def entity_status_scope(entity: str) -> str:
+    """Область применения статусов для сущности."""
+    return ENTITY_STATUS_SCOPE.get(entity, "equipment")
+
 
 def field_names(entity: str) -> tuple[str, ...]:
     """Имена полей сущности в порядке формы."""
@@ -182,9 +206,22 @@ def field_map(entity: str) -> dict[str, Field]:
     return {field.name: field for field in FIELDS[entity]}
 
 
-def status_options() -> list[tuple[str, str]]:
-    """Пары (значение, подпись) для списка статусов."""
-    return [(value, STATUS_LABELS[value]) for value in STATUSES]
+def status_options(applies_to: str = "") -> list[tuple[str, str]]:
+    """Пары (значение, подпись) для списка статусов.
+
+    applies_to ограничивает список статусами, которые применимы к объекту
+    (например, «Уволен» — только для пользователя). «Любой объект» подходит
+    везде.
+    """
+    # Служебный статус «Удалён» в формах не выбирается: его ставит удаление.
+    codes = [code for code in STATUS_LABELS if code not in STATUS_SYSTEM]
+    if applies_to:
+        codes = [
+            code
+            for code in codes
+            if status_scope(code) in ("all", applies_to)
+        ]
+    return [(code, STATUS_LABELS[code]) for code in codes]
 
 
 def equipment_options() -> list[tuple[str, str]]:

@@ -20,7 +20,9 @@ import sqlite3
 from datetime import datetime
 
 from db.connection import Database
+from repositories.attributes import AttributeValueRepository
 from repositories.audit import AuditRepository
+from repositories.statuses import allowed_codes, labels_by_code
 from utils import validators
 from utils.diff import diff_dicts
 from utils.errors import ConflictError, NotFoundError, ValidationError
@@ -39,6 +41,10 @@ class VersionedRepository:
     label: str = "Запись"
     #: Бизнес-ключ в верхнем регистре (коды и инвентарные номера) или в нижнем (логины).
     key_upper: bool = True
+    #: Префикс автоматического номера новой записи.
+    key_prefix: str = "REC"
+    #: Область применения статусов: у РМ и пользователей свои списки.
+    STATUS_SCOPES = {"workplaces": "workplace", "users": "user"}
 
     def __init__(self, database: Database, lenient_codes: bool = False):
         self.db = database
@@ -57,6 +63,37 @@ class VersionedRepository:
         """Бизнес-ключ приводится к единому регистру и обрезается."""
         text = (key or "").strip()
         return text.upper() if self.key_upper else text.lower()
+
+    def next_key(self) -> str:
+        """Следующий свободный номер записи: префикс и число.
+
+        Номер не повторяет ни одного ключа в таблице, даже у удалённой
+        записи: в истории ключи остаются различимыми.
+        """
+        prefix = self.normalize_key(self.key_prefix)
+        start = f"{prefix}-"
+        numbers: list[int] = []
+        for row in self.db.query(
+            f"SELECT DISTINCT {self.key_field} AS key FROM {self.table}"
+            f" WHERE {self.key_field} LIKE ?",
+            (start + "%",),
+        ):
+            tail = str(row["key"])[len(start):]
+            if tail.isdigit():
+                numbers.append(int(tail))
+        number = max(numbers, default=0) + 1
+        while True:
+            candidate = f"{prefix}-{number:04d}"
+            used = int(
+                self.db.scalar(
+                    f"SELECT COUNT(*) FROM {self.table} WHERE {self.key_field} = ?",
+                    (candidate,),
+                    default=0,
+                )
+            )
+            if not used:
+                return candidate
+            number += 1
 
     def clean(self, values: dict, partial: bool = False) -> dict:
         """Проверяет и нормализует значения полей.
@@ -87,7 +124,10 @@ class VersionedRepository:
             elif name == "imei":
                 result[name] = validators.validate_imei(raw, name)
             elif field.kind == "combo":
-                result[name] = validators.validate_status(raw, name)
+                # Код проверяется по справочнику статусов из БД.
+                result[name] = validators.validate_status(
+                    raw, name, validators.status_codes()
+                )
             elif field.kind == "ip":
                 result[name] = validators.validate_ip(raw, name)
             elif field.kind == "mac":
@@ -121,6 +161,30 @@ class VersionedRepository:
         if self.entity == "users":
             return validators.validate_login(raw)
         return validators.validate_inventory_no(raw, self.lenient)
+
+    @property
+    def status_scope(self) -> str:
+        """Область применения статусов для этой сущности."""
+        return self.STATUS_SCOPES.get(self.entity, "equipment")
+
+    def _validate_status(self, conn: sqlite3.Connection, values: dict) -> None:
+        """Статус должен быть применим к объекту из справочника.
+
+        «На складе» — техника, «Уволен» — сотрудник: статус не из своей
+        области сохранить нельзя.
+        """
+        code = str(values.get("status") or "")
+        if not code:
+            return
+        allowed = allowed_codes(conn, self.status_scope)
+        if allowed is None or code in allowed:
+            return
+        labels = labels_by_code(conn)
+        raise ValidationError(
+            "status",
+            f"Статус «{labels.get(code, code)}» не применим к объекту «{self.label}»."
+            " Допустимые: " + ", ".join(sorted(labels.get(item, item) for item in allowed)),
+        )
 
     def _validate_references(self, conn: sqlite3.Connection, values: dict) -> None:
         """Существование связанных записей справочников (сейчас — пользователи)."""
@@ -171,8 +235,15 @@ class VersionedRepository:
         search: str = "",
         status: str = "",
         limit: int | None = None,
+        filters: dict | None = None,
     ) -> list[dict]:
-        """Актуальные версии с поиском по всем полям."""
+        """Актуальные версии с поиском по всем полям.
+
+        filters — значения отдельных полей: {поле: значение}. Каждое условие
+        сужает выборку (И): выбрали модель, затем процессор — в списке
+        остаются только записи с обоими значениями. Неизвестное поле из
+        фильтра игнорируется.
+        """
         sql = f"SELECT * FROM {self.table} WHERE valid_to IS NULL"
         params: list = []
 
@@ -186,6 +257,13 @@ class VersionedRepository:
         if status:
             sql += " AND status = ?"
             params.append(status)
+
+        for name, value in (filters or {}).items():
+            text = str(value or "").strip()
+            if not text or name not in self.columns:
+                continue
+            sql += f" AND CAST({name} AS TEXT) LIKE ?"
+            params.append(f"%{text}%")
 
         sql += f" ORDER BY {self.key_field}"
         if limit:
@@ -210,6 +288,69 @@ class VersionedRepository:
         )
         return [str(row[0]) for row in rows]
 
+    def distinct_values(self, column: str, limit: int = 200,
+                        filters: dict | None = None) -> list[dict]:
+        """Значения поля в актуальных записях: [{value, total}].
+
+        Нужны для выпадающих списков поиска: значения одного поля зависят
+        от выбранных значений в других полях (filters), но не от выбора в
+        самом этом поле. column берётся только из описания полей сущности,
+        не из ввода пользователя.
+        """
+        if column not in self.columns:
+            raise ValidationError(column, "Неизвестное поле записи")
+        conditions = [
+            "valid_to IS NULL",
+            f"{column} IS NOT NULL",
+            f"TRIM(CAST({column} AS TEXT)) <> ''",
+        ]
+        params: list = []
+        for name, value in (filters or {}).items():
+            text = str(value or "").strip()
+            if not text or name not in self.columns or name == column:
+                continue
+            conditions.append(f"CAST({name} AS TEXT) LIKE ?")
+            params.append(f"%{text}%")
+        params.append(int(limit))
+        rows = self.db.query(
+            f"SELECT {column} AS value, COUNT(*) AS total FROM {self.table}"
+            f" WHERE " + " AND ".join(conditions)
+            + f" GROUP BY {column} ORDER BY total DESC, value LIMIT ?",
+            params,
+        )
+        return [
+            {"value": str(row["value"]), "total": int(row["total"])}
+            for row in rows
+        ]
+
+    def known_values(self, column: str, limit: int = 200,
+                     filters: dict | None = None) -> list[dict]:
+        """Значения поля: из записей и из справочника значений.
+
+        Значение, добавленное кнопкой «…» и ещё нигде не использованное,
+        тоже попадает в список — с числом записей 0. При заданных условиях
+        (filters) списки не разбавляются: остаются только подходящие
+        значения, иначе выбор вёл бы к пустой таблице.
+        """
+        items = self.distinct_values(column, limit, filters)
+        if filters:
+            return items
+        seen = {item["value"] for item in items}
+        extra = AttributeValueRepository(self.db).list_values(self.entity, column)
+        for value in extra:
+            if value in seen:
+                continue
+            items.append({"value": value, "total": 0})
+        return items[:limit]
+
+    def remember_value(self, column: str, value: str, user: str = "") -> bool:
+        """Сохраняет значение атрибута в справочник значений."""
+        if column not in self.columns:
+            raise ValidationError(column, "Неизвестное поле записи")
+        return AttributeValueRepository(self.db).add(
+            self.entity, column, str(value), user
+        )
+
     # ------------------------------------------------------------------ #
     #  Запись
     # ------------------------------------------------------------------ #
@@ -232,6 +373,7 @@ class VersionedRepository:
                 message=f"{self.label} «{key}» уже есть в актуальных записях",
             )
             self._validate_references(conn, cleaned)
+            self._validate_status(conn, cleaned)
             row_id = self._insert_version(conn, cleaned, moment, user)
             AuditRepository.write(conn, self.table, key, "CREATE", moment, user, diff)
         logger.info("Создана запись %s %s (row_id=%s)", self.table, key, row_id)
@@ -261,6 +403,7 @@ class VersionedRepository:
                 return int(current["row_id"]), False
 
             self._validate_references(conn, merged)
+            self._validate_status(conn, merged)
             moment = next_after(str(current["valid_from"]))
             self._close_version(conn, int(current["row_id"]), moment)
             row_id = self._insert_version(conn, merged, moment, user)
@@ -270,14 +413,23 @@ class VersionedRepository:
         return row_id, True
 
     def soft_delete(self, business_key: str, user: str = "") -> None:
-        """Закрывает актуальную версию без вставки новой (удаление)."""
+        """Удаление: статус «Удалён» и закрытие версии, без удаления строки.
+
+        Физически запись остаётся в БД: её видно в истории и в выгрузке за
+        прошлые периоды. В списках, карточках и поиске её уже нет: они читают
+        только актуальные версии (valid_to IS NULL).
+        """
         key = self.normalize_key(business_key)
         with self.db.transaction() as conn:
             current = self._current_row(conn, key)
             if current is None:
                 raise NotFoundError(f"{self.label} «{key}» не найдена")
             moment = next_after(str(current["valid_from"]))
-            self._close_version(conn, int(current["row_id"]), moment)
+            conn.execute(
+                f"UPDATE {self.table} SET valid_to = ?, status = ?"
+                " WHERE row_id = ? AND valid_to IS NULL",
+                (moment, validators.STATUS_DELETED, int(current["row_id"])),
+            )
             AuditRepository.write(
                 conn,
                 self.table,
@@ -285,9 +437,9 @@ class VersionedRepository:
                 "DELETE",
                 moment,
                 user,
-                {"deleted": [False, True]},
+                {"status": [current["status"], validators.STATUS_DELETED]},
             )
-        logger.info("Удалена (закрыта) запись %s %s", self.table, key)
+        logger.info("Запись %s %s помечена удалённой", self.table, key)
 
     # ------------------------------------------------------------------ #
     #  Служебные операции записи

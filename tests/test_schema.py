@@ -9,6 +9,7 @@ from db.connection import (
     schema_objects,
     verify_schema,
 )
+from db.migrations import SCHEMA_VERSION
 
 
 def test_schema_creates_all_objects(database):
@@ -20,7 +21,38 @@ def test_schema_creates_all_objects(database):
 
 def test_schema_version_recorded(database):
     """Версия схемы записана в schema_version."""
-    assert database.schema_version() == 2
+    assert database.schema_version() == SCHEMA_VERSION
+
+
+def test_old_statuses_table_is_upgraded(tmp_path):
+    """База со старым справочником статусов обновляется без ошибки.
+
+    Раньше схема вставляла служебный статус с колонкой is_system, а на старой
+    базе такой колонки ещё нет — открытие БД падало.
+    """
+    path = tmp_path / "old.db"
+    ensure_database(path)
+    db = Database(path)
+    conn = db.connection()
+    conn.execute("PRAGMA journal_mode=DELETE")
+    conn.execute("DELETE FROM statuses WHERE code = 'deleted'")
+    conn.execute("ALTER TABLE statuses DROP COLUMN is_system")
+    conn.execute("ALTER TABLE statuses DROP COLUMN deleted")
+    for kind, name in conn.execute(
+        "SELECT type, name FROM sqlite_master WHERE type IN ('view','trigger')"
+    ):
+        conn.execute(f'DROP {kind.upper()} IF EXISTS "{name}"')
+    conn.execute("UPDATE schema_version SET version = 5")
+    db.close()
+
+    assert ensure_database(path) is False
+    db = Database(path)
+    try:
+        assert db.schema_version() == SCHEMA_VERSION
+        row = db.query_one("SELECT is_system FROM statuses WHERE code = 'deleted'")
+        assert int(row["is_system"]) == 1
+    finally:
+        db.close()
 
 
 def test_ensure_database_is_idempotent(tmp_path):

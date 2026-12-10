@@ -11,3 +11,4 @@ class LaptopRepository(VersionedRepository):
     table = "laptops"
     key_field = "inventory_no"
     label = "Ноутбук"
+    key_prefix = "LT"

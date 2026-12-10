@@ -4,6 +4,10 @@
 Версия 1 — исходная схема (РМ, ПК, принтеры, мониторы, связи).
 Версия 2 — справочник пользователей, ноутбуки, телефоны, выдача техники
 пользователям, разрешено несколько устройств одного типа на РМ.
+Версия 3 — справочник статусов с областью применения (редактируется в GUI).
+Версия 4 — справочник значений атрибутов (кнопка «…» в формах).
+Версия 5 — колонка «Комментарий» у всех записей и у статусов.
+Версия 6 — служебный статус «Удалён» и пометка удалённых строк справочника.
 
 Каждый шаг — либо SQL-текст, либо функция(conn). Функции нужны там, где
 решение зависит от состояния БД: добавить колонку только при её отсутствии,
@@ -17,7 +21,7 @@ from typing import Callable
 
 logger = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 6
 
 
 def current_version(conn: sqlite3.Connection) -> int:
@@ -140,8 +144,93 @@ def repair_partial_migration(conn: sqlite3.Connection) -> list[str]:
     return actions
 
 
+#: Справочник статусов: таблица, индекс и начальное заполнение.
+#: INSERT OR IGNORE не трогает статусы, которые пользователь уже правил.
+_SCHEMA_V3_STATUSES = """
+CREATE TABLE IF NOT EXISTS statuses (
+    status_id     INTEGER PRIMARY KEY AUTOINCREMENT,
+    code          TEXT NOT NULL UNIQUE,
+    label         TEXT NOT NULL,
+    applies_to    TEXT NOT NULL DEFAULT 'all'
+                  CHECK (applies_to IN ('equipment','user','workplace','all')),
+    sort_order    INTEGER NOT NULL DEFAULT 0,
+    created_by    TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS ix_statuses_scope
+    ON statuses(applies_to, sort_order);
+INSERT OR IGNORE INTO statuses(code, label, applies_to, sort_order) VALUES
+    ('active',      'Активен',   'all',       10),
+    ('repair',      'В ремонте', 'equipment', 20),
+    ('storage',     'На складе', 'equipment', 30),
+    ('written_off', 'Списан',    'equipment', 40),
+    ('works',       'Работает',  'user',      50),
+    ('fired',       'Уволен',    'user',      60);
+"""
+
+
+#: Справочник значений атрибутов: значения, добавленные кнопкой «…» в форме.
+_SCHEMA_V4_ATTRIBUTE_VALUES = """
+CREATE TABLE IF NOT EXISTS attribute_values (
+    value_id      INTEGER PRIMARY KEY AUTOINCREMENT,
+    entity        TEXT NOT NULL,
+    field         TEXT NOT NULL,
+    value         TEXT NOT NULL,
+    created_by    TEXT NOT NULL DEFAULT '',
+    created_at    TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_attribute_values
+    ON attribute_values(entity, field, value);
+"""
+
+
+#: Таблицы, которым нужен комментарий: записи учёта и статусы.
+_COMMENT_TABLES = (
+    "workplaces",
+    "users",
+    "computers",
+    "laptops",
+    "printers",
+    "monitors",
+    "phones",
+    "statuses",
+)
+
+
+def _migrate_v5(conn: sqlite3.Connection) -> None:
+    """Добавляет колонку «Комментарий» только там, где её ещё нет."""
+    for table in _COMMENT_TABLES:
+        if "comment" in _columns(conn, table):
+            continue
+        logger.info("Миграция v5: добавляю %s.comment", table)
+        conn.execute(f"ALTER TABLE {table} ADD COLUMN comment TEXT")
+
+
+def _migrate_v6(conn: sqlite3.Connection) -> None:
+    """Служебный статус «Удалён» и пометка удалённых строк справочника."""
+    columns = _columns(conn, "statuses")
+    if "is_system" not in columns:
+        logger.info("Миграция v6: добавляю statuses.is_system")
+        conn.execute(
+            "ALTER TABLE statuses ADD COLUMN is_system INTEGER NOT NULL DEFAULT 0"
+        )
+    if "deleted" not in columns:
+        logger.info("Миграция v6: добавляю statuses.deleted")
+        conn.execute(
+            "ALTER TABLE statuses ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0"
+        )
+    conn.execute(
+        "INSERT OR IGNORE INTO statuses"
+        "(code, label, applies_to, sort_order, is_system)"
+        " VALUES ('deleted', 'Удалён', 'all', 900, 1)"
+    )
+
+
 MIGRATIONS: dict[int, str | Callable[[sqlite3.Connection], None]] = {
     2: _migrate_v2,
+    3: _SCHEMA_V3_STATUSES,
+    4: _SCHEMA_V4_ATTRIBUTE_VALUES,
+    5: _migrate_v5,
+    6: _migrate_v6,
 }
 
 

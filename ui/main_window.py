@@ -20,10 +20,11 @@ from PyQt5.QtWidgets import (
     QApplication,
     QDialog,
     QHBoxLayout,
-    QListWidget,
     QMainWindow,
     QMessageBox,
     QStackedWidget,
+    QTreeWidget,
+    QTreeWidgetItem,
     QVBoxLayout,
     QWidget,
 )
@@ -43,6 +44,7 @@ from ui.tabs.monitors_tab import MonitorsTab
 from ui.tabs.phones_tab import PhonesTab
 from ui.tabs.printers_tab import PrintersTab
 from ui.tabs.search_tab import SearchTab
+from ui.tabs.statuses_tab import StatusesTab
 from ui.tabs.users_tab import UsersTab
 from ui.tabs.workplaces_tab import WorkplacesTab
 from ui.themes import DEFAULT_THEME, THEMES
@@ -90,10 +92,16 @@ class MainWindow(QMainWindow):
         layout.setContentsMargins(8, 8, 8, 6)
         layout.setSpacing(8)
 
-        self.nav = QListWidget(central)
+        # Боковое меню — дерево: раздел «Справочники» раскрывается.
+        self.nav = QTreeWidget(central)
         self.nav.setObjectName("sidebar")
         self.nav.setFixedWidth(200)
-        self.nav.setSpacing(2)
+        self.nav.setHeaderHidden(True)
+        self.nav.setRootIsDecorated(True)
+        self.nav.setIndentation(12)
+        self.nav.setExpandsOnDoubleClick(False)
+        #: Номер страницы стека → пункт меню.
+        self._nav_items: dict[int, QTreeWidgetItem] = {}
         layout.addWidget(self.nav)
 
         self.stack = QStackedWidget(central)
@@ -110,6 +118,7 @@ class MainWindow(QMainWindow):
         self.assignments_tab = AssignmentsTab(self.services, self.config, self)
         self.links_tab = LinksTab(self.services, self.config, self)
         self.search_tab = SearchTab(self.services, self)
+        self.statuses_tab = StatusesTab(self.services, self.config, self)
         self.audit_tab = AuditTab(self.services, self.config, self)
 
         self.entity_tabs = (
@@ -122,9 +131,10 @@ class MainWindow(QMainWindow):
             self.phones_tab,
         )
 
+        # Поиск — первым: с него начинают работу.
         sections = (
+            (self.search_tab, "Поиск"),
             (self.workplaces_tab, "Рабочие места"),
-            (self.users_tab, "Пользователи"),
             (self.computers_tab, "ПК"),
             (self.laptops_tab, "Ноутбуки"),
             (self.printers_tab, "Принтеры"),
@@ -132,19 +142,48 @@ class MainWindow(QMainWindow):
             (self.phones_tab, "Телефоны"),
             (self.assignments_tab, "Выдача"),
             (self.links_tab, "Размещение"),
-            (self.search_tab, "Поиск"),
-            (self.audit_tab, "Журнал изменений"),
         )
-        for widget, title in sections:
-            item_text = f"  {title}"
-            self.nav.addItem(item_text)
-            self.stack.addWidget(widget)
+        reference_sections = (
+            (self.users_tab, "Пользователи"),
+            (self.statuses_tab, "Статусы"),
+        )
+        last_sections = ((self.audit_tab, "Журнал изменений"),)
 
-        self.nav.currentRowChanged.connect(self._on_section_changed)
-        self.nav.setCurrentRow(0)
+        def add_item(title: str, widget: QWidget, parent: QTreeWidgetItem | None = None):
+            """Добавляет пункт меню и ставит раздел в стек."""
+            item = QTreeWidgetItem([f"  {title}"])
+            item.setData(0, Qt.UserRole, self.stack.count())
+            self.stack.addWidget(widget)
+            if parent is None:
+                self.nav.addTopLevelItem(item)
+            else:
+                parent.addChild(item)
+            self._nav_items[self.stack.count() - 1] = item
+            return item
+
+        for widget, title in sections:
+            add_item(title, widget)
+
+        # Все справочники — в один раскрывающийся пункт.
+        group = QTreeWidgetItem(["  Справочники"])
+        group.setFlags(Qt.ItemIsEnabled)  # группа раскрывается, но не открывается
+        self.nav.addTopLevelItem(group)
+        for widget, title in reference_sections:
+            add_item(title, widget, group)
+        group.setExpanded(True)
+
+        for widget, title in last_sections:
+            add_item(title, widget)
+
+        self.nav.currentItemChanged.connect(self._on_section_changed)
+        self.nav.itemClicked.connect(self._on_nav_clicked)
+        self.show_section(self.search_tab)
 
         for tab in self.entity_tabs + (self.assignments_tab, self.links_tab):
             tab.recordsChanged.connect(self._on_records_changed)
+
+        # Правка справочника меняет подписи и списки статусов во всех разделах.
+        self.statuses_tab.recordsChanged.connect(self._on_statuses_changed)
 
         self.search_tab.openRequested.connect(self.open_record)
 
@@ -222,10 +261,20 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------ #
     #  Навигация
     # ------------------------------------------------------------------ #
-    def _on_section_changed(self, index: int) -> None:
-        """Смена раздела: обновляем счётчики и фокус."""
-        self.stack.setCurrentIndex(index)
+    def _on_section_changed(self, current, previous=None) -> None:  # noqa: ARG002
+        """Смена раздела: открываем его страницу и обновляем счётчики."""
+        if current is None:
+            return
+        index = current.data(0, Qt.UserRole)
+        if index is None:
+            return  # нажата группа «Справочники»
+        self.stack.setCurrentIndex(int(index))
         self.refresh_counts()
+
+    def _on_nav_clicked(self, item: QTreeWidgetItem, column: int = 0) -> None:
+        """Клик по группе «Справочники» раскрывает и сворачивает её."""
+        if item.childCount():
+            item.setExpanded(not item.isExpanded())
 
     def current_section(self) -> QWidget:
         """Виджет активного раздела."""
@@ -234,8 +283,14 @@ class MainWindow(QMainWindow):
     def show_section(self, widget: QWidget) -> None:
         """Переключает боковую навигацию на нужный раздел."""
         index = self.stack.indexOf(widget)
-        if index >= 0:
-            self.nav.setCurrentRow(index)
+        if index < 0:
+            return
+        item = self._nav_items.get(index)
+        if item is not None and item.parent() is not None:
+            item.parent().setExpanded(True)
+        if item is not None:
+            self.nav.setCurrentItem(item)
+        self.stack.setCurrentIndex(index)
 
     # ------------------------------------------------------------------ #
     #  Смена базы данных
@@ -304,6 +359,7 @@ class MainWindow(QMainWindow):
             tab.refresh()
         self.assignments_tab.refresh()
         self.links_tab.refresh()
+        self.statuses_tab.refresh()
         self.audit_tab.refresh()
         self.refresh_counts()
         self.status.flash("Данные обновлены")
@@ -321,6 +377,12 @@ class MainWindow(QMainWindow):
         """После изменения данных: пересчёт и обновление журнала."""
         self.refresh_counts()
         self.audit_tab.refresh()
+
+    def _on_statuses_changed(self) -> None:
+        """Справочник статусов изменён: обновляем списки и подписи."""
+        for tab in self.entity_tabs:
+            tab.refresh()
+        self.status.flash("Справочник статусов обновлён")
 
     def open_record(self, entity: str, key: str) -> None:
         """Открывает карточку объекта из поиска."""
@@ -350,14 +412,19 @@ class MainWindow(QMainWindow):
         tab.open_card(key)
 
     def _focus_search(self) -> None:
-        """Ctrl+F: фокус на поиске текущего раздела."""
-        search = getattr(self.current_section(), "search", None)
+        """Ctrl+F: фокус на фильтре текущего раздела."""
+        section = self.current_section()
+        focus = getattr(section, "focus_search", None)
+        if callable(focus):
+            focus()
+            return
+        search = getattr(section, "search", None)
         if search is not None:
             search.setFocus()
             search.selectAll()
-        else:
-            self.show_section(self.search_tab)
-            self.search_tab.focus_search()
+            return
+        self.show_section(self.search_tab)
+        self.search_tab.focus_search()
 
     def open_import(self) -> None:
         """Импорт из CSV или Excel. Раздел — тот, что открыт в списке слева."""

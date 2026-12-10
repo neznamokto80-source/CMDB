@@ -11,7 +11,6 @@ from __future__ import annotations
 from PyQt5.QtCore import Qt, pyqtSignal
 from PyQt5.QtWidgets import (
     QAbstractItemView,
-    QComboBox,
     QDialog,
     QFileDialog,
     QHBoxLayout,
@@ -32,7 +31,7 @@ from ui.dialogs.history_dialog import HistoryDialog
 from ui.dialogs.import_dialog import ImportDialog
 from ui.dialogs.state_at_date_dialog import StateAtDateDialog
 from ui.models.base import DictTableModel
-from ui.widgets.search_widget import SearchLineEdit
+from ui.widgets.filter_panel import FilterPanel
 from utils.errors import CmdbError
 from utils.export import (
     ExportUnavailable,
@@ -45,6 +44,7 @@ from utils.fields import (
     ENTITY_LABELS,
     ENTITY_LABELS_PLURAL,
     FIELDS,
+    entity_status_scope,
     status_options,
 )
 from utils.paths import app_dir
@@ -86,28 +86,18 @@ class EntityTab(QWidget):
         root.setContentsMargins(12, 12, 12, 12)
         root.setSpacing(10)
 
-        # Поиск и фильтр статуса.
-        filter_row = QHBoxLayout()
-        self.search = SearchLineEdit(
-            f"Поиск: {ENTITY_LABELS_PLURAL[self.ENTITY].lower()}…"
-        )
-        self.search.setMinimumWidth(280)
-        self.search.searchTriggered.connect(lambda _text: self.refresh())
-        filter_row.addWidget(self.search, 1)
-
-        filter_row.addWidget(QLabel("Статус:"))
-        self.status_combo = QComboBox(self)
-        self.status_combo.addItem("Все статусы", "")
-        for value, label in status_options():
-            self.status_combo.addItem(label, value)
-        self.status_combo.currentIndexChanged.connect(lambda _index: self.refresh())
-        filter_row.addWidget(self.status_combo)
+        # Поиск по полям: своё выпадающее поле на каждое поле раздела.
+        self.filters = FilterPanel(self.fields, self._filter_options)
+        self.filters.filtersChanged.connect(self.refresh)
+        root.addWidget(self.filters)
 
         refresh_button = QPushButton("Обновить")
         refresh_button.setObjectName("secondary")
         refresh_button.clicked.connect(self.refresh)
-        filter_row.addWidget(refresh_button)
-        root.addLayout(filter_row)
+        hint_row = QHBoxLayout()
+        hint_row.addStretch(1)
+        hint_row.addWidget(refresh_button)
+        root.addLayout(hint_row)
 
         # Кнопки действий.
         actions = QHBoxLayout()
@@ -190,11 +180,40 @@ class EntityTab(QWidget):
     # ------------------------------------------------------------------ #
     #  Данные
     # ------------------------------------------------------------------ #
+    def _filter_options(self, field, others: dict) -> list[tuple[str, str]]:
+        """Значения поля с учётом выбранного в других полях.
+
+        Список строится по записям, которые подходят под остальные условия:
+        выбрали модель — в процессорах остаются только её процессоры.
+        """
+        repo = self.service.repo
+        try:
+            if field.kind == "combo":
+                items = repo.distinct_values("status", 200, others)
+                options = [
+                    (item["value"], STATUS_LABELS.get(item["value"], item["value"]))
+                    for item in items
+                ]
+                # Нет подходящих записей — показываем весь справочник статусов,
+                # иначе из пустого списка нельзя вернуться назад.
+                return options or status_options(entity_status_scope(self.ENTITY))
+            items = repo.known_values(field.name, 500, others)
+        except Exception:  # noqa: BLE001 - поиск не должен ломать раздел
+            return []
+        options = [(item["value"], item["value"]) for item in items]
+        if not options and field.kind == "reference":
+            return list(self.services.users.choices())
+        return options
+
+    def focus_search(self) -> None:
+        """Ctrl+F: фокус на первом поле фильтра."""
+        self.filters.focus_first()
+
     def refresh(self) -> None:
-        """Перечитывает таблицу с учётом поиска и фильтра."""
-        search = self.search.text().strip()
-        status = str(self.status_combo.currentData() or "")
-        self.model.refresh(search, status)
+        """Перечитывает таблицу с учётом фильтра по полям."""
+        filters = self.filters.values()
+        self.filters.reload_values()
+        self.model.refresh("", "", filters)
         self.view.resizeColumnsToContents()
         for index, column in enumerate(self.model.COLUMNS):
             self.view.setColumnWidth(index, max(column.width, self.view.columnWidth(index)))
@@ -203,8 +222,10 @@ class EntityTab(QWidget):
     def _update_hint(self) -> None:
         total = self.service.count_current()
         shown = self.model.rowCount()
+        conditions = len(self.filters.values())
+        prefix = f"Условий в поиске: {conditions}. " if conditions else ""
         self.hint.setText(
-            f"Показано {shown} из {total} актуальных записей. "
+            f"{prefix}Показано {shown} из {total} актуальных записей. "
             "Архивные версии доступны в «Истории» выбранной записи."
         )
 
@@ -341,9 +362,9 @@ class EntityTab(QWidget):
 
     def _export_rows(self) -> list[dict]:
         """Полный список с учётом фильтров (не только видимые строки)."""
-        search = self.search.text().strip()
-        status = str(self.status_combo.currentData() or "")
-        rows = self.service.list_current(search, status, None)
+        rows = self.service.list_current(
+            "", "", None, filters=self.filters.values()
+        )
         prepared = []
         for row in rows:
             item = dict(row)

@@ -17,6 +17,7 @@ from services.monitor_service import MonitorService
 from services.phone_service import PhoneService
 from services.printer_service import PrinterService
 from services.search_service import SearchService
+from services.status_service import StatusService
 from services.user_service import UserService
 from services.workplace_service import WorkplaceService
 
@@ -47,6 +48,9 @@ class AppServices:
         self.search = SearchService(database)
         self.audit = AuditRepository(database)
         self.consistency = ConsistencyService(database)
+        # Справочник статусов читается до первого сохранения: кэш подписей
+        # нужен формам, таблицам и импорту.
+        self.statuses = StatusService(database, self.user)
 
     def entity_service(self, entity: str):
         """Сервис сущности по её имени."""
@@ -89,6 +93,7 @@ __all__ = [
     "PhoneService",
     "PrinterService",
     "SearchService",
+    "StatusService",
     "UserService",
     "WorkplaceService",
 ]

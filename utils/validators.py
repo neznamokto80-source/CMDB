@@ -16,13 +16,45 @@ from datetime import datetime, timedelta, timezone
 from utils.errors import ValidationError
 from utils.timeutil import parse_iso, to_utc_iso
 
-# Статусы записей и их подписи в интерфейсе.
-STATUSES = ("active", "repair", "storage", "written_off")
-STATUS_LABELS = {
-    "active": "Активен",
-    "repair": "В ремонте",
-    "storage": "На складе",
-    "written_off": "Списан",
+# Статусы записей.
+#
+# Справочник статусов хранится в БД (таблица statuses) и правится из
+# интерфейса. Здесь — значения по умолчанию (ими заполняется новый файл БД)
+# и рабочий кэш подписей: set_status_catalog() обновляет его после чтения
+# справочника из БД. Область применения задаёт, к какому объекту относится
+# статус: equipment — техника, user — пользователь, workplace — рабочее место,
+# all — любой объект.
+DEFAULT_STATUSES = (
+    ("active", "Активен", "all"),
+    ("repair", "В ремонте", "equipment"),
+    ("storage", "На складе", "equipment"),
+    ("written_off", "Списан", "equipment"),
+    ("works", "Работает", "user"),
+    ("fired", "Уволен", "user"),
+)
+
+#: Статус удалённой записи: ставится при удалении, в формах не выбирается.
+STATUS_DELETED = "deleted"
+#: Служебные статусы: их нельзя выбрать, изменить или удалить.
+STATUS_SYSTEM: set[str] = {STATUS_DELETED}
+
+STATUS_SCOPES = ("equipment", "user", "workplace", "all")
+STATUS_SCOPE_LABELS = {
+    "equipment": "Техника",
+    "user": "Пользователь",
+    "workplace": "Рабочее место",
+    "all": "Любой объект",
+}
+
+# Статусы по умолчанию: коды, подписи и область применения.
+STATUSES = tuple(code for code, _label, _scope in DEFAULT_STATUSES)
+# Кэш справочника: словари меняются на месте, чтобы ссылки в других модулях
+# видели актуальные подписи.
+STATUS_LABELS: dict[str, str] = {
+    code: label for code, label, _scope in DEFAULT_STATUSES
+}
+STATUS_SCOPES_BY_CODE: dict[str, str] = {
+    code: scope for code, _label, scope in DEFAULT_STATUSES
 }
 
 # Типы оборудования, таблицы и подписи.
@@ -68,6 +100,8 @@ _PHONE_RE = re.compile(r"^[0-9+()\- ]{5,24}$")
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[A-Za-zА-Яа-я]{2,}$")
 # IMEI: 15 цифр.
 _IMEI_RE = re.compile(r"^[0-9]{15}$")
+# Код статуса: латиница в нижнем регистре, цифры, дефис, подчёркивание.
+_STATUS_CODE_RE = re.compile(r"^[a-z0-9][a-z0-9_\-]{1,31}$")
 
 FUTURE_TOLERANCE = timedelta(minutes=5)
 
@@ -118,7 +152,7 @@ def validate_login(value: str) -> str:
 
 
 def validate_fio(value: str, field: str = "fio") -> str | None:
-    """ФИО сотрудника: 2–100 символов, буквы, пробел, дефис, точка."""
+    """ФИО пользователя: 2–100 символов, буквы, пробел, дефис, точка."""
     text = (value or "").strip()
     if not text:
         return None
@@ -201,11 +235,99 @@ def validate_imei(value: str, field: str = "imei") -> str | None:
     return text
 
 
-def validate_status(value: str, field: str = "status") -> str:
-    """Статус записи из фиксированного перечня."""
+def normalize_status_code(value: str) -> str:
+    """Код статуса для справочника: нижний регистр без пробелов по краям."""
+    return (value or "").strip().lower()
+
+
+def status_codes() -> set[str]:
+    """Допустимые коды статусов из текущего кэша справочника."""
+    return set(STATUS_LABELS)
+
+
+def status_label(code: str) -> str:
+    """Подпись статуса; для неизвестного кода возвращается сам код."""
+    return STATUS_LABELS.get(str(code or ""), str(code or ""))
+
+
+def status_scope(code: str) -> str:
+    """Область применения статуса: equipment | user | workplace | all."""
+    return STATUS_SCOPES_BY_CODE.get(str(code or ""), "all")
+
+
+def set_status_catalog(items) -> None:
+    """Обновляет кэш справочника: [(код, подпись, область, служебный)].
+
+    Служебный статус («Удалён») остаётся в подписях, чтобы история читалась,
+    но в списках выбора он не появляется. Пустой список оставляет значения
+    по умолчанию: без статусов приложение не может записать ни одной
+    сущности.
+    """
+    prepared: list[tuple[str, str, str, bool]] = []
+    for item in items:
+        values = list(item)
+        if len(values) < 3:
+            continue
+        code = str(values[0] or "").strip()
+        label = str(values[1] or "").strip()
+        scope = str(values[2] or "").strip()
+        system = bool(values[3]) if len(values) > 3 else False
+        if not code or not label:
+            continue
+        prepared.append((code, label, scope, system))
+    if not prepared:
+        return
+    STATUS_LABELS.clear()
+    STATUS_SCOPES_BY_CODE.clear()
+    STATUS_SYSTEM.clear()
+    for code, label, scope, system in prepared:
+        STATUS_LABELS[code] = label
+        STATUS_SCOPES_BY_CODE[code] = scope if scope in STATUS_SCOPES else "all"
+        if system:
+            STATUS_SYSTEM.add(code)
+
+
+def validate_status(value: str, field: str = "status",
+                    allowed: set[str] | None = None) -> str:
+    """Статус записи: код из справочника или из перечня allowed."""
     text = (value or "").strip().lower() or "active"
-    if text not in STATUSES:
-        raise ValidationError(field, "Статус должен быть одним из: " + ", ".join(STATUSES))
+    codes = status_codes() if allowed is None else set(allowed)
+    if text in codes:
+        return text
+    if not _STATUS_CODE_RE.match(text):
+        raise ValidationError(
+            field,
+            "Статус: 2–32 символа — латинские буквы, цифры, дефис, "
+            "подчёркивание",
+        )
+    raise ValidationError(
+        field,
+        "Статус должен быть одним из: " + ", ".join(sorted(status_label(code) for code in codes)),
+    )
+
+
+def validate_status_code(value: str, field: str = "code") -> str:
+    """Код нового статуса для справочника."""
+    text = normalize_status_code(value)
+    if not text:
+        raise ValidationError(field, "Код статуса обязателен")
+    if not _STATUS_CODE_RE.match(text):
+        raise ValidationError(
+            field,
+            "Код статуса: 2–32 символа — латинские буквы, цифры, дефис, "
+            "подчёркивание",
+        )
+    return text
+
+
+def validate_status_scope(value: str, field: str = "applies_to") -> str:
+    """Область применения статуса: equipment | user | workplace | all."""
+    text = (value or "").strip().lower() or "all"
+    if text not in STATUS_SCOPES:
+        raise ValidationError(
+            field,
+            "Область применения: " + ", ".join(STATUS_SCOPES),
+        )
     return text
 
 

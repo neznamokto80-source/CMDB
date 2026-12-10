@@ -78,8 +78,9 @@ class EquipmentService:
         return self.repo.get_history(business_key)
 
     def list_current(self, search: str = "", status: str = "",
-                     limit: int | None = None) -> list[dict]:
-        return self.repo.list_current(search, status, limit)
+                     limit: int | None = None,
+                     filters: dict | None = None) -> list[dict]:
+        return self.repo.list_current(search, status, limit, filters)
 
     def count_current(self) -> int:
         return self.repo.count_current()

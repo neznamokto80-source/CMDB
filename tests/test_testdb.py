@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from db.connection import Database, verify_schema
+from db.migrations import SCHEMA_VERSION
 from utils.testdb import create_test_database, ensure_test_database
 
 
@@ -18,7 +19,7 @@ def test_create_test_database_fills_data(tmp_path):
 
     database = Database(path)
     try:
-        assert database.schema_version() == 2
+        assert database.schema_version() == SCHEMA_VERSION
         assert verify_schema(database.connection()) == []
         assert database.scalar("SELECT COUNT(*) FROM users WHERE valid_to IS NULL") > 0
     finally:

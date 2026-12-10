@@ -23,6 +23,7 @@ import argparse
 import hashlib
 import importlib
 import shutil
+import struct
 import subprocess
 import sys
 from pathlib import Path
@@ -91,7 +92,10 @@ PROJECT_MODULES = [
     "repositories.phones",
     "repositories.links",
     "repositories.user_equipment",
+    "repositories.statuses",
+    "repositories.attributes",
     "services",
+    "services.status_service",
     "ui.main_window",
     "ui.tabs.workplaces_tab",
     "ui.tabs.users_tab",
@@ -99,6 +103,9 @@ PROJECT_MODULES = [
     "ui.tabs.search_tab",
     "ui.dialogs.card_dialog",
     "ui.dialogs.help_dialog",
+    "ui.tabs.statuses_tab",
+    "ui.dialogs.values_dialog",
+    "ui.widgets.filter_panel",
     "utils.validators",
     "utils.export",
     "utils.startup",
@@ -297,6 +304,54 @@ def copy_runtime_files() -> None:
         print(f"  рабочие файлы: {target}")
 
 
+def check_exe(path: Path) -> tuple[bool, str]:
+    """Проверяет, что файл — настоящий запускаемый EXE.
+
+    Windows запускает файл только тогда, когда он начинается с «MZ» и внутри
+    есть подпись PE. Битый EXE из релиза v2.2.0 начинался с заголовка HTTP
+    multipart: Windows отвечал «Не удалось запустить это приложение на вашем
+    ПК». Такая проверка не даёт опубликовать испорченный файл.
+
+    Возвращает (годен, пояснение).
+    """
+    try:
+        size = path.stat().st_size
+        with path.open("rb") as handle:
+            header = handle.read(64)
+            if header[:2] != b"MZ":
+                return False, (
+                    "в начале файла нет сигнатуры MZ — файл повреждён или "
+                    "сохранён как текст"
+                )
+            if len(header) < 64:
+                return False, "файл короче заголовка DOS"
+            offset = struct.unpack_from("<I", header, 0x3C)[0]
+            handle.seek(offset)
+            if handle.read(4) != b"PE\0\0":
+                return False, "нет подписи PE по смещению из заголовка DOS"
+    except OSError as exc:
+        return False, f"нет доступа к файлу: {exc}"
+    return True, f"{size / (1024 * 1024):.1f} МБ"
+
+
+def verify_dist() -> bool:
+    """Проверяет все EXE в dist/. Битый файл публиковать нельзя."""
+    print("\n=== Проверка файлов dist/ ===")
+    if not DIST_DIR.exists():
+        print("  dist/ не создан")
+        return False
+    files = sorted(DIST_DIR.rglob("*.exe"))
+    if not files:
+        print("  EXE не найдены")
+        return False
+    ok = True
+    for item in files:
+        fine, note = check_exe(item)
+        print(f"  {item.relative_to(DIST_DIR)}: {'OK' if fine else 'ОШИБКА'} — {note}")
+        ok = ok and fine
+    return ok
+
+
 def _sha256(path: Path) -> str:
     """Контрольная сумма файла."""
     digest = hashlib.sha256()
@@ -317,6 +372,8 @@ def report() -> None:
             size = item.stat().st_size / (1024 * 1024)
             print(f"  {item.relative_to(DIST_DIR)}  {size:.1f} МБ")
             print(f"    sha256: {_sha256(item)}")
+            fine, note = check_exe(item)
+            print(f"    проверка EXE: {'OK' if fine else 'ОШИБКА'} — {note}")
 
 
 # --------------------------------------------------------------------------- #
@@ -355,12 +412,16 @@ def main(argv: list[str] | None = None) -> int:
         results.append(("CLI", build_cli(onefile)))
 
     copy_runtime_files()
+    dist_ok = verify_dist()
 
     print("\n=== Итоги сборки ===")
     for name, success in results:
         print(f"  {name}: {'OK' if success else 'ОШИБКА'}")
     report()
 
+    if not dist_ok:
+        print("\nФайлы в dist/ не прошли проверку: публиковать их нельзя.")
+        return 1
     return 0 if all(success for _name, success in results) else 1
 
 

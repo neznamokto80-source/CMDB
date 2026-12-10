@@ -11,3 +11,4 @@ class PrinterRepository(VersionedRepository):
     table = "printers"
     key_field = "inventory_no"
     label = "Принтер"
+    key_prefix = "PRN"

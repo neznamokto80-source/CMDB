@@ -11,3 +11,4 @@ class PhoneRepository(VersionedRepository):
     table = "phones"
     key_field = "inventory_no"
     label = "Телефон"
+    key_prefix = "PH"

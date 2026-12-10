@@ -11,3 +11,4 @@ class MonitorRepository(VersionedRepository):
     table = "monitors"
     key_field = "inventory_no"
     label = "Монитор"
+    key_prefix = "MON"

@@ -2,10 +2,20 @@
 Базовый диалог создания и изменения записи.
 
 Форма строится из описания полей (utils/fields.py): подпись, валидатор и
-тип виджета задаются в одном месте. Ошибки сервиса показываются текстом и
-красной рамкой у конкретного поля — пользователь видит, что править.
+тип виджета задаются в одном месте.
+
+Каждое редактируемое поле — выпадающий список с уже введёнными значениями
+(редактируемый: можно и выбрать, и напечатать своё) и кнопка «…» рядом. Кнопка
+открывает таблицу значений этого атрибута: видно значение и сколько записей
+его используют, двойной клик подставляет значение в поле. Бизнес-ключ (код,
+инвентарный номер, логин) такой кнопки не имеет: его значения уникальны.
+
+Ошибки сервиса показываются текстом и красной рамкой у конкретного поля —
+пользователь видит, что править.
 """
 from __future__ import annotations
+
+import logging
 
 from PyQt5.QtCore import QRegExp
 from PyQt5.QtGui import QRegExpValidator
@@ -15,16 +25,29 @@ from PyQt5.QtWidgets import (
     QDialogButtonBox,
     QFormLayout,
     QGroupBox,
-    QLineEdit,
+    QHBoxLayout,
+    QInputDialog,
     QMessageBox,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
 
 from services import AppServices
 from ui import style
+from ui.dialogs.values_dialog import ValuesDialog
 from utils.errors import CmdbError, ValidationError
-from utils.fields import ENTITY_KEYS, ENTITY_LABELS, FIELDS, Field, status_options
+from utils.fields import (
+    ENTITY_KEYS,
+    ENTITY_LABELS,
+    FIELDS,
+    Field,
+    entity_status_scope,
+    status_options,
+)
+from utils.validators import STATUS_LABELS
+
+logger = logging.getLogger(__name__)
 
 
 class EntityDialog(QDialog):
@@ -40,18 +63,22 @@ class EntityDialog(QDialog):
         self.key = key
         self.fields: tuple[Field, ...] = FIELDS[self.ENTITY]
         self.widgets: dict[str, QWidget] = {}
+        self.pickers: dict[str, QToolButton] = {}
         self.missing = False
+        self._values_filled = False
 
         label = ENTITY_LABELS[self.ENTITY]
         if key:
             self.setWindowTitle(f"Изменение: {label} {key}")
         else:
             self.setWindowTitle(f"Новая запись: {label.lower()}")
-        self.setMinimumWidth(500)
+        self.setMinimumWidth(540)
 
         self._build_ui()
         if key:
             self._load(key)
+        else:
+            self._fill_generated_key()
 
     # ------------------------------------------------------------------ #
     #  Построение формы
@@ -70,7 +97,7 @@ class EntityDialog(QDialog):
             widget = self._make_widget(field)
             self.widgets[field.name] = widget
             caption = field.label + (" *" if field.required else "")
-            self.form.addRow(caption, widget)
+            self.form.addRow(caption, self._with_picker(field, widget))
 
         self.main_layout.addWidget(self.group)
 
@@ -85,11 +112,35 @@ class EntityDialog(QDialog):
         self.buttons.rejected.connect(self.reject)
         self.main_layout.addWidget(self.buttons)
 
+    def _with_picker(self, field: Field, widget: QWidget) -> QWidget:
+        """Поле и кнопка «…» для таблицы значений атрибута."""
+        if field.name == self.key_field():
+            # Ключ уникален у каждой записи: список значений не нужен.
+            return widget
+
+        row = QWidget()
+        layout = QHBoxLayout(row)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(4)
+        layout.addWidget(widget, 1)
+
+        button = QToolButton()
+        button.setText("…")
+        button.setToolTip(f"Таблица значений: {field.label}")
+        button.setObjectName("picker")
+        button.clicked.connect(
+            lambda _checked=False, name=field.name: self.open_values(name)
+        )
+        self.pickers[field.name] = button
+        layout.addWidget(button)
+        return row
+
     def _make_widget(self, field: Field) -> QWidget:
         """Создаёт виджет поля по его описанию."""
         if field.kind == "combo":
+            # Список статусов — из справочника, только для этого объекта.
             combo = QComboBox()
-            for value, label in status_options():
+            for value, label in status_options(entity_status_scope(self.ENTITY)):
                 combo.addItem(label, value)
             return combo
 
@@ -103,14 +154,19 @@ class EntityDialog(QDialog):
             combo.setEditable(False)
             return combo
 
-        edit = QLineEdit()
+        # Остальные поля: выпадающий список с уже введёнными значениями.
+        # Список заполняется при первом показе формы, значение можно набрать.
+        combo = QComboBox()
+        combo.setEditable(True)
+        combo.setInsertPolicy(QComboBox.NoInsert)
+        edit = combo.lineEdit()
         if field.hint:
             edit.setPlaceholderText(field.hint)
 
         if field.name in ("code", "inventory_no"):
             # Заглавные буквы и разрешённые символы; строгость проверяет сервис.
             edit.setValidator(QRegExpValidator(QRegExp(r"[А-ЯЁA-Z0-9._/\-]{0,32}")))
-            edit.textEdited.connect(lambda text, w=edit: self._apply_upper(w, text))
+            edit.textEdited.connect(lambda text, w=combo: self._apply_upper(w, text))
         elif field.kind == "ip":
             edit.setValidator(QRegExpValidator(QRegExp(r"[0-9.]{0,15}")))
         elif field.kind == "mac":
@@ -129,18 +185,199 @@ class EntityDialog(QDialog):
         elif field.max_len and field.max_len <= 100:
             edit.setMaxLength(field.max_len)
 
-        return edit
+        return combo
 
     @staticmethod
-    def _apply_upper(widget: QLineEdit, text: str) -> None:
+    def _apply_upper(widget: QComboBox, text: str) -> None:
         """Приводит код/номер к верхнему регистру прямо при вводе."""
         upper = text.upper()
-        if widget.text() != upper:
-            widget.setText(upper)
+        if widget.currentText() != upper:
+            widget.setEditText(upper)
 
     def key_field(self) -> str:
         """Имя бизнес-ключа сущности."""
         return ENTITY_KEYS[self.ENTITY]
+
+    def _fill_generated_key(self) -> None:
+        """Номер новой записи создаётся автоматически и не правится."""
+        name = self.key_field()
+        widget = self.widgets.get(name)
+        if widget is None:
+            return
+        try:
+            number = self.service.repo.next_key()
+        except Exception:  # noqa: BLE001 - без номера форма не должна падать
+            logger.warning("Не удалось получить новый номер записи", exc_info=True)
+            number = ""
+        note = "Номер присваивается автоматически"
+        if isinstance(widget, QComboBox):
+            widget.setEditText(number)
+            edit = widget.lineEdit()
+            edit.setReadOnly(True)
+            edit.setToolTip(note)
+        else:
+            widget.setText(number)
+            widget.setReadOnly(True)
+            widget.setToolTip(note)
+
+    # ------------------------------------------------------------------ #
+    #  Списки значений
+    # ------------------------------------------------------------------ #
+    def showEvent(self, event) -> None:  # noqa: N802 - имя из Qt
+        """При первом показе заполняет выпадающие списки значениями из БД."""
+        super().showEvent(event)
+        self._fill_values()
+
+    def _fill_values(self) -> None:
+        """Значения полей, которые уже есть в актуальных записях."""
+        if self._values_filled:
+            return
+        self._values_filled = True
+        for field in self.fields:
+            if field.name == self.key_field() or field.kind in ("combo", "reference"):
+                continue
+            widget = self.widgets[field.name]
+            if not isinstance(widget, QComboBox):
+                continue
+            try:
+                items = self.service.repo.known_values(field.name)
+            except Exception:  # noqa: BLE001 - список не должен ломать форму
+                continue
+            if not items:
+                continue
+            text = widget.currentText()
+            widget.blockSignals(True)
+            widget.clear()
+            for item in items:
+                widget.addItem(item["value"], item["value"])
+            widget.setEditText(text)
+            widget.blockSignals(False)
+
+    def _value_items(self, field: Field) -> list[dict]:
+        """Строки таблицы значений атрибута: значение, подпись, число записей."""
+        if field.kind == "combo":
+            scope = entity_status_scope(self.ENTITY)
+            items = []
+            for row in self.services.statuses.list_items():
+                if str(row["applies_to"]) not in ("all", scope):
+                    continue
+                items.append(
+                    {
+                        "value": str(row["code"]),
+                        "title": str(row["label"]),
+                        "total": int(row["usage"]),
+                    }
+                )
+            return items
+
+        if field.kind == "reference":
+            if field.reference != "users":
+                return []
+            return [
+                {
+                    "value": str(user["login"]),
+                    "title": f"{user['login']} — {user.get('fio') or 'без ФИО'}",
+                    "total": None,
+                }
+                for user in self.services.users.list_current("", "", 1000)
+            ]
+
+        return [
+            {"value": item["value"], "title": item["value"], "total": item["total"]}
+            for item in self.service.repo.known_values(field.name, limit=1000)
+        ]
+
+    def open_values(self, name: str) -> None:
+        """Таблица значений атрибута; выбор подставляет значение в поле."""
+        field = next((item for item in self.fields if item.name == name), None)
+        if field is None:
+            return
+        dialog = ValuesDialog(
+            f"Значения: {field.label}",
+            self._value_items(field),
+            parent=self,
+            add_factory=lambda parent: self._add_value(field, parent),
+        )
+        if dialog.exec_() == QDialog.Accepted:
+            self._reload_lists()
+            self._values_filled = False
+            self._fill_values()
+            self._apply_value(name, dialog.selected_value())
+
+    def _add_value(self, field: Field, parent) -> str:
+        """Добавляет новое значение в БД и возвращает его.
+
+        Текст, число, IP — в справочник значений атрибута (`attribute_values`),
+        статус — в справочник `statuses`, ответственный — в `users`.
+        """
+        if field.kind == "combo":
+            # Импорт внутри: справочник статусов сам использует формы записей.
+            from ui.tabs.statuses_tab import StatusDialog
+
+            dialog = StatusDialog(self.services, None, parent)
+            if dialog.exec_() != QDialog.Accepted:
+                return ""
+            return dialog.created_code
+
+        if field.kind == "reference":
+            from ui.dialogs.user_dialog import UserDialog
+
+            dialog = UserDialog(self.services, None, parent)
+            if dialog.exec_() != QDialog.Accepted:
+                return ""
+            return str(dialog.values().get("login", "") or "")
+
+        text, accepted = QInputDialog.getText(
+            parent, "Новое значение", f"{field.label}:"
+        )
+        if not accepted or not str(text).strip():
+            return ""
+        try:
+            cleaned = self.service.repo.clean({field.name: text}, partial=True)
+        except ValidationError as exc:
+            QMessageBox.warning(parent, "Проверьте данные", exc.message)
+            return ""
+        value = str(cleaned.get(field.name) or "")
+        if not value:
+            return ""
+        self.service.repo.remember_value(field.name, value, self.services.user)
+        return value
+
+    def _reload_lists(self) -> None:
+        """Перечитывает статусы и справочник пользователей в списках."""
+        for field in self.fields:
+            widget = self.widgets[field.name]
+            if not isinstance(widget, QComboBox) or widget.isEditable():
+                continue
+            current = widget.currentData()
+            widget.blockSignals(True)
+            widget.clear()
+            if field.kind == "combo":
+                for value, label in status_options(entity_status_scope(self.ENTITY)):
+                    widget.addItem(label, value)
+            else:
+                widget.addItem("— не выбрано —", "")
+                if field.reference == "users":
+                    for value, label in self.services.users.choices():
+                        widget.addItem(label, value)
+            index = widget.findData(current)
+            widget.setCurrentIndex(index if index >= 0 else 0)
+            widget.blockSignals(False)
+
+    def _apply_value(self, name: str, value: str) -> None:
+        """Подставляет выбранное значение в поле формы."""
+        if not value:
+            return
+        widget = self.widgets[name]
+        if isinstance(widget, QComboBox) and not widget.isEditable():
+            index = widget.findData(value)
+            if index >= 0:
+                widget.setCurrentIndex(index)
+            return
+        if isinstance(widget, QComboBox):
+            widget.setEditText(value)
+            return
+        widget.setText(value)
 
     # ------------------------------------------------------------------ #
     #  Данные
@@ -158,15 +395,24 @@ class EntityDialog(QDialog):
         for field in self.fields:
             widget = self.widgets[field.name]
             value = data.get(field.name)
-            if isinstance(widget, QComboBox):
+            if isinstance(widget, QComboBox) and not widget.isEditable():
                 # Статус по умолчанию — active, справочное поле — пусто.
                 default = "active" if field.kind == "combo" else ""
                 index = widget.findData(value if value is not None else default)
+                if index < 0 and value:
+                    # Статус исключён из области применения уже после записи —
+                    # показываем его, чтобы правка не потеряла значение.
+                    widget.addItem(STATUS_LABELS.get(str(value), str(value)), value)
+                    index = widget.count() - 1
                 widget.setCurrentIndex(index if index >= 0 else 0)
+            elif isinstance(widget, QComboBox):
+                widget.setEditText("" if value is None else str(value))
+                if field.name == self.key_field():
+                    # Бизнес-ключ не меняется правкой: это уже другая запись.
+                    widget.lineEdit().setReadOnly(True)
             else:
                 widget.setText("" if value is None else str(value))
                 if field.name == self.key_field():
-                    # Бизнес-ключ не меняется правкой: это уже другая запись.
                     widget.setReadOnly(True)
 
     def values(self) -> dict:
@@ -175,7 +421,10 @@ class EntityDialog(QDialog):
         for field in self.fields:
             widget = self.widgets[field.name]
             if isinstance(widget, QComboBox):
-                result[field.name] = widget.currentData()
+                if widget.isEditable():
+                    result[field.name] = widget.currentText().strip()
+                else:
+                    result[field.name] = widget.currentData()
             else:
                 result[field.name] = widget.text().strip()
         return result

@@ -46,6 +46,8 @@ REQUIRED_TABLES = (
     "workplace_equipment",
     "user_equipment",
     "audit_log",
+    "statuses",
+    "attribute_values",
     "schema_version",
 )
 REQUIRED_VIEWS = (

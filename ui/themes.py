@@ -37,6 +37,14 @@ QListWidget#sidebar::item { color: #cdd6f4; padding: 10px 12px; border-radius: 8
 QListWidget#sidebar::item:hover { background-color: #313244; }
 QListWidget#sidebar::item:selected { background-color: #313244; color: #89b4fa;
     font-weight: 600; }
+QTreeWidget#sidebar { background-color: #181825; border: 1px solid #313244;
+    border-radius: 10px; padding: 6px; outline: none; }
+QTreeWidget#sidebar::item { color: #cdd6f4; padding: 8px 6px; border-radius: 8px;
+    font-size: 13px; }
+QTreeWidget#sidebar::item:hover { background-color: #313244; }
+QTreeWidget#sidebar::item:selected { background-color: #313244; color: #89b4fa;
+    font-weight: 600; }
+QTreeWidget#sidebar::branch { background: transparent; }
 QScrollArea { background-color: #1e1e2e; border: none; }
 QScrollArea > QWidget { background-color: #1e1e2e; }
 QScrollArea > QWidget > QWidget { background-color: #1e1e2e; }
@@ -44,6 +52,8 @@ QScrollArea > QWidget > QWidget { background-color: #1e1e2e; }
 QGroupBox { background-color: #1e1e2e; border: 1px solid #313244; border-radius: 10px;
     margin-top: 12px; padding-top: 20px; font-size: 13px; font-weight: 600; color: #cdd6f4; }
 QGroupBox::title { subcontrol-origin: margin; left: 16px; padding: 0 8px; color: #89b4fa; }
+QLabel#filter_title { color: #89b4fa; font-weight: 600; font-size: 12px;
+    letter-spacing: 1px; }
 
 QLabel { color: #cdd6f4; }
 QLabel#subtitle { color: #6c7086; font-size: 12px; }
@@ -162,6 +172,14 @@ QListWidget#sidebar::item { color: #4c4f69; padding: 10px 12px; border-radius: 8
 QListWidget#sidebar::item:hover { background-color: #dce0e8; }
 QListWidget#sidebar::item:selected { background-color: #bcc0cc; color: #1e66f5;
     font-weight: 600; }
+QTreeWidget#sidebar { background-color: #e6e9ef; border: 1px solid #ccd0da;
+    border-radius: 10px; padding: 6px; outline: none; }
+QTreeWidget#sidebar::item { color: #4c4f69; padding: 8px 6px; border-radius: 8px;
+    font-size: 13px; }
+QTreeWidget#sidebar::item:hover { background-color: #dce0e8; }
+QTreeWidget#sidebar::item:selected { background-color: #bcc0cc; color: #1e66f5;
+    font-weight: 600; }
+QTreeWidget#sidebar::branch { background: transparent; }
 QScrollArea { background-color: #eff1f5; border: none; }
 QScrollArea > QWidget { background-color: #eff1f5; }
 QScrollArea > QWidget > QWidget { background-color: #eff1f5; }
@@ -169,6 +187,8 @@ QScrollArea > QWidget > QWidget { background-color: #eff1f5; }
 QGroupBox { background-color: #eff1f5; border: 1px solid #ccd0da; border-radius: 10px;
     margin-top: 12px; padding-top: 20px; font-size: 13px; font-weight: 600; color: #4c4f69; }
 QGroupBox::title { subcontrol-origin: margin; left: 16px; padding: 0 8px; color: #1e66f5; }
+QLabel#filter_title { color: #1e66f5; font-weight: 600; font-size: 12px;
+    letter-spacing: 1px; }
 
 QLabel { color: #4c4f69; }
 QLabel#subtitle { color: #9ca0b0; font-size: 12px; }

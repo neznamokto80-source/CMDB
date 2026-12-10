@@ -11,3 +11,4 @@ class ComputerRepository(VersionedRepository):
     table = "computers"
     key_field = "inventory_no"
     label = "Компьютер"
+    key_prefix = "PC"

@@ -23,9 +23,10 @@ class WorkplacesModel(DictTableModel):
         self.service = service
         self.limit = int(limit)
 
-    def load_rows(self, search: str = "", status: str = "") -> list[dict]:
-        """Читает актуальные РМ с учётом поиска и фильтра статуса."""
-        return self.service.list_current(search, status, self.limit)
+    def load_rows(self, search: str = "", status: str = "",
+                  filters: dict | None = None) -> list[dict]:
+        """Читает актуальные РМ с учётом фильтра по полям."""
+        return self.service.list_current(search, status, self.limit, filters)
 
 
 class WorkplacesCardModel(DictTableModel):
@@ -43,5 +44,6 @@ class WorkplacesCardModel(DictTableModel):
         self.service = service
         self.limit = int(limit)
 
-    def load_rows(self, search: str = "", status: str = "") -> list[dict]:
+    def load_rows(self, search: str = "", status: str = "",
+                  filters: dict | None = None) -> list[dict]:
         return self.service.with_equipment(self.limit, search)

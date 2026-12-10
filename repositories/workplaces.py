@@ -11,12 +11,14 @@ class WorkplaceRepository(VersionedRepository):
     table = "workplaces"
     key_field = "code"
     label = "Рабочее место"
+    key_prefix = "РМ"
 
     # --- чтение -------------------------------------------------------
     def list_current(self, search: str = "", status: str = "",
-                     limit: int | None = None) -> list[dict]:
+                     limit: int | None = None,
+                     filters: dict | None = None) -> list[dict]:
         """Актуальные РМ с ФИО ответственного и перечнем техники."""
-        rows = super().list_current(search, status, limit)
+        rows = super().list_current(search, status, limit, filters)
         if not rows:
             return rows
 

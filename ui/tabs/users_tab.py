@@ -1,4 +1,4 @@
-"""Вкладка «Пользователи»: справочник сотрудников."""
+"""Вкладка «Пользователи»: справочник пользователей."""
 from __future__ import annotations
 
 from ui.dialogs.user_dialog import UserDialog
