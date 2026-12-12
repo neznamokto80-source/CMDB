@@ -25,11 +25,13 @@ from PyQt5.QtWidgets import (
     QDialog,
     QDialogButtonBox,
     QFormLayout,
+    QFrame,
     QGroupBox,
     QHBoxLayout,
     QInputDialog,
     QLabel,
     QMessageBox,
+    QScrollArea,
     QToolButton,
     QVBoxLayout,
     QWidget,
@@ -97,6 +99,9 @@ class EntityDialog(QDialog):
         else:
             self.setWindowTitle(f"Новая запись: {label.lower()}")
         self.setMinimumWidth(540)
+        # Высота ограничена: длинный список реквизитов прокручивается,
+        # кнопки «Сохранить» и «Отмена» всегда видны внизу.
+        self.resize(560, 640)
 
         self._build_ui()
         if key:
@@ -128,7 +133,11 @@ class EntityDialog(QDialog):
             self.link_widgets[field.name] = widget
             self.form.addRow(field.label, widget)
 
-        self.main_layout.addWidget(self.group)
+        self.scroll = QScrollArea(self)
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setFrameShape(QFrame.NoFrame)
+        self.scroll.setWidget(self.group)
+        self.main_layout.addWidget(self.scroll, 1)
 
         self.buttons = QDialogButtonBox(
             QDialogButtonBox.Ok | QDialogButtonBox.Cancel, self

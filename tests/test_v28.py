@@ -125,6 +125,30 @@ def test_empty_value_rejected(database):
         resolve_value(database.connection(), "model", "   ", "pc")
 
 
+def test_save_writes_each_attribute_to_own_table(services):
+    """Сохранение записи пишет каждый атрибут в свою таблицу attr_<код>."""
+    services.computers.create(
+        {"inventory_no": "PC-0001", "model": "Dell 7010",
+         "serial_no": "SN1", "cabinet": "101", "ip": "10.0.0.5"},
+        "tester",
+    )
+    conn = services.database.connection()
+    assert values_for(conn, "model", "pc") == ["Dell 7010"]
+    assert values_for(conn, "serial", "pc") == ["SN1"]
+    assert values_for(conn, "room", "pc") == ["101"]
+    assert values_for(conn, "ip", "pc") == ["10.0.0.5"]
+    # В таблице записи значение тоже осталось: формы читают её.
+    assert services.computers.get_current("PC-0001")["model"] == "Dell 7010"
+
+
+def test_update_adds_new_attribute_value(services):
+    """Новое значение при правке тоже попадает в таблицу атрибута."""
+    services.computers.create({"inventory_no": "PC-0001", "model": "Dell 7010"}, "tester")
+    services.computers.update("PC-0001", {"model": "HP 400"}, "tester")
+    conn = services.database.connection()
+    assert values_for(conn, "model", "pc") == ["Dell 7010", "HP 400"]
+
+
 def test_no_tables_per_entity(database):
     """Таблиц dict_<сущность>_<поле> и старых справочников нет."""
     names = {

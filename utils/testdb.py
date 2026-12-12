@@ -9,6 +9,7 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 
+from db.attrs import ensure_attribute_layer
 from db.connection import Database, ensure_database
 from utils.demo import seed_demo
 from utils.paths import app_dir
@@ -33,6 +34,9 @@ def create_test_database(path: Path | str, count: int = 40) -> dict[str, int]:
     database = Database(target)
     try:
         created = seed_demo(database, "demo", count)
+        # Демо-данные пишутся напрямую в таблицы, поэтому слой атрибутов
+        # наполняется отдельно: иначе справочники остались бы пустыми.
+        ensure_attribute_layer(database.connection())
         logger.info("Тестовая БД создана: %s, записей %s", target, created)
         return created
     finally:

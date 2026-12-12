@@ -19,6 +19,7 @@ import logging
 import sqlite3
 from datetime import datetime
 
+from db.attrs import store_record
 from db.connection import Database
 from repositories.attributes import AttributeValueRepository
 from repositories.audit import AuditRepository
@@ -381,6 +382,8 @@ class VersionedRepository:
             self._validate_references(conn, cleaned)
             self._validate_status(conn, cleaned)
             row_id = self._insert_version(conn, cleaned, moment, user)
+            # Каждый атрибут пишется в свою таблицу attr_<код>.
+            store_record(conn, self.entity, cleaned, user, moment)
             AuditRepository.write(conn, self.table, key, "CREATE", moment, user, diff)
         logger.info("Создана запись %s %s (row_id=%s)", self.table, key, row_id)
         return row_id
@@ -413,6 +416,8 @@ class VersionedRepository:
             moment = next_after(str(current["valid_from"]))
             self._close_version(conn, int(current["row_id"]), moment)
             row_id = self._insert_version(conn, merged, moment, user)
+            # Каждый атрибут пишется в свою таблицу attr_<код>.
+            store_record(conn, self.entity, merged, user, moment)
             AuditRepository.write(conn, self.table, key, "UPDATE", moment, user, diff)
 
         logger.info("Обновлена запись %s %s: %s", self.table, key, sorted(diff))

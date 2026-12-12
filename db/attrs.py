@@ -41,6 +41,7 @@ __all__ = [
     "refresh_registry",
     "refresh_status_applies",
     "resolve_value",
+    "store_record",
     "sync_entity_values",
     "sync_legacy_dictionaries",
     "values_for",
@@ -434,6 +435,36 @@ def resolve_value(
     if entity_type:
         link_value(conn, code, attr_id, entity_type)
     return attr_id
+
+
+def store_record(
+    conn: sqlite3.Connection,
+    entity: str,
+    values: dict,
+    user: str = "",
+    moment: str | None = None,
+) -> int:
+    """Записывает реквизиты записи в таблицы атрибутов.
+
+    Вызывается из репозитория в той же транзакции, что и сохранение записи.
+    Каждое непустое значение попадает в свою таблицу `attr_<код>` и получает
+    применимость к типу сущности. Возвращает число записанных атрибутов.
+    """
+    mapping = FIELD_ATTRS.get(str(entity), {})
+    entity_type = ENTITY_TYPE.get(str(entity), "")
+    if not mapping or not entity_type:
+        return 0
+    if not _table_exists(conn, attr_table("model")):
+        # Слой атрибутов ещё не создан: запись не должна падать.
+        return 0
+    stored = 0
+    for field, code in mapping.items():
+        text = str(values.get(field) or "").strip()
+        if not text:
+            continue
+        resolve_value(conn, code, text, entity_type, user, moment)
+        stored += 1
+    return stored
 
 
 def values_for(
