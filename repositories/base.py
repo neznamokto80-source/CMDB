@@ -64,13 +64,17 @@ class VersionedRepository:
         text = (key or "").strip()
         return text.upper() if self.key_upper else text.lower()
 
-    def next_key(self) -> str:
+    def next_key(self, prefix: str | None = None) -> str:
         """Следующий свободный номер записи: префикс и число.
 
-        Номер не повторяет ни одного ключа в таблице, даже у удалённой
-        записи: в истории ключи остаются различимыми.
+        prefix — префикс из настроек приложения (например, «РМ-»). Без него
+        берётся key_prefix репозитория. Номер не повторяет ни одного ключа
+        в таблице, даже у удалённой записи: в истории ключи остаются
+        различимыми.
         """
-        prefix = self.normalize_key(self.key_prefix)
+        prefix = self.normalize_key(
+            self.key_prefix if prefix is None else prefix
+        ).rstrip("-_ ./")
         start = f"{prefix}-"
         numbers: list[int] = []
         for row in self.db.query(

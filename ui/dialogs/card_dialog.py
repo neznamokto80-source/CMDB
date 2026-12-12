@@ -186,6 +186,9 @@ class CardDialog(QDialog):
         if self.entity == "workplaces":
             # Карточка РМ дополнительно содержит ответственного и технику.
             return self.services.workplaces.card(self.key)
+        if self.entity == "users":
+            # Карточка пользователя содержит технику и его рабочие места.
+            return self.services.users.card(self.key)
         return self.service.get_current(self.key)
 
     def _load(self) -> bool:
@@ -350,13 +353,17 @@ class CardDialog(QDialog):
 
         if self.entity == "workplaces":
             self.place_layout.addWidget(QLabel("Размещённая техника:"))
-            view = _table(("Тип", "Инвентарный №", "Комментарий", "Размещено с"), self)
+            view = _table(
+                ("Тип", "Инвентарный №", "Модель", "Комментарий", "Размещено с"),
+                self,
+            )
             devices = current.get("devices") or []
             view.setRowCount(len(devices))
             for row, link in enumerate(devices):
                 values = (
                     EQUIPMENT_LABELS.get(str(link["equipment_type"]), ""),
                     str(link["equipment_no"]),
+                    str(link.get("model") or ""),
                     str(link.get("comment") or ""),
                     to_local_text(str(link.get("valid_from") or "")),
                 )

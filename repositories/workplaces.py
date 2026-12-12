@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from repositories.base import VersionedRepository
+from utils import validators
 
 
 class WorkplaceRepository(VersionedRepository):
@@ -55,15 +56,48 @@ class WorkplaceRepository(VersionedRepository):
 
     # --- карточка -----------------------------------------------------
     def devices(self, code: str) -> list[dict]:
-        """Вся техника, размещённая на РМ (активные связи)."""
-        rows = self.db.query(
-            "SELECT row_id, equipment_type, equipment_no, comment, valid_from"
-            " FROM workplace_equipment"
-            " WHERE workplace_code = ? AND valid_to IS NULL"
-            " ORDER BY equipment_type, equipment_no",
-            (self.normalize_key(code),),
-        )
-        return [dict(row) for row in rows]
+        """Вся техника, размещённая на РМ (активные связи), с моделью.
+
+        Модель нужна, чтобы в списке было видно, что именно за устройство:
+        одного инвентарного номера недостаточно.
+        """
+        rows = [
+            dict(row)
+            for row in self.db.query(
+                "SELECT row_id, equipment_type, equipment_no, comment, valid_from"
+                " FROM workplace_equipment"
+                " WHERE workplace_code = ? AND valid_to IS NULL"
+                " ORDER BY equipment_type, equipment_no",
+                (self.normalize_key(code),),
+            )
+        ]
+        if not rows:
+            return rows
+
+        numbers: dict[str, list[str]] = {}
+        for row in rows:
+            numbers.setdefault(str(row["equipment_type"]), []).append(
+                str(row["equipment_no"])
+            )
+        models: dict[tuple[str, str], str] = {}
+        for equipment_type, codes in numbers.items():
+            table = validators.EQUIPMENT_TABLES.get(equipment_type)
+            if not table:
+                continue
+            marks = ", ".join("?" for _ in codes)
+            for item in self.db.query(
+                f"SELECT inventory_no, model FROM {table}"
+                f" WHERE valid_to IS NULL AND inventory_no IN ({marks})",
+                codes,
+            ):
+                models[(equipment_type, str(item["inventory_no"]))] = str(
+                    item["model"] or ""
+                )
+        for row in rows:
+            row["model"] = models.get(
+                (str(row["equipment_type"]), str(row["equipment_no"])), ""
+            )
+        return rows
 
     def card(self, code: str) -> dict | None:
         """Карточка РМ: реквизиты, ответственный и список техники."""

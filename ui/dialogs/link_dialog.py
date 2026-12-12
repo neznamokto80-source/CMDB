@@ -69,6 +69,11 @@ class LinkDialog(QDialog):
                 self.type_combo.setCurrentIndex(index)
 
         self.device_combo = QComboBox(self)
+        # В списке видно номер и модель: по одному номеру устройство
+        # не опознать. Выпадающий список шире поля, чтобы текст не обрезался.
+        self.device_combo.setMinimumWidth(320)
+        self.device_combo.setMinimumContentsLength(40)
+        self.device_combo.view().setMinimumWidth(420)
         self.comment_edit = QLineEdit(self)
         self.comment_edit.setPlaceholderText("Необязательный комментарий")
 
@@ -142,10 +147,14 @@ class LinkDialog(QDialog):
         placed = [
             link for link in placed if str(link["equipment_type"]) == equipment_type
         ]
+        self.current_combo.setMinimumContentsLength(40)
+        self.current_combo.view().setMinimumWidth(420)
         for link in placed:
             text = str(link["equipment_no"])
+            if link.get("model"):
+                text += f" — {link['model']}"
             if link.get("comment"):
-                text += f" — {link['comment']}"
+                text += f" ({link['comment']})"
             self.current_combo.addItem(text, int(link["row_id"]))
 
         label = EQUIPMENT_LABELS.get(equipment_type, equipment_type)
@@ -176,6 +185,25 @@ class LinkDialog(QDialog):
                 self, "Размещение", "Выберите рабочее место и устройство."
             )
             return
+        # Устройство стоит только на одном РМ: если оно уже размещено
+        # в другом месте, предлагаем перенести его, а не отказываем молча.
+        owner = self.services.links.owner_of(equipment_type, str(number))
+        if owner and str(owner["workplace_code"]).strip().upper() != workplace.strip().upper():
+            question = (
+                f"Устройство {number} уже размещено на РМ {owner['workplace_code']}.\n"
+                f"Перенести его на РМ {workplace}?"
+            )
+            if QMessageBox.question(
+                self, "Перенос устройства", question
+            ) != QMessageBox.Yes:
+                return
+            try:
+                self.services.links.detach_by_row(
+                    int(owner["row_id"]), self.services.user
+                )
+            except CmdbError as exc:
+                QMessageBox.warning(self, "Не удалось перенести", str(exc))
+                return
         try:
             self.services.links.attach(
                 workplace,

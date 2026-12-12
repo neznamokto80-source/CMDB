@@ -18,7 +18,7 @@ class UserRepository(VersionedRepository):
     def devices(self, login: str) -> list[dict]:
         """Техника, выданная пользователю (активные связи)."""
         rows = self.db.query(
-            "SELECT equipment_type, equipment_no, relation, comment, valid_from"
+            "SELECT row_id, equipment_type, equipment_no, relation, comment, valid_from"
             " FROM user_equipment WHERE user_login = ? AND valid_to IS NULL"
             " ORDER BY equipment_type, equipment_no",
             (self.normalize_key(login),),

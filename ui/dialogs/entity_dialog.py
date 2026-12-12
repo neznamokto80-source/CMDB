@@ -40,9 +40,11 @@ from ui import style
 from ui.dialogs.values_dialog import ValuesDialog
 from utils.errors import CmdbError, ValidationError
 from utils.fields import (
+    ENTITY_EQUIPMENT_TYPE,
     ENTITY_KEYS,
     ENTITY_LABELS,
     FIELDS,
+    LINK_FIELDS,
     Field,
     entity_status_scope,
     status_options,
@@ -79,7 +81,11 @@ class EntityDialog(QDialog):
         self.service = services.entity_service(self.ENTITY)
         self.key = key
         self.fields: tuple[Field, ...] = FIELDS[self.ENTITY]
+        # Связи техники: рабочее место и пользователь. Колонок в БД у них нет,
+        # поэтому они не входят в поля записи и применяются после сохранения.
+        self.link_fields: tuple[Field, ...] = LINK_FIELDS.get(self.ENTITY, ())
         self.widgets: dict[str, QWidget] = {}
+        self.link_widgets: dict[str, QComboBox] = {}
         self.pickers: dict[str, QToolButton] = {}
         self.missing = False
         self._opened_valid_from = ""
@@ -117,6 +123,11 @@ class EntityDialog(QDialog):
             caption = field.label + (" *" if field.required else "")
             self.form.addRow(caption, self._with_picker(field, widget))
 
+        for field in self.link_fields:
+            widget = self._make_link_widget(field)
+            self.link_widgets[field.name] = widget
+            self.form.addRow(field.label, widget)
+
         self.main_layout.addWidget(self.group)
 
         self.buttons = QDialogButtonBox(
@@ -131,6 +142,14 @@ class EntityDialog(QDialog):
         # Подсказка про дату: календарь открывается стрелкой у поля.
         if any(field.kind == "date" for field in self.fields):
             note = QLabel("Дату можно выбрать в календаре или ввести: 10.12.2026 или год (2021).")
+            note.setObjectName("hint")
+            note.setWordWrap(True)
+            self.main_layout.addWidget(note)
+        if self.link_fields:
+            note = QLabel(
+                "Рабочее место и пользователь применяются сразу после сохранения: "
+                "техника появится в карточке РМ и у пользователя."
+            )
             note.setObjectName("hint")
             note.setWordWrap(True)
             self.main_layout.addWidget(note)
@@ -221,6 +240,22 @@ class EntityDialog(QDialog):
 
         return combo
 
+    def _make_link_widget(self, field: Field) -> QComboBox:
+        """Список рабочих мест или пользователей для связи техники."""
+        combo = QComboBox()
+        combo.setMinimumWidth(280)
+        combo.setEditable(False)
+        if field.reference == "workplaces":
+            combo.addItem("— не размещена —", "")
+            for code in self.services.workplaces.list_keys():
+                combo.addItem(code, code)
+        else:
+            combo.addItem("— не выдана —", "")
+            for value, label in self.services.users.choices():
+                combo.addItem(label, value)
+        combo.setToolTip(field.hint)
+        return combo
+
     @staticmethod
     def _apply_upper(widget: QComboBox, text: str) -> None:
         """Приводит код/номер к верхнему регистру прямо при вводе."""
@@ -233,24 +268,30 @@ class EntityDialog(QDialog):
         return ENTITY_KEYS[self.ENTITY]
 
     def _fill_key_prefix(self) -> None:
-        """Новая запись: подставляет префикс номера, номер вводит пользователь.
+        """Новая запись: номер выдаётся автоматически.
 
-        Префикс берётся из настроек приложения (Файл → Настройки…). Поле
-        остаётся редактируемым: пользователь дописывает номер после префикса.
+        Префикс берётся из настроек приложения (Файл → Настройки…), номер —
+        следующий свободный по порядку. Поле только для чтения: так номер
+        не задваивается из-за ручного ввода.
         """
         name = self.key_field()
         widget = self.widgets.get(name)
         if widget is None:
             return
         prefix = number_prefix(getattr(self.services, "config", None), self.ENTITY)
-        note = "Префикс из настроек. Введите номер после него: например, PC-0001."
+        try:
+            number = self.service.repo.next_key(prefix)
+        except Exception:  # noqa: BLE001 - номер не должен ломать форму
+            number = prefix
+        note = "Номер выдаётся автоматически: следующий свободный по порядку."
         if isinstance(widget, QComboBox):
-            widget.setEditText(prefix)
+            widget.setEditText(number)
             edit = widget.lineEdit()
+            edit.setReadOnly(True)
             edit.setToolTip(note)
-            edit.setCursorPosition(len(prefix))
         else:
-            widget.setText(prefix)
+            widget.setText(number)
+            widget.setReadOnly(True)
             widget.setToolTip(note)
 
     # ------------------------------------------------------------------ #
@@ -465,6 +506,88 @@ class EntityDialog(QDialog):
                 if field.name == self.key_field():
                     widget.setReadOnly(True)
 
+        # Связи техники: где стоит сейчас и кому выдана.
+        if self.link_fields:
+            placement = data.get("placement") or {}
+            self._select_link("workplace_code", str(placement.get("workplace_code") or ""))
+            owner = next(
+                (
+                    link
+                    for link in (data.get("users") or [])
+                    if str(link.get("relation") or "owner") == "owner"
+                ),
+                None,
+            )
+            self._select_link(
+                "assigned_login",
+                str(owner["user_login"]) if owner else "",
+            )
+
+    def _select_link(self, name: str, value: str) -> None:
+        """Выбирает значение в списке связи."""
+        combo = self.link_widgets.get(name)
+        if combo is None:
+            return
+        index = combo.findData(value)
+        combo.setCurrentIndex(index if index >= 0 else 0)
+
+    def _link_value(self, name: str) -> str:
+        """Выбранное значение списка связи."""
+        combo = self.link_widgets.get(name)
+        return str(combo.currentData() or "") if combo is not None else ""
+
+    def _apply_links(self, data: dict) -> None:
+        """Применяет рабочее место и пользователя после сохранения записи."""
+        if not self.link_fields:
+            return
+        key = str(data.get(self.key_field()) or self.key or "").strip()
+        if not key:
+            return
+        equipment_type = ENTITY_EQUIPMENT_TYPE[self.ENTITY]
+        author = self.services.user
+        errors: list[str] = []
+
+        workplace = self._link_value("workplace_code")
+        current = self.services.links.owner_of(equipment_type, key)
+        current_code = str(current["workplace_code"]) if current else ""
+        if workplace != current_code:
+            try:
+                if current:
+                    self.services.links.detach_by_row(int(current["row_id"]), author)
+                if workplace:
+                    self.services.links.attach(workplace, equipment_type, key, user=author)
+            except CmdbError as exc:
+                errors.append(str(exc))
+
+        login = self._link_value("assigned_login")
+        links = self.services.assignments.users_of_device(equipment_type, key)
+        logins = [str(link["user_login"]) for link in links]
+        if login and login not in logins:
+            try:
+                # Сначала выдаём выбранному, затем снимаем остальные: так
+                # техника не остаётся без пользователя при ошибке.
+                self.services.assignments.attach(
+                    login, equipment_type, key, "owner", "", author
+                )
+                for link in links:
+                    self.services.assignments.detach_by_row(int(link["row_id"]), author)
+            except CmdbError as exc:
+                errors.append(str(exc))
+        elif not login and links:
+            try:
+                for link in links:
+                    self.services.assignments.detach_by_row(int(link["row_id"]), author)
+            except CmdbError as exc:
+                errors.append(str(exc))
+
+        if errors:
+            QMessageBox.warning(
+                self,
+                "Связи не сохранены",
+                "Запись сохранена, но связи изменились не полностью:\n"
+                + "\n".join(errors),
+            )
+
     def values(self) -> dict:
         """Значения формы в виде словаря для сервиса."""
         result: dict = {}
@@ -507,6 +630,7 @@ class EntityDialog(QDialog):
                 self.service.update(self.key, data, self.services.user)
             else:
                 self.service.create(data, self.services.user)
+            self._apply_links(data)
         except ValidationError as exc:
             widget = self.widgets.get(exc.field)
             if widget is not None:

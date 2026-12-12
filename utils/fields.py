@@ -40,7 +40,8 @@ class Field:
 
 # --- рабочие места --------------------------------------------------------
 WORKPLACE_FIELDS: tuple[Field, ...] = (
-    Field("code", "Код РМ", required=True, max_len=32, hint="Например: РМ-0101"),
+    Field("code", "Код РМ", required=True, max_len=32,
+          hint="Номер выдаётся автоматически: РМ-0001"),
     Field("location", "Расположение", max_len=200, hint="Корпус, этаж, кабинет"),
     Field("user_login", "Ответственный", kind="reference", reference="users",
           hint="Пользователь из справочника"),
@@ -50,7 +51,8 @@ WORKPLACE_FIELDS: tuple[Field, ...] = (
 
 # --- пользователи ---------------------------------------------------------
 USER_FIELDS: tuple[Field, ...] = (
-    Field("login", "Логин", required=True, max_len=32, hint="Например: ivanov"),
+    Field("login", "Логин", required=True, max_len=32,
+          hint="Номер выдаётся автоматически: user-0001"),
     Field("fio", "ФИО", max_len=100, hint="Фамилия, имя, отчество"),
     Field("position", "Должность", max_len=120),
     Field("department", "Подразделение", max_len=120),
@@ -69,7 +71,7 @@ USER_FIELDS: tuple[Field, ...] = (
 # эксплуатации. MAC-адрес из карточек убран.
 COMPUTER_FIELDS: tuple[Field, ...] = (
     Field("inventory_no", "Инвентарный №", required=True, max_len=32,
-          hint="Префикс из настроек, затем номер: PC-0001"),
+          hint="Номер выдаётся автоматически: PC-0001"),
     Field("name", "Название ПК", max_len=100, hint="Например: BSH33WS-00001"),
     Field("model", "Модель", max_len=100, hint="Например: Dell OptiPlex 7010"),
     Field("cpu", "Процессор", max_len=100),
@@ -94,7 +96,7 @@ COMPUTER_FIELDS: tuple[Field, ...] = (
 
 LAPTOP_FIELDS: tuple[Field, ...] = (
     Field("inventory_no", "Инвентарный №", required=True, max_len=32,
-          hint="Префикс из настроек, затем номер: LT-0001"),
+          hint="Номер выдаётся автоматически: LT-0001"),
     Field("name", "Название ПК", max_len=100, hint="Например: NB Иванов"),
     Field("model", "Модель", max_len=100, hint="Например: Lenovo ThinkPad T14"),
     Field("cpu", "Процессор", max_len=100),
@@ -120,7 +122,7 @@ LAPTOP_FIELDS: tuple[Field, ...] = (
 # --- принтеры, мониторы, телефоны -----------------------------------------
 PRINTER_FIELDS: tuple[Field, ...] = (
     Field("inventory_no", "Инвентарный №", required=True, max_len=32,
-          hint="Префикс из настроек, затем номер: PRN-0001"),
+          hint="Номер выдаётся автоматически: PRN-0001"),
     Field("name", "Название принтера", max_len=100, hint="Например: МФУ HP LJ"),
     Field("model", "Модель", max_len=100, hint="Например: HP LaserJet M404"),
     Field("host_name", "Host Name", max_len=100, hint="Сетевое имя"),
@@ -143,7 +145,7 @@ PRINTER_FIELDS: tuple[Field, ...] = (
 
 MONITOR_FIELDS: tuple[Field, ...] = (
     Field("inventory_no", "Инвентарный №", required=True, max_len=32,
-          hint="Префикс из настроек, затем номер: MON-0001"),
+          hint="Номер выдаётся автоматически: MON-0001"),
     Field("name", "Название монитора", max_len=100),
     Field("model", "Модель", max_len=100, hint="Например: Dell P2419H"),
     Field("diagonal", "Диагональ, \"", kind="float", max_len=6,
@@ -161,7 +163,7 @@ MONITOR_FIELDS: tuple[Field, ...] = (
 
 PHONE_FIELDS: tuple[Field, ...] = (
     Field("inventory_no", "Инвентарный №", required=True, max_len=32,
-          hint="Префикс из настроек, затем номер: PH-0001"),
+          hint="Номер выдаётся автоматически: PH-0001"),
     Field("model", "Модель", max_len=100, hint="Например: Yealink T31P"),
     Field("phone_number", "Номер", max_len=24, hint="+7 (495) 000-00-00"),
     Field("imei", "IMEI", max_len=32),
@@ -172,6 +174,20 @@ PHONE_FIELDS: tuple[Field, ...] = (
     Field("status", "Статус", kind="combo"),
     Field("comment", "Комментарий", max_len=200, hint="Свободный текст"),
 )
+
+# Связи техники, которые заполняются в форме вместе с реквизитами:
+# рабочее место размещения и пользователь, которому выдана техника.
+# В таблицах БД этих колонок нет — это версионные связи, форма применяет их
+# после сохранения записи.
+LINK_FIELDS: dict[str, tuple[Field, ...]] = {
+    entity: (
+        Field("workplace_code", "Рабочее место", kind="reference",
+              reference="workplaces", hint="Где стоит техника"),
+        Field("assigned_login", "Пользователь", kind="reference",
+              reference="users", hint="Кому выдана техника"),
+    )
+    for entity in ("computers", "laptops", "printers", "monitors", "phones")
+}
 
 # Имя сущности → набор полей.
 FIELDS: dict[str, tuple[Field, ...]] = {

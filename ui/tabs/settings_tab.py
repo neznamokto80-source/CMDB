@@ -121,16 +121,16 @@ class SettingsTab(QWidget):
             edit.setPlaceholderText("например: PC-")
             edit.setMaxLength(16)
             edit.setToolTip(
-                "Префикс подставляется в поле номера. Номер после него "
-                "вводит пользователь."
+                "Префикс подставляется в номер новой записи. Номер после "
+                "него система выдаёт сама — следующий свободный."
             )
             self._prefix_edits[entity] = edit
             form.addRow(ENTITY_LABELS[entity], edit)
         layout.addLayout(form)
 
         hint = QLabel(
-            "Пример: префикс «PC-» и номер 0001 дают PC-0001. "
-            "Пустой префикс разрешён: номер вводится целиком."
+            "Пример: префикс «PC-» даёт номер PC-0001, затем PC-0002. "
+            "Номер выдаётся автоматически: в поле записи его не вводят."
         )
         hint.setObjectName("hint")
         hint.setWordWrap(True)

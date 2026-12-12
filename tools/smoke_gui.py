@@ -194,7 +194,7 @@ def main() -> int:
     db_dialog.close()
 
     # Раздел поиска: запрос идёт в фоновом потоке.
-    window.nav.setCurrentRow(9)
+    window.nav.setCurrentItem(window.nav.topLevelItem(0))
     window.search_tab.search.setText("РМ-0007")
     window.search_tab.run_search()
     for _ in range(100):
@@ -214,8 +214,9 @@ def main() -> int:
     print("CSV:", count, "строк →", csv_path)
 
     # Проверки.
-    assert window.nav.count() == 11, "ожидалось 11 разделов"
-    assert window.stack.count() == 11, "ожидалось 11 страниц навигации"
+    # 9 разделов + группа «Справочники» + 3 последних пункта.
+    assert window.nav.topLevelItemCount() == 13, "ожидалось 13 пунктов меню"
+    assert window.stack.count() == 15, "ожидалось 15 страниц навигации"
     assert window.workplaces_tab.model.rowCount() == 40
     assert window.users_tab.model.rowCount() == 22
     assert window.links_tab.model.rowCount() >= 100
