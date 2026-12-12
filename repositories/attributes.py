@@ -1,11 +1,11 @@
 """
-Справочники значений атрибутов: своя таблица у каждого поля.
+Справочники атрибутов: одна общая таблица на атрибут.
 
-Раньше значения всех атрибутов лежали в одной таблице. Теперь у каждого
-атрибута свой справочник: `dict_computers_model` для моделей ПК,
-`dict_users_department` для подразделений и так далее. Реестр `dictionaries`
-хранит, какая таблица относится к какому полю, — по нему интерфейс и код
-находят нужный справочник.
+Модель, серийный номер, кабинет и другие значения лежат в таблицах
+`attr_<код>` (см. `db/attrs.py`). Таблица общая для всех типов сущностей:
+модель ПК и модель принтера — значения одного справочника. Применимость
+значения к типу сущности хранится в `attr_applies`, поэтому форма ПК
+показывает только значения, применимые к ПК.
 
 Класс повторяет прежний интерфейс AttributeValueRepository, поэтому формы,
 фильтры и раздел «Значения» работают без правок.
@@ -13,24 +13,32 @@
 from __future__ import annotations
 
 import logging
-import re
 
+from db.attrs import (
+    ATTRS,
+    ENTITY_TYPE,
+    applies_types,
+    attr_table,
+    code_for,
+    current_values,
+    entities_for,
+    link_value,
+    resolve_value,
+    values_for,
+)
 from db.connection import Database
 from repositories.audit import AuditRepository
 from utils.errors import ValidationError
-from utils.fields import dictionary_table, field_map
+from utils.fields import FIELDS, field_map
 from utils.timeutil import now_utc
 
 logger = logging.getLogger(__name__)
 
 __all__ = ["AttributeValueRepository"]
 
-#: Имя таблицы-справочника: только латиница, цифры и подчёркивания.
-_TABLE_PATTERN = re.compile(r"^dict_[a-z0-9_]+$")
-
 
 class AttributeValueRepository:
-    """Чтение и правка справочника конкретного атрибута."""
+    """Чтение и правка общего справочника атрибута."""
 
     def __init__(self, database: Database):
         self.db = database
@@ -38,183 +46,178 @@ class AttributeValueRepository:
     # ------------------------------------------------------------------ #
     #  Служебное
     # ------------------------------------------------------------------ #
-    def _check(self, entity: str, field: str) -> str:
-        """Проверяет поле и возвращает имя его таблицы-справочника."""
-        fields = field_map(str(entity))
-        if str(field) not in fields:
-            raise ValidationError("field", f"Неизвестное поле: {entity}.{field}")
-        table = dictionary_table(str(entity), str(field))
-        if not _TABLE_PATTERN.match(table):
-            raise ValidationError("field", f"Недопустимое имя справочника: {table}")
-        return table
-
-    def _ensure(self, conn, entity: str, field: str) -> str:
-        """Создаёт таблицу справочника и запись реестра, если их ещё нет."""
-        table = self._check(entity, field)
-        conn.execute(
-            f"CREATE TABLE IF NOT EXISTS {table} ("
-            " value TEXT PRIMARY KEY,"
-            " label TEXT,"
-            " sort_order INTEGER NOT NULL DEFAULT 0,"
-            " created_at TEXT NOT NULL,"
-            " created_by TEXT NOT NULL DEFAULT '')"
-        )
-        moment = now_utc()
-        conn.execute(
-            "INSERT OR IGNORE INTO dictionaries"
-            "(entity, field, table_name, title, created_at)"
-            " VALUES (?, ?, ?, ?, ?)",
-            (str(entity), str(field), table, f"{field} ({entity})", moment),
-        )
-        return table
+    def _code(self, entity: str, field: str) -> str:
+        """Код атрибута для поля сущности."""
+        code = code_for(str(entity), str(field))
+        if not code:
+            raise ValidationError(
+                "field", f"У поля {entity}.{field} нет общего справочника"
+            )
+        return code
 
     # ------------------------------------------------------------------ #
     #  Чтение
     # ------------------------------------------------------------------ #
     def list_values(self, entity: str, field: str) -> list[str]:
-        """Значения справочника поля, по порядку и алфавиту."""
+        """Значения атрибута, применимые к типу сущности."""
         try:
-            self._check(entity, field)
-            # Таблицу создаём на месте: справочник может появиться позже,
-            # чем поле, например при обновлении со старой базы.
-            with self.db.transaction() as conn:
-                table = self._ensure(conn, entity, field)
-            rows = self.db.query(
-                f"SELECT value FROM {table} ORDER BY sort_order, value"
-            )
+            code = self._code(entity, field)
+            entity_type = ENTITY_TYPE.get(str(entity), "")
+            return values_for(self.db.connection(), code, entity_type)
         except Exception as exc:  # noqa: BLE001 - справочник не должен ломать форму
             logger.warning("Справочник %s.%s не прочитан: %s", entity, field, exc)
             return []
-        return [str(row[0]) for row in rows]
 
     def list_all(self) -> list[dict]:
-        """Все значения всех справочников: сущность, поле, значение."""
+        """Все актуальные значения всех атрибутов."""
         result: list[dict] = []
-        for item in self.registry():
-            entity = str(item["entity"])
-            field = str(item["field"])
-            table = str(item["table_name"])
-            if not _TABLE_PATTERN.match(table):
-                continue
-            try:
-                rows = self.db.query(
-                    f"SELECT value, created_at FROM {table}"
-                    " ORDER BY sort_order, value"
-                )
-            except Exception as exc:  # noqa: BLE001
-                logger.warning("Справочник %s не прочитан: %s", table, exc)
-                continue
-            for row in rows:
+        conn = self.db.connection()
+        for code, title in ATTRS.items():
+            entities = entities_for(code)
+            entity = entities[0] if entities else ""
+            field = ""
+            if entity:
+                mapping = {value: key for key, value in
+                           _field_map(entity).items()}
+                field = mapping.get(code, "")
+            for attr_id, value in current_values(conn, code):
                 result.append(
                     {
-                        "value_id": int(item["dict_id"]),
+                        "value_id": attr_id,
+                        "code": code,
+                        "title": title,
                         "entity": entity,
                         "field": field,
-                        "value": str(row["value"]),
-                        "table": table,
-                        "created_at": str(row["created_at"]),
+                        "value": value,
+                        "table": attr_table(code),
+                        "applies": applies_types(conn, code, attr_id),
                     }
                 )
         return result
 
     def registry(self) -> list[dict]:
-        """Все справочники: какая таблица относится к какому полю."""
-        try:
-            rows = self.db.query(
-                "SELECT dict_id, entity, field, table_name, title"
-                " FROM dictionaries ORDER BY entity, field"
-            )
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("Реестр справочников не прочитан: %s", exc)
-            return []
-        return [dict(row) for row in rows]
+        """Справочники атрибутов: таблица и подпись."""
+        return [
+            {
+                "dict_id": index,
+                "entity": (entities_for(code) or [""])[0],
+                "field": code,
+                "table_name": attr_table(code),
+                "title": title,
+            }
+            for index, (code, title) in enumerate(ATTRS.items(), start=1)
+        ]
 
     def get(self, value_id: int) -> dict | None:
-        """Справочник по номеру записи реестра."""
-        row = self.db.query_one(
-            "SELECT dict_id AS value_id, entity, field, table_name"
-            " FROM dictionaries WHERE dict_id = ?",
-            (int(value_id),),
-        )
-        return dict(row) if row else None
+        """Значение по номеру записи справочника."""
+        for item in self.list_all():
+            if int(item["value_id"]) == int(value_id):
+                return item
+        return None
 
     # ------------------------------------------------------------------ #
     #  Запись
     # ------------------------------------------------------------------ #
     def add(self, entity: str, field: str, value: str, user: str = "") -> bool:
         """Добавляет значение. False — значение уже есть в справочнике."""
+        code = self._code(entity, field)
         text = str(value or "").strip()
         if not text:
             raise ValidationError("value", "Значение не может быть пустым")
+        entity_type = ENTITY_TYPE.get(str(entity), "")
         moment = now_utc()
         with self.db.transaction() as conn:
-            table = self._ensure(conn, entity, field)
-            cursor = conn.execute(
-                f"INSERT OR IGNORE INTO {table}"
-                "(value, label, sort_order, created_at, created_by)"
-                " VALUES (?, ?, 0, ?, ?)",
-                (text, text, moment, user),
-            )
-            added = cursor.rowcount > 0
-            if added:
+            exists = conn.execute(
+                f"SELECT id FROM {attr_table(code)}"
+                " WHERE value_text = ? AND valid_to IS NULL",
+                (text,),
+            ).fetchone()
+            attr_id = resolve_value(conn, code, text, entity_type, user, moment)
+            if exists is None:
                 AuditRepository.write(
                     conn,
-                    table,
-                    f"{entity}.{field}",
+                    attr_table(code),
+                    code,
                     "CREATE",
                     moment,
                     user,
                     {"value": [None, text]},
                 )
-        if added:
-            logger.info("Справочник %s.%s: добавлено %s", entity, field, text)
-        return added
+        return exists is None
 
     def rename(self, old: str, new: str, entity: str, field: str,
                user: str = "") -> bool:
-        """Переименовывает значение в справочнике поля."""
+        """Переименовывает значение: старая версия закрывается, новая — текущая."""
+        code = self._code(entity, field)
         text_old = str(old or "").strip()
         text_new = str(new or "").strip()
         if not text_new:
             raise ValidationError("value", "Значение не может быть пустым")
+        if text_old == text_new:
+            return False
+        table = attr_table(code)
         moment = now_utc()
         with self.db.transaction() as conn:
-            table = self._ensure(conn, entity, field)
-            cursor = conn.execute(
-                f"UPDATE {table} SET value = ?, label = ? WHERE value = ?",
-                (text_new, text_new, text_old),
+            row = conn.execute(
+                f"SELECT id FROM {table} WHERE value_text = ? AND valid_to IS NULL",
+                (text_old,),
+            ).fetchone()
+            if row is None:
+                return False
+            attr_id = int(row[0])
+            types = applies_types(conn, code, attr_id)
+            conn.execute(
+                f"UPDATE {table} SET valid_to = ? WHERE id = ?", (moment, attr_id)
             )
-            changed = cursor.rowcount > 0
-            if changed:
-                AuditRepository.write(
-                    conn,
-                    table,
-                    f"{entity}.{field}",
-                    "UPDATE",
-                    moment,
-                    user,
-                    {"value": [text_old, text_new]},
-                )
-        return changed
+            conn.execute(
+                "DELETE FROM attr_applies WHERE attr_table = ? AND attr_id = ?",
+                (table, attr_id),
+            )
+            new_id = resolve_value(conn, code, text_new, "", user, moment)
+            for entity_type in types:
+                link_value(conn, code, new_id, entity_type)
+            AuditRepository.write(
+                conn, table, code, "UPDATE", moment, user,
+                {"value": [text_old, text_new]},
+            )
+        logger.info("Справочник %s: %s → %s", code, text_old, text_new)
+        return True
 
     def delete(self, entity: str, field: str, value: str, user: str = "") -> bool:
-        """Удаляет значение из справочника поля."""
+        """Закрывает версию значения: запись остаётся в истории."""
+        code = self._code(entity, field)
+        text = str(value or "").strip()
+        table = attr_table(code)
         moment = now_utc()
         with self.db.transaction() as conn:
-            table = self._ensure(conn, entity, field)
-            cursor = conn.execute(
-                f"DELETE FROM {table} WHERE value = ?",
-                (str(value or "").strip(),),
+            row = conn.execute(
+                f"SELECT id FROM {table} WHERE value_text = ? AND valid_to IS NULL",
+                (text,),
+            ).fetchone()
+            if row is None:
+                return False
+            attr_id = int(row[0])
+            conn.execute(
+                f"UPDATE {table} SET valid_to = ? WHERE id = ?", (moment, attr_id)
             )
-            removed = cursor.rowcount > 0
-            if removed:
-                AuditRepository.write(
-                    conn,
-                    table,
-                    f"{entity}.{field}",
-                    "DELETE",
-                    moment,
-                    user,
-                    {"value": [value, None]},
-                )
-        return removed
+            conn.execute(
+                "DELETE FROM attr_applies WHERE attr_table = ? AND attr_id = ?",
+                (table, attr_id),
+            )
+            AuditRepository.write(
+                conn, table, code, "DELETE", moment, user,
+                {"value": [text, None]},
+            )
+        return True
+
+
+def _field_map(entity: str) -> dict[str, str]:
+    """Поле сущности → код атрибута (только известные поля)."""
+    from db.attrs import FIELD_ATTRS
+
+    known = field_map(entity) if entity in FIELDS else {}
+    return {
+        field: code
+        for field, code in FIELD_ATTRS.get(entity, {}).items()
+        if field in known
+    }

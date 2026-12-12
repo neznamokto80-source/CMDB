@@ -243,9 +243,14 @@ def main() -> int:
     assert jobs, "журнал обслуживания должен содержать запись"
     print("Обслуживание: записей", len(jobs), "| гарантия:", len(services.maintenance.warranty_due(30)))
 
-    # Справочники: у каждого атрибута своя таблица.
+    # Справочники: одна общая таблица на атрибут, без привязки к типу.
     names = [item["table_name"] for item in services.values_dict.repo.registry()]
-    assert len(names) == len(set(names)) and len(names) > 50
+    assert len(names) == len(set(names)) and len(names) == 15
+    assert all(name.startswith("attr_") for name in names)
+    assert not services.database.query(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'dict\\_%'"
+        " ESCAPE '\\'"
+    ), "таблиц dict_<сущность>_<поле> быть не должно"
     services.computers.repo.remember_value("model", "Смоук-модель", "demo")
     assert any(
         item["value"] == "Смоук-модель"

@@ -2,15 +2,15 @@
 Нормализованный слой атрибутов: одна таблица на атрибут.
 
 Каждый атрибут (модель, серийный номер, штрихкод, кабинет…) хранится в своей
-таблице `attr_<код>` с версиями SCD Type 2: `valid_to IS NULL` — актуальное
-значение. Применимость значения к типу сущности лежит в `attr_applies`
-(attr_table, attr_id, entity_type), применимость статуса — в `status_applies`.
-Реестр `attr_registry` описывает поля формы: заголовок, тип, обязательность.
+таблице `attr_<код>`. Таблица общая для всех типов сущностей: привязки к типу
+в имени таблицы нет. Применимость значения к типу сущности лежит в
+`attr_applies` (attr_table, attr_id, entity_type), применимость статуса — в
+`status_applies`. Реестр `attr_registry` описывает поля формы.
 
-Слой создаётся и наполняется автоматически при каждом запуске приложения:
-`ensure_attribute_layer()` вызывается из `db.connection.ensure_database`
-после миграций. Повторный вызов безопасен: он только дописывает новые
-значения и пересобирает применимость.
+Таблицы слоя описаны в `db/schema.sql` (разделы 18–21). Данные переносятся
+автоматически при каждом запуске: `ensure_database` вызывает
+`ensure_attribute_layer`. Повторный вызов безопасен: он только дописывает
+новые значения и пересобирает применимость.
 
 Таблицы учёта (`computers`, `users`…) пока хранят значения в своих колонках:
 формы и представления читают их. Слой атрибутов даёт общий справочник
@@ -34,9 +34,15 @@ __all__ = [
     "FIELD_ATTRS",
     "applies",
     "attr_table",
+    "create_schema",
     "ensure_attribute_layer",
+    "link_value",
     "migrate_attribute_layer",
+    "refresh_registry",
+    "refresh_status_applies",
     "resolve_value",
+    "sync_entity_values",
+    "sync_legacy_dictionaries",
     "values_for",
 ]
 
@@ -51,7 +57,7 @@ ENTITY_TYPES: tuple[tuple[str, str], ...] = (
     ("workplace", "Рабочее место"),
 )
 
-#: Код атрибута и его подпись.
+#: Код атрибута и его подпись. Одна таблица на атрибут для всех сущностей.
 ATTRS: dict[str, str] = {
     "model": "Модель",
     "inv_no": "Инв. номер",
@@ -156,65 +162,18 @@ def attr_table(code: str) -> str:
     return f"attr_{code}"
 
 
-def _attr_ddl(code: str) -> str:
-    """DDL одной таблицы атрибута с индексами."""
-    table = attr_table(code)
-    return f"""
-CREATE TABLE IF NOT EXISTS {table} (
-    id          INTEGER PRIMARY KEY,
-    value_text  TEXT NOT NULL,
-    valid_from  TEXT NOT NULL,
-    valid_to    TEXT,
-    created_by  TEXT,
-    comment     TEXT,
-    CHECK (valid_to IS NULL OR valid_to > valid_from),
-    CHECK (length(trim(value_text)) > 0)
-);
-CREATE UNIQUE INDEX IF NOT EXISTS ux_{table}_current_value
-    ON {table}(value_text) WHERE valid_to IS NULL;
-CREATE INDEX IF NOT EXISTS ix_{table}_valid
-    ON {table}(valid_from, valid_to);
-"""
+def code_for(entity: str, field: str) -> str | None:
+    """Код атрибута для поля сущности (None — общего атрибута нет)."""
+    return FIELD_ATTRS.get(str(entity), {}).get(str(field))
 
 
-#: Общие таблицы слоя: типы сущностей, применимость, реестр полей.
-_COMMON_DDL = """
-CREATE TABLE IF NOT EXISTS entity_types (
-    code  TEXT PRIMARY KEY,
-    title TEXT NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS status_applies (
-    status_id   INTEGER NOT NULL REFERENCES statuses(status_id) ON DELETE CASCADE,
-    entity_type TEXT    NOT NULL REFERENCES entity_types(code),
-    PRIMARY KEY (status_id, entity_type)
-);
-CREATE INDEX IF NOT EXISTS ix_status_applies_entity
-    ON status_applies(entity_type);
-
-CREATE TABLE IF NOT EXISTS attr_applies (
-    attr_table  TEXT    NOT NULL,
-    attr_id     INTEGER NOT NULL,
-    entity_type TEXT    NOT NULL REFERENCES entity_types(code),
-    PRIMARY KEY (attr_table, attr_id, entity_type)
-);
-CREATE INDEX IF NOT EXISTS ix_attr_applies_entity
-    ON attr_applies(entity_type, attr_table);
-CREATE INDEX IF NOT EXISTS ix_attr_applies_attr
-    ON attr_applies(attr_table, attr_id);
-
-CREATE TABLE IF NOT EXISTS attr_registry (
-    attr_table   TEXT NOT NULL,
-    entity_type  TEXT NOT NULL REFERENCES entity_types(code),
-    column_name  TEXT NOT NULL,
-    title        TEXT NOT NULL,
-    data_type    TEXT NOT NULL,
-    is_required  INTEGER NOT NULL DEFAULT 0,
-    validator    TEXT,
-    sort_order   INTEGER NOT NULL DEFAULT 100,
-    PRIMARY KEY (attr_table, entity_type)
-);
-"""
+def entities_for(code: str) -> list[str]:
+    """Сущности, у которых есть поле с этим атрибутом."""
+    return [
+        entity
+        for entity, mapping in FIELD_ATTRS.items()
+        if code in mapping.values()
+    ]
 
 
 def _columns(conn: sqlite3.Connection, table: str) -> set[str]:
@@ -246,14 +205,15 @@ def _transaction(conn: sqlite3.Connection) -> Iterator[sqlite3.Connection]:
 
 
 def create_schema(conn: sqlite3.Connection) -> None:
-    """Создаёт таблицы слоя атрибутов (без переноса данных)."""
-    conn.executescript(_COMMON_DDL)
-    conn.executemany(
-        "INSERT OR IGNORE INTO entity_types(code, title) VALUES (?, ?)",
-        ENTITY_TYPES,
-    )
-    for code in ATTRS:
-        conn.executescript(_attr_ddl(code))
+    """Таблицы слоя описаны в db/schema.sql; функция только проверяет их."""
+    missing = [
+        attr_table(code) for code in ATTRS
+        if not _table_exists(conn, attr_table(code))
+    ]
+    if missing:
+        raise sqlite3.OperationalError(
+            "Нет таблиц атрибутов: " + ", ".join(missing)
+        )
 
 
 def _attr_column(code: str) -> str:
@@ -261,7 +221,11 @@ def _attr_column(code: str) -> str:
 
 
 def refresh_registry(conn: sqlite3.Connection) -> int:
-    """Пересобирает реестр полей по описанию полей (utils.fields)."""
+    """Дополняет реестр полей по описанию полей (utils.fields).
+
+    Строки из db/schema.sql остаются как есть: их подписи и порядок —
+    основные. Добавляются только недостающие пары «атрибут — тип».
+    """
     rows: list[tuple] = []
     for entity, fields in FIELDS.items():
         entity_type = ENTITY_TYPE.get(entity)
@@ -285,14 +249,10 @@ def refresh_registry(conn: sqlite3.Connection) -> int:
                 )
             )
     conn.executemany(
-        "INSERT INTO attr_registry"
+        "INSERT OR IGNORE INTO attr_registry"
         "(attr_table, entity_type, column_name, title, data_type,"
         " is_required, validator, sort_order)"
-        " VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
-        " ON CONFLICT(attr_table, entity_type) DO UPDATE SET"
-        " column_name=excluded.column_name, title=excluded.title,"
-        " data_type=excluded.data_type, is_required=excluded.is_required,"
-        " validator=excluded.validator, sort_order=excluded.sort_order",
+        " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
         rows,
     )
     return len(rows)
@@ -334,13 +294,34 @@ def _value_id(
     return int(cursor.lastrowid)
 
 
-def _link(conn: sqlite3.Connection, table: str, attr_id: int, entity_type: str) -> None:
+def link_value(
+    conn: sqlite3.Connection, code: str, attr_id: int, entity_type: str
+) -> None:
     """Отмечает значение как применимое к типу сущности."""
     conn.execute(
         "INSERT OR IGNORE INTO attr_applies(attr_table, attr_id, entity_type)"
         " VALUES (?, ?, ?)",
-        (table, attr_id, entity_type),
+        (attr_table(code), int(attr_id), entity_type),
     )
+
+
+def applies_types(conn: sqlite3.Connection, code: str, attr_id: int) -> list[str]:
+    """Типы сущностей, к которым применимо значение."""
+    rows = conn.execute(
+        "SELECT entity_type FROM attr_applies"
+        " WHERE attr_table = ? AND attr_id = ? ORDER BY entity_type",
+        (attr_table(code), int(attr_id)),
+    ).fetchall()
+    return [str(row[0]) for row in rows]
+
+
+def current_values(conn: sqlite3.Connection, code: str) -> list[tuple[int, str]]:
+    """Актуальные версии значений атрибута: (id, значение)."""
+    rows = conn.execute(
+        f"SELECT id, value_text FROM {attr_table(code)}"
+        " WHERE valid_to IS NULL ORDER BY value_text"
+    ).fetchall()
+    return [(int(row[0]), str(row[1])) for row in rows]
 
 
 def sync_entity_values(conn: sqlite3.Connection) -> dict[str, int]:
@@ -372,7 +353,7 @@ def sync_entity_values(conn: sqlite3.Connection) -> dict[str, int]:
                     attr_id = _value_id(
                         conn, table, str(value).strip(), started, str(author or "")
                     )
-                    _link(conn, table, attr_id, entity_type)
+                    link_value(conn, code, attr_id, entity_type)
                     added += 1
         counts[entity] = added
     return counts
@@ -407,7 +388,7 @@ def sync_legacy_dictionaries(conn: sqlite3.Connection) -> int:
                 attr_id = _value_id(
                     conn, attr, text, str(created_at or now_utc()), str(author or "")
                 )
-                _link(conn, attr, attr_id, entity_type)
+                link_value(conn, code, attr_id, entity_type)
                 added += 1
     return added
 
@@ -428,9 +409,7 @@ def migrate_attribute_layer(conn: sqlite3.Connection) -> dict[str, int]:
     """Шаг миграции схемы: тот же слой, с записью в журнал."""
     counts = ensure_attribute_layer(conn)
     logger.info(
-        "Слой атрибутов: %s значений, реестр %s, применимость статусов %s",
-        sum(value for key, value in counts.items() if key not in
-            ("registry", "status_applies")),
+        "Слой атрибутов: реестр %s, применимость статусов %s",
         counts["registry"],
         counts["status_applies"],
     )
@@ -453,7 +432,7 @@ def resolve_value(
     table = attr_table(code)
     attr_id = _value_id(conn, table, text, moment or now_utc(), user)
     if entity_type:
-        _link(conn, table, attr_id, entity_type)
+        link_value(conn, code, attr_id, entity_type)
     return attr_id
 
 

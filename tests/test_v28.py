@@ -123,3 +123,54 @@ def test_empty_value_rejected(database):
     """Пустое значение в справочник не пишется."""
     with pytest.raises(ValueError):
         resolve_value(database.connection(), "model", "   ", "pc")
+
+
+def test_no_tables_per_entity(database):
+    """Таблиц dict_<сущность>_<поле> и старых справочников нет."""
+    names = {
+        str(row[0])
+        for row in database.query(
+            "SELECT name FROM sqlite_master WHERE type='table'"
+        )
+    }
+    assert not [name for name in names if name.startswith("dict_")]
+    assert "dictionaries" not in names
+    assert "attribute_values" not in names
+    assert {attr_table(code) for code in ATTRS} <= names
+
+
+def test_one_table_for_all_types(services):
+    """Модель ПК и модель принтера — значения одной таблицы attr_model."""
+    services.computers.create({"inventory_no": "PC-0001", "model": "Dell 7010"}, "tester")
+    services.printers.create({"inventory_no": "PRN-0001", "model": "Dell 7010"}, "tester")
+    ensure_attribute_layer(services.database.connection())
+    assert services.database.scalar(
+        "SELECT COUNT(*) FROM attr_model WHERE value_text = 'Dell 7010'"
+    ) == 1
+    assert values_for(services.database.connection(), "model", "pc") == ["Dell 7010"]
+    assert values_for(services.database.connection(), "model", "printer") == ["Dell 7010"]
+
+
+def test_values_list_is_shared(services):
+    """Раздел «Значения» показывает атрибут, а не раздел устройства."""
+    services.computers.create({"inventory_no": "PC-0001", "model": "Dell 7010"}, "tester")
+    ensure_attribute_layer(services.database.connection())
+    items = [item for item in services.values_dict.items() if item["value"] == "Dell 7010"]
+    assert len(items) == 1
+    assert items[0]["code"] == "model"
+    assert items[0]["title"] == "Модель"
+    assert items[0]["total"] == 1
+    assert "ПК" in items[0]["applies_text"]
+
+
+def test_rename_updates_all_entities(services):
+    """Переименование общего значения меняет записи всех типов."""
+    services.computers.create({"inventory_no": "PC-0001", "cabinet": "101"}, "tester")
+    services.printers.create({"inventory_no": "PRN-0001", "cabinet": "101"}, "tester")
+    ensure_attribute_layer(services.database.connection())
+    updated = services.values_dict.rename_code("room", "101", "101а")
+    assert updated == 2
+    assert services.computers.get_current("PC-0001")["cabinet"] == "101а"
+    assert services.printers.get_current("PRN-0001")["cabinet"] == "101а"
+    assert "101а" in values_for(services.database.connection(), "room", "pc")
+    assert "101" not in values_for(services.database.connection(), "room", "pc")

@@ -22,7 +22,7 @@ from PyQt5.QtWidgets import (
     QWidget,
 )
 
-from utils.fields import ENTITY_LABELS, ENTITY_LABELS_PLURAL, field_map
+
 
 
 class ValuesTab(QWidget):
@@ -54,7 +54,7 @@ class ValuesTab(QWidget):
 
         self.table = QTableWidget(0, 4, self)
         self.table.setHorizontalHeaderLabels(
-            ["Раздел", "Поле", "Значение", "Записей"]
+            ["Атрибут", "Значение", "Записей", "Применимо к"]
         )
         self.table.setAlternatingRowColors(True)
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
@@ -91,14 +91,11 @@ class ValuesTab(QWidget):
             return
         self.table.setRowCount(len(self.items))
         for row, item in enumerate(self.items):
-            entity = str(item["entity"])
-            field = str(item["field"])
-            field_label = field_map(entity)[field].label if field in field_map(entity) else field
             values = (
-                ENTITY_LABELS_PLURAL.get(entity, entity),
-                field_label,
+                str(item.get("title") or item.get("code") or ""),
                 str(item["value"]),
                 str(item["total"]),
+                str(item.get("applies_text") or ""),
             )
             for column, text in enumerate(values):
                 cell = QTableWidgetItem(text)
@@ -121,15 +118,13 @@ class ValuesTab(QWidget):
         if item is None:
             QMessageBox.information(self, "Значения", "Выберите строку.")
             return
-        entity = str(item["entity"])
-        field = str(item["field"])
+        code = str(item["code"])
         old = str(item["value"])
-        label = field_map(entity)[field].label if field in field_map(entity) else field
+        title = str(item.get("title") or code)
         text, ok = QInputDialog.getText(
             self,
             "Переименовать значение",
-            f"{ENTITY_LABELS.get(entity, entity)} · {label}\n"
-            f"Было: {old}\nНовое значение:",
+            f"{title}\nБыло: {old}\nНовое значение:",
             text=old,
         )
         if not ok:
@@ -138,7 +133,7 @@ class ValuesTab(QWidget):
         if not new or new == old:
             return
         try:
-            updated = self.services.values_dict.rename(entity, field, old, new)
+            updated = self.services.values_dict.rename_code(code, old, new)
         except Exception as exc:  # noqa: BLE001
             QMessageBox.warning(self, "Значения", f"Не удалось переименовать: {exc}")
             return
@@ -156,8 +151,7 @@ class ValuesTab(QWidget):
         if item is None:
             QMessageBox.information(self, "Значения", "Выберите строку.")
             return
-        entity = str(item["entity"])
-        field = str(item["field"])
+        code = str(item["code"])
         value = str(item["value"])
         if QMessageBox.question(
             self,
@@ -165,7 +159,7 @@ class ValuesTab(QWidget):
             f"Удалить значение «{value}» из справочника?",
         ) != QMessageBox.Yes:
             return
-        if not self.services.values_dict.delete(entity, field, value):
+        if not self.services.values_dict.delete_code(code, value):
             QMessageBox.warning(
                 self,
                 "Значения",

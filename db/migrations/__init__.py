@@ -16,6 +16,9 @@
 Версия 10 — нормализованный слой атрибутов: таблица attr_<код> на каждый
 атрибут, применимость значений (attr_applies) и статусов (status_applies),
 реестр полей attr_registry. Данные переносятся автоматически при запуске.
+Версия 11 — старые справочники по сущностям (dict_<сущность>_<поле>,
+`dictionaries`, `attribute_values`) удаляются: значения живут в общих
+таблицах attr_<код> без привязки к типу устройства.
 
 Каждый шаг — либо SQL-текст, либо функция(conn). Функции нужны там, где
 решение зависит от состояния БД: добавить колонку только при её отсутствии,
@@ -29,7 +32,7 @@ from typing import Callable
 
 logger = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 10
+SCHEMA_VERSION = 11
 
 
 def current_version(conn: sqlite3.Connection) -> int:
@@ -507,6 +510,33 @@ def _migrate_v10(conn: sqlite3.Connection) -> None:
     refresh_status_applies(conn)
 
 
+def _migrate_v11(conn: sqlite3.Connection) -> None:
+    """Удаляет справочники по сущностям: остаются общие таблицы attr_<код>.
+
+    Сначала значения старых таблиц переносятся в attr_<код>, потом таблицы
+    `dict_<сущность>_<поле>`, реестр `dictionaries` и `attribute_values`
+    удаляются. Имена таблиц берутся из sqlite_master, а не из кода: в старой
+    базе их набор зависит от версии.
+    """
+    from db.attrs import sync_legacy_dictionaries
+
+    moved = sync_legacy_dictionaries(conn)
+    if moved:
+        logger.info("Миграция v11: перенесено значений из старых справочников: %s", moved)
+    names = [
+        str(row[0])
+        for row in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table'"
+            " AND (name LIKE 'dict\\_%' ESCAPE '\\' OR name IN"
+            " ('dictionaries', 'attribute_values'))"
+        )
+    ]
+    for name in names:
+        conn.execute(f'DROP TABLE IF EXISTS "{name}"')
+    if names:
+        logger.info("Миграция v11: удалено таблиц справочников: %s", len(names))
+
+
 MIGRATIONS: dict[int, str | Callable[[sqlite3.Connection], None]] = {
     2: _migrate_v2,
     3: _SCHEMA_V3_STATUSES,
@@ -517,6 +547,7 @@ MIGRATIONS: dict[int, str | Callable[[sqlite3.Connection], None]] = {
     8: _SCHEMA_V8_KIT,
     9: _migrate_v9,
     10: _migrate_v10,
+    11: _migrate_v11,
 }
 
 

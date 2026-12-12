@@ -304,18 +304,8 @@ INSERT OR IGNORE INTO statuses(code, label, applies_to, sort_order) VALUES
 -- Он ставится при удалении записи и в формах не выбирается.
 
 -- 12. Справочник значений атрибутов ---------------------------------------
--- Значения, которые пользователь добавил кнопкой «…» в форме. Нужны, чтобы
--- значение было в списке, даже когда ни одна запись его ещё не использует.
-CREATE TABLE IF NOT EXISTS attribute_values (
-    value_id      INTEGER PRIMARY KEY AUTOINCREMENT,
-    entity        TEXT NOT NULL,
-    field         TEXT NOT NULL,
-    value         TEXT NOT NULL,
-    created_by    TEXT NOT NULL DEFAULT '',
-    created_at    TEXT NOT NULL
-);
-CREATE UNIQUE INDEX IF NOT EXISTS ux_attribute_values
-    ON attribute_values(entity, field, value);
+-- Значения атрибутов живут в общих таблицах attr_<код> (раздел 18).
+-- Отдельная таблица attribute_values больше не нужна: миграция v11 её удаляет.
 
 -- 13. Комплект техники ------------------------------------------------
 -- Аксессуар закреплён за системным блоком или ноутбуком: монитор, принтер,
@@ -406,10 +396,323 @@ CREATE INDEX IF NOT EXISTS ix_app_sessions_heartbeat
 -- 17. Версия схемы --------------------------------------------------------
 CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL);
 
--- 18. Нормализованный слой атрибутов ---------------------------------------
--- Таблицы attr_<код> (attr_model, attr_serial, attr_barcode, attr_ip,
--- attr_room…), применимость значений attr_applies, применимость статусов
--- status_applies и реестр полей attr_registry создаёт модуль db/attrs.py.
--- Причина: DDL повторяется для 15 атрибутов, и один источник текста не даёт
--- схеме разойтись с миграцией v10. Модуль вызывается при каждом запуске:
--- он создаёт таблицы и дописывает значения из записей.
+-- ============================================================
+-- 18. Нормализованный слой атрибутов
+--     Одна таблица на атрибут, общая для всех типов сущностей.
+--     SCD Type 2: valid_to IS NULL => актуальная версия.
+-- ============================================================
+
+CREATE TABLE IF NOT EXISTS entity_types (
+    code  TEXT PRIMARY KEY,
+    title TEXT NOT NULL
+);
+INSERT OR IGNORE INTO entity_types(code, title) VALUES
+    ('pc',        'ПК'),
+    ('laptop',    'Ноутбук'),
+    ('printer',   'Принтер'),
+    ('monitor',   'Монитор'),
+    ('phone',     'Телефон'),
+    ('user',      'Пользователь'),
+    ('workplace', 'Рабочее место');
+
+-- Применимость статусов к типам сущностей.
+CREATE TABLE IF NOT EXISTS status_applies (
+    status_id   INTEGER NOT NULL REFERENCES statuses(status_id) ON DELETE CASCADE,
+    entity_type TEXT    NOT NULL REFERENCES entity_types(code),
+    PRIMARY KEY (status_id, entity_type)
+);
+CREATE INDEX IF NOT EXISTS ix_status_applies_entity
+    ON status_applies(entity_type);
+
+CREATE TABLE IF NOT EXISTS attr_model (
+    id          INTEGER PRIMARY KEY,
+    value_text  TEXT NOT NULL,
+    valid_from  TEXT NOT NULL,
+    valid_to    TEXT,
+    created_by  TEXT,
+    comment     TEXT,
+    CHECK (valid_to IS NULL OR valid_to > valid_from),
+    CHECK (length(trim(value_text)) > 0)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_attr_model_current_value
+    ON attr_model(value_text) WHERE valid_to IS NULL;
+CREATE INDEX IF NOT EXISTS ix_attr_model_valid
+    ON attr_model(valid_from, valid_to);
+
+CREATE TABLE IF NOT EXISTS attr_inv_no (
+    id          INTEGER PRIMARY KEY,
+    value_text  TEXT NOT NULL,
+    valid_from  TEXT NOT NULL,
+    valid_to    TEXT,
+    created_by  TEXT,
+    comment     TEXT,
+    CHECK (valid_to IS NULL OR valid_to > valid_from),
+    CHECK (length(trim(value_text)) > 0)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_attr_inv_no_current_value
+    ON attr_inv_no(value_text) WHERE valid_to IS NULL;
+CREATE INDEX IF NOT EXISTS ix_attr_inv_no_valid
+    ON attr_inv_no(valid_from, valid_to);
+
+CREATE TABLE IF NOT EXISTS attr_serial (
+    id          INTEGER PRIMARY KEY,
+    value_text  TEXT NOT NULL,
+    valid_from  TEXT NOT NULL,
+    valid_to    TEXT,
+    created_by  TEXT,
+    comment     TEXT,
+    CHECK (valid_to IS NULL OR valid_to > valid_from),
+    CHECK (length(trim(value_text)) > 0)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_attr_serial_current_value
+    ON attr_serial(value_text) WHERE valid_to IS NULL;
+CREATE INDEX IF NOT EXISTS ix_attr_serial_valid
+    ON attr_serial(valid_from, valid_to);
+
+CREATE TABLE IF NOT EXISTS attr_barcode (
+    id          INTEGER PRIMARY KEY,
+    value_text  TEXT NOT NULL,
+    valid_from  TEXT NOT NULL,
+    valid_to    TEXT,
+    created_by  TEXT,
+    comment     TEXT,
+    CHECK (valid_to IS NULL OR valid_to > valid_from),
+    CHECK (length(trim(value_text)) > 0)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_attr_barcode_current_value
+    ON attr_barcode(value_text) WHERE valid_to IS NULL;
+CREATE INDEX IF NOT EXISTS ix_attr_barcode_valid
+    ON attr_barcode(valid_from, valid_to);
+
+CREATE TABLE IF NOT EXISTS attr_ip (
+    id          INTEGER PRIMARY KEY,
+    value_text  TEXT NOT NULL,
+    valid_from  TEXT NOT NULL,
+    valid_to    TEXT,
+    created_by  TEXT,
+    comment     TEXT,
+    CHECK (valid_to IS NULL OR valid_to > valid_from),
+    CHECK (length(trim(value_text)) > 0)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_attr_ip_current_value
+    ON attr_ip(value_text) WHERE valid_to IS NULL;
+CREATE INDEX IF NOT EXISTS ix_attr_ip_valid
+    ON attr_ip(valid_from, valid_to);
+
+CREATE TABLE IF NOT EXISTS attr_mac (
+    id          INTEGER PRIMARY KEY,
+    value_text  TEXT NOT NULL,
+    valid_from  TEXT NOT NULL,
+    valid_to    TEXT,
+    created_by  TEXT,
+    comment     TEXT,
+    CHECK (valid_to IS NULL OR valid_to > valid_from),
+    CHECK (length(trim(value_text)) > 0)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_attr_mac_current_value
+    ON attr_mac(value_text) WHERE valid_to IS NULL;
+CREATE INDEX IF NOT EXISTS ix_attr_mac_valid
+    ON attr_mac(valid_from, valid_to);
+
+CREATE TABLE IF NOT EXISTS attr_hostname (
+    id          INTEGER PRIMARY KEY,
+    value_text  TEXT NOT NULL,
+    valid_from  TEXT NOT NULL,
+    valid_to    TEXT,
+    created_by  TEXT,
+    comment     TEXT,
+    CHECK (valid_to IS NULL OR valid_to > valid_from),
+    CHECK (length(trim(value_text)) > 0)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_attr_hostname_current_value
+    ON attr_hostname(value_text) WHERE valid_to IS NULL;
+CREATE INDEX IF NOT EXISTS ix_attr_hostname_valid
+    ON attr_hostname(valid_from, valid_to);
+
+CREATE TABLE IF NOT EXISTS attr_imei (
+    id          INTEGER PRIMARY KEY,
+    value_text  TEXT NOT NULL,
+    valid_from  TEXT NOT NULL,
+    valid_to    TEXT,
+    created_by  TEXT,
+    comment     TEXT,
+    CHECK (valid_to IS NULL OR valid_to > valid_from),
+    CHECK (length(trim(value_text)) > 0)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_attr_imei_current_value
+    ON attr_imei(value_text) WHERE valid_to IS NULL;
+CREATE INDEX IF NOT EXISTS ix_attr_imei_valid
+    ON attr_imei(valid_from, valid_to);
+
+CREATE TABLE IF NOT EXISTS attr_phone_number (
+    id          INTEGER PRIMARY KEY,
+    value_text  TEXT NOT NULL,
+    valid_from  TEXT NOT NULL,
+    valid_to    TEXT,
+    created_by  TEXT,
+    comment     TEXT,
+    CHECK (valid_to IS NULL OR valid_to > valid_from),
+    CHECK (length(trim(value_text)) > 0)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_attr_phone_number_current_value
+    ON attr_phone_number(value_text) WHERE valid_to IS NULL;
+CREATE INDEX IF NOT EXISTS ix_attr_phone_number_valid
+    ON attr_phone_number(valid_from, valid_to);
+
+CREATE TABLE IF NOT EXISTS attr_login (
+    id          INTEGER PRIMARY KEY,
+    value_text  TEXT NOT NULL,
+    valid_from  TEXT NOT NULL,
+    valid_to    TEXT,
+    created_by  TEXT,
+    comment     TEXT,
+    CHECK (valid_to IS NULL OR valid_to > valid_from),
+    CHECK (length(trim(value_text)) > 0)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_attr_login_current_value
+    ON attr_login(value_text) WHERE valid_to IS NULL;
+CREATE INDEX IF NOT EXISTS ix_attr_login_valid
+    ON attr_login(valid_from, valid_to);
+
+CREATE TABLE IF NOT EXISTS attr_fio (
+    id          INTEGER PRIMARY KEY,
+    value_text  TEXT NOT NULL,
+    valid_from  TEXT NOT NULL,
+    valid_to    TEXT,
+    created_by  TEXT,
+    comment     TEXT,
+    CHECK (valid_to IS NULL OR valid_to > valid_from),
+    CHECK (length(trim(value_text)) > 0)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_attr_fio_current_value
+    ON attr_fio(value_text) WHERE valid_to IS NULL;
+CREATE INDEX IF NOT EXISTS ix_attr_fio_valid
+    ON attr_fio(valid_from, valid_to);
+
+CREATE TABLE IF NOT EXISTS attr_email (
+    id          INTEGER PRIMARY KEY,
+    value_text  TEXT NOT NULL,
+    valid_from  TEXT NOT NULL,
+    valid_to    TEXT,
+    created_by  TEXT,
+    comment     TEXT,
+    CHECK (valid_to IS NULL OR valid_to > valid_from),
+    CHECK (length(trim(value_text)) > 0)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_attr_email_current_value
+    ON attr_email(value_text) WHERE valid_to IS NULL;
+CREATE INDEX IF NOT EXISTS ix_attr_email_valid
+    ON attr_email(valid_from, valid_to);
+
+CREATE TABLE IF NOT EXISTS attr_workplace_code (
+    id          INTEGER PRIMARY KEY,
+    value_text  TEXT NOT NULL,
+    valid_from  TEXT NOT NULL,
+    valid_to    TEXT,
+    created_by  TEXT,
+    comment     TEXT,
+    CHECK (valid_to IS NULL OR valid_to > valid_from),
+    CHECK (length(trim(value_text)) > 0)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_attr_workplace_code_current_value
+    ON attr_workplace_code(value_text) WHERE valid_to IS NULL;
+CREATE INDEX IF NOT EXISTS ix_attr_workplace_code_valid
+    ON attr_workplace_code(valid_from, valid_to);
+
+CREATE TABLE IF NOT EXISTS attr_workplace_name (
+    id          INTEGER PRIMARY KEY,
+    value_text  TEXT NOT NULL,
+    valid_from  TEXT NOT NULL,
+    valid_to    TEXT,
+    created_by  TEXT,
+    comment     TEXT,
+    CHECK (valid_to IS NULL OR valid_to > valid_from),
+    CHECK (length(trim(value_text)) > 0)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_attr_workplace_name_current_value
+    ON attr_workplace_name(value_text) WHERE valid_to IS NULL;
+CREATE INDEX IF NOT EXISTS ix_attr_workplace_name_valid
+    ON attr_workplace_name(valid_from, valid_to);
+
+CREATE TABLE IF NOT EXISTS attr_room (
+    id          INTEGER PRIMARY KEY,
+    value_text  TEXT NOT NULL,
+    valid_from  TEXT NOT NULL,
+    valid_to    TEXT,
+    created_by  TEXT,
+    comment     TEXT,
+    CHECK (valid_to IS NULL OR valid_to > valid_from),
+    CHECK (length(trim(value_text)) > 0)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_attr_room_current_value
+    ON attr_room(value_text) WHERE valid_to IS NULL;
+CREATE INDEX IF NOT EXISTS ix_attr_room_valid
+    ON attr_room(valid_from, valid_to);
+
+-- Применимость значений атрибутов к типам сущностей.
+CREATE TABLE IF NOT EXISTS attr_applies (
+    attr_table  TEXT    NOT NULL,              -- 'attr_model'
+    attr_id     INTEGER NOT NULL,              -- attr_model.id
+    entity_type TEXT    NOT NULL REFERENCES entity_types(code),
+    PRIMARY KEY (attr_table, attr_id, entity_type)
+);
+CREATE INDEX IF NOT EXISTS ix_attr_applies_entity
+    ON attr_applies(entity_type, attr_table);
+CREATE INDEX IF NOT EXISTS ix_attr_applies_attr
+    ON attr_applies(attr_table, attr_id);
+
+-- Реестр атрибутов (UI / валидация). Применимость — в attr_applies.
+CREATE TABLE IF NOT EXISTS attr_registry (
+    attr_table   TEXT NOT NULL,
+    entity_type  TEXT NOT NULL REFERENCES entity_types(code),
+    column_name  TEXT NOT NULL,
+    title        TEXT NOT NULL,
+    data_type    TEXT NOT NULL,
+    is_required  INTEGER NOT NULL DEFAULT 0,
+    validator    TEXT,
+    sort_order   INTEGER NOT NULL DEFAULT 100,
+    PRIMARY KEY (attr_table, entity_type)
+);
+
+INSERT OR IGNORE INTO attr_registry(attr_table, entity_type, column_name, title, data_type, is_required, validator, sort_order) VALUES
+    ('attr_inv_no',        'pc',        'inv_no_attr_id',   'Инв. номер',   'text',  1, 'inv_no',  10),
+    ('attr_serial',        'pc',        'serial_attr_id',   'Серийный',     'text',  1, 'serial',  20),
+    ('attr_model',         'pc',        'model_attr_id',    'Модель',       'text',  1, NULL,      30),
+    ('attr_barcode',       'pc',        'barcode_attr_id',  'Штрихкод',     'text',  0, NULL,      40),
+    ('attr_ip',            'pc',        'ip_attr_id',       'IP',           'ip',    0, 'ip',      50),
+    ('attr_mac',           'pc',        'mac_attr_id',      'MAC',          'mac',   0, 'mac',     60),
+    ('attr_hostname',      'pc',        'hostname_attr_id', 'Hostname',     'text',  0, NULL,      70),
+
+    ('attr_inv_no',        'laptop',    'inv_no_attr_id',   'Инв. номер',   'text',  1, 'inv_no',  10),
+    ('attr_serial',        'laptop',    'serial_attr_id',   'Серийный',     'text',  1, 'serial',  20),
+    ('attr_model',         'laptop',    'model_attr_id',    'Модель',       'text',  1, NULL,      30),
+    ('attr_barcode',       'laptop',    'barcode_attr_id',  'Штрихкод',     'text',  0, NULL,      40),
+    ('attr_ip',            'laptop',    'ip_attr_id',       'IP',           'ip',    0, 'ip',      50),
+    ('attr_mac',           'laptop',    'mac_attr_id',      'MAC',          'mac',   0, 'mac',     60),
+    ('attr_hostname',      'laptop',    'hostname_attr_id', 'Hostname',     'text',  0, NULL,      70),
+
+    ('attr_inv_no',        'printer',   'inv_no_attr_id',   'Инв. номер',   'text',  1, 'inv_no',  10),
+    ('attr_serial',        'printer',   'serial_attr_id',   'Серийный',     'text',  1, 'serial',  20),
+    ('attr_model',         'printer',   'model_attr_id',    'Модель',       'text',  1, NULL,      30),
+    ('attr_barcode',       'printer',   'barcode_attr_id',  'Штрихкод',     'text',  0, NULL,      40),
+    ('attr_ip',            'printer',   'ip_attr_id',       'IP',           'ip',    0, 'ip',      50),
+    ('attr_mac',           'printer',   'mac_attr_id',      'MAC',          'mac',   0, 'mac',     60),
+
+    ('attr_inv_no',        'monitor',   'inv_no_attr_id',   'Инв. номер',   'text',  1, 'inv_no',  10),
+    ('attr_serial',        'monitor',   'serial_attr_id',   'Серийный',     'text',  1, 'serial',  20),
+    ('attr_model',         'monitor',   'model_attr_id',    'Модель',       'text',  1, NULL,      30),
+    ('attr_barcode',       'monitor',   'barcode_attr_id',  'Штрихкод',     'text',  0, NULL,      40),
+
+    ('attr_serial',        'phone',     'serial_attr_id',   'Серийный',     'text',  0, 'serial',  10),
+    ('attr_model',         'phone',     'model_attr_id',    'Модель',       'text',  1, NULL,      20),
+    ('attr_imei',          'phone',     'imei_attr_id',     'IMEI',         'imei',  1, 'imei',    30),
+    ('attr_phone_number',  'phone',     'phone_attr_id',    'Номер',        'phone', 0, 'phone',   40),
+
+    ('attr_login',         'user',      'login_attr_id',    'Логин',        'text',  1, 'login',   10),
+    ('attr_fio',           'user',      'fio_attr_id',      'ФИО',          'text',  1, NULL,      20),
+    ('attr_email',         'user',      'email_attr_id',    'Email',        'email', 0, 'email',   30),
+    ('attr_phone_number',  'user',      'phone_attr_id',    'Телефон',      'phone', 0, 'phone',   40),
+
+    ('attr_workplace_code','workplace', 'code_attr_id',     'Код',          'text',  1, 'wp_code', 10),
+    ('attr_workplace_name','workplace', 'name_attr_id',     'Наименование', 'text',  1, NULL,      20),
+    ('attr_room',          'workplace', 'room_attr_id',     'Помещение',    'text',  0, NULL,      30);

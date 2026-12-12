@@ -48,7 +48,6 @@ REQUIRED_TABLES = (
     "user_equipment",
     "audit_log",
     "statuses",
-    "attribute_values",
     "entity_types",
     "attr_model",
     "attr_serial",
