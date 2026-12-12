@@ -1,10 +1,11 @@
 """
 Выдача техники пользователю.
 
-Пользователь выбирается из справочника выпадающим списком, тип техники —
-из перечня, устройство — из актуальных устройств этого типа. Одно и то же
-устройство можно выдать нескольким пользователям (сетевой принтер);
-повторная выдача тому же человеку запрещена.
+Пользователь выбирается из справочника выпадающим списком, рабочее место —
+из актуальных РМ, тип техники — из перечня, устройство — из актуальных
+устройств этого типа. Одно и то же устройство можно выдать нескольким
+пользователям (сетевой принтер); повторная выдача тому же человеку
+запрещена. Если выбрано рабочее место, устройство сразу ставится на него.
 """
 from __future__ import annotations
 
@@ -59,6 +60,11 @@ class AssignmentDialog(QDialog):
             if index >= 0:
                 self.user_combo.setCurrentIndex(index)
 
+        self.workplace_combo = QComboBox(self)
+        self.workplace_combo.addItem("— без рабочего места —", "")
+        for value, label in services.workplaces.choices():
+            self.workplace_combo.addItem(label, value)
+
         self.type_combo = QComboBox(self)
         for value, label in equipment_options():
             self.type_combo.addItem(label, value)
@@ -77,6 +83,7 @@ class AssignmentDialog(QDialog):
         self.comment_edit.setPlaceholderText("Необязательный комментарий")
 
         form.addRow("Пользователь", self.user_combo)
+        form.addRow("Рабочее место", self.workplace_combo)
         form.addRow("Тип техники", self.type_combo)
         form.addRow("Устройство", self.device_combo)
         form.addRow("Роль", self.relation_combo)
@@ -100,6 +107,7 @@ class AssignmentDialog(QDialog):
         layout.addWidget(buttons)
 
         self.type_combo.currentIndexChanged.connect(self._refresh_devices)
+        self.device_combo.currentIndexChanged.connect(self._show_current_place)
         if not services.users.choices():
             self.hint.setText(
                 "Справочник пользователей пуст: сначала добавьте пользователя "
@@ -123,6 +131,19 @@ class AssignmentDialog(QDialog):
             index = self.device_combo.findData(self._preset_no)
             if index >= 0:
                 self.device_combo.setCurrentIndex(index)
+        self._show_current_place()
+
+    def _show_current_place(self) -> None:
+        """Подставляет текущее рабочее место устройства в список."""
+        number = str(self.device_combo.currentData() or "")
+        if not number:
+            return
+        owner = self.services.links.owner_of(self._equipment_type(), number)
+        if not owner:
+            return
+        index = self.workplace_combo.findData(str(owner.get("workplace_code") or ""))
+        if index >= 0:
+            self.workplace_combo.setCurrentIndex(index)
 
     def _save(self) -> None:
         """Выдаёт технику; при ошибке диалог остаётся открытым."""
@@ -138,16 +159,37 @@ class AssignmentDialog(QDialog):
                 self, "Выдача", "Выберите устройство для выдачи."
             )
             return
+        equipment_type = self._equipment_type()
+        workplace = str(self.workplace_combo.currentData() or "")
+        owner = self.services.links.owner_of(equipment_type, str(number))
+        if workplace and owner and str(owner.get("workplace_code")) != workplace:
+            QMessageBox.warning(
+                self,
+                "Рабочее место занято",
+                f"Устройство уже стоит на РМ {owner.get('workplace_code')}. "
+                "Снимите его с этого РМ или выберите это РМ в списке.",
+            )
+            return
+        placed = False
         try:
+            if workplace and not owner:
+                self.services.links.attach(
+                    workplace, equipment_type, str(number), "", self.services.user
+                )
+                placed = True
             self.services.assignments.attach(
                 str(login),
-                self._equipment_type(),
+                equipment_type,
                 str(number),
                 str(self.relation_combo.currentData() or "owner"),
                 self.comment_edit.text().strip(),
                 self.services.user,
             )
         except CmdbError as exc:
+            if placed:
+                self.services.links.detach(
+                    workplace, equipment_type, str(number), self.services.user
+                )
             QMessageBox.warning(self, "Не удалось выдать", str(exc))
             return
         self.accept()

@@ -63,6 +63,15 @@ class WorkplaceService:
     def list_keys(self) -> list[str]:
         return self.repo.list_keys()
 
+    def choices(self) -> list[tuple[str, str]]:
+        """Пары (код, подпись) для выпадающего списка рабочих мест."""
+        result: list[tuple[str, str]] = []
+        for row in self.repo.list_current("", "", None):
+            code = str(row["code"])
+            location = str(row.get("location") or "").strip()
+            result.append((code, f"{code} — {location}" if location else code))
+        return result
+
     # --- карточка -----------------------------------------------------
     def card(self, business_key: str) -> dict | None:
         """Карточка РМ: реквизиты, ответственный, техника."""
