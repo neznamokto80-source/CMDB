@@ -21,6 +21,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Iterator, Sequence
 
+from db.attrs import ensure_attribute_layer
 from db.migrations import (
     SCHEMA_VERSION,
     apply_migrations,
@@ -48,6 +49,14 @@ REQUIRED_TABLES = (
     "audit_log",
     "statuses",
     "attribute_values",
+    "entity_types",
+    "attr_model",
+    "attr_serial",
+    "attr_inv_no",
+    "attr_barcode",
+    "attr_applies",
+    "status_applies",
+    "attr_registry",
     "schema_version",
 )
 REQUIRED_VIEWS = (
@@ -242,6 +251,17 @@ def ensure_database(
         applied = apply_migrations(conn)
         if applied:
             logger.info("Миграции схемы применены: %s", applied)
+        # 2.1. Слой атрибутов: дописываем значения из записей при каждом
+        # запуске, чтобы справочники совпадали с базой.
+        try:
+            counts = ensure_attribute_layer(conn)
+            logger.info(
+                "Слой атрибутов обновлён: %s",
+                {key: value for key, value in counts.items() if value},
+            )
+        except sqlite3.Error:
+            logger.exception("Слой атрибутов не обновлён")
+            raise
         # 3. Представления — только после миграций.
         conn.executescript(schema_views_sql())
 

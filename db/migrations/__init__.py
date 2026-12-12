@@ -13,6 +13,9 @@
 Версия 8 — комплект техники: аксессуары закрепляются за системным блоком.
 Версия 9 — склад и гарантия в реквизитах техники, журнал обслуживания,
 инвентаризация (сессии и отметки проверки), список активных пользователей.
+Версия 10 — нормализованный слой атрибутов: таблица attr_<код> на каждый
+атрибут, применимость значений (attr_applies) и статусов (status_applies),
+реестр полей attr_registry. Данные переносятся автоматически при запуске.
 
 Каждый шаг — либо SQL-текст, либо функция(conn). Функции нужны там, где
 решение зависит от состояния БД: добавить колонку только при её отсутствии,
@@ -26,7 +29,7 @@ from typing import Callable
 
 logger = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 9
+SCHEMA_VERSION = 10
 
 
 def current_version(conn: sqlite3.Connection) -> int:
@@ -491,6 +494,19 @@ CREATE INDEX IF NOT EXISTS ix_app_sessions_heartbeat
 """
 
 
+def _migrate_v10(conn: sqlite3.Connection) -> None:
+    """Слой атрибутов: таблицы, реестр полей и применимость.
+
+    Значения из колонок сущностей переносит `db.attrs.ensure_attribute_layer`
+    при каждом запуске: она дописывает только новые значения.
+    """
+    from db.attrs import create_schema, refresh_registry, refresh_status_applies
+
+    create_schema(conn)
+    refresh_registry(conn)
+    refresh_status_applies(conn)
+
+
 MIGRATIONS: dict[int, str | Callable[[sqlite3.Connection], None]] = {
     2: _migrate_v2,
     3: _SCHEMA_V3_STATUSES,
@@ -500,6 +516,7 @@ MIGRATIONS: dict[int, str | Callable[[sqlite3.Connection], None]] = {
     7: _migrate_v7,
     8: _SCHEMA_V8_KIT,
     9: _migrate_v9,
+    10: _migrate_v10,
 }
 
 

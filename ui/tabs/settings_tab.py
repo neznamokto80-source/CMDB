@@ -28,12 +28,8 @@ from PyQt5.QtWidgets import (
 
 from utils.access import ROLES, normalize_role
 from utils.fields import ENTITY_LABELS
-from utils.numbering import (
-    NUMBERING_ENTITIES,
-    normalize_prefix,
-    number_prefix,
-    prefix_is_valid,
-)
+from ui.dialogs.prefix_dialog import PrefixDialog
+from utils.numbering import NUMBERING_ENTITIES, number_prefix
 from utils.testdb import default_test_db_path
 
 
@@ -47,7 +43,6 @@ class SettingsTab(QWidget):
         super().__init__(parent)
         self.services = services
         self.config = config
-        self._prefix_edits: dict[str, QLineEdit] = {}
         self._build_ui()
         self.refresh()
 
@@ -111,25 +106,15 @@ class SettingsTab(QWidget):
         return group
 
     def _build_numbering_group(self) -> QGroupBox:
-        """Префиксы номеров новых записей по разделам."""
+        """Префиксы номеров: сводка и отдельное окно заполнения."""
         group = QGroupBox("Префиксы номеров")
         layout = QVBoxLayout(group)
         layout.setContentsMargins(16, 12, 16, 12)
         layout.setSpacing(8)
 
-        form = QFormLayout()
-        form.setSpacing(8)
-        for entity in NUMBERING_ENTITIES:
-            edit = QLineEdit()
-            edit.setPlaceholderText("например: PC-")
-            edit.setMaxLength(16)
-            edit.setToolTip(
-                "Префикс подставляется в номер новой записи. Номер после "
-                "него система выдаёт сама — следующий свободный."
-            )
-            self._prefix_edits[entity] = edit
-            form.addRow(ENTITY_LABELS[entity], edit)
-        layout.addLayout(form)
+        self.numbering_summary = QLabel("")
+        self.numbering_summary.setWordWrap(True)
+        layout.addWidget(self.numbering_summary)
 
         hint = QLabel(
             "Пример: префикс «PC-» даёт номер PC-0001, затем PC-0002. "
@@ -140,10 +125,11 @@ class SettingsTab(QWidget):
         layout.addWidget(hint)
 
         actions = QHBoxLayout()
-        save_button = QPushButton("Сохранить префиксы")
-        save_button.setObjectName("primary")
-        save_button.clicked.connect(self.save_prefixes)
-        actions.addWidget(save_button)
+        edit_button = QPushButton("Заполнить префиксы…")
+        edit_button.setObjectName("primary")
+        edit_button.setToolTip("Открыть окно с полями префиксов")
+        edit_button.clicked.connect(self.edit_prefixes)
+        actions.addWidget(edit_button)
         self.numbering_hint = QLabel("")
         self.numbering_hint.setObjectName("hint")
         actions.addWidget(self.numbering_hint, 1)
@@ -293,8 +279,7 @@ class SettingsTab(QWidget):
         """Показывает сохранённые значения."""
         self.path_edit.setText(str(self.config.db_path))
         self.database_hint.setText(f"Сейчас открыта база: {self.services.database.path}")
-        for entity, edit in self._prefix_edits.items():
-            edit.setText(number_prefix(self.config, entity))
+        self._show_prefix_summary()
         self.backup_dir_edit.setText(str(self.config.value("database", "backup_dir", "data/backup")))
         self.backup_keep_edit.setText(str(self.config.backup_keep))
         self.backup_on_start_box.setChecked(bool(self.config.backup_on_start))
@@ -312,28 +297,20 @@ class SettingsTab(QWidget):
         self.backup_hint.setText("")
         self.import_export_hint.setText("")
 
-    def save_prefixes(self) -> bool:
-        """Проверяет и сохраняет префиксы. False — есть ошибка."""
-        for entity, edit in self._prefix_edits.items():
-            text = normalize_prefix(edit.text())
-            if not prefix_is_valid(text):
-                QMessageBox.warning(
-                    self,
-                    "Проверьте настройки",
-                    f"{ENTITY_LABELS[entity]}: в префиксе допустимы буквы, "
-                    "цифры, точка, косая черта и дефис (до 16 символов).",
-                )
-                edit.setFocus()
-                return False
-        for entity, edit in self._prefix_edits.items():
-            self.config.set("numbering", entity, normalize_prefix(edit.text()))
-        try:
-            self.config.save()
-        except OSError as exc:
-            QMessageBox.warning(
-                self, "Настройки", f"Не удалось сохранить настройку:\n{exc}"
-            )
+    def _show_prefix_summary(self) -> None:
+        """Показывает текущие префиксы одной строкой."""
+        parts = [
+            f"{ENTITY_LABELS[entity]} — {number_prefix(self.config, entity)}"
+            for entity in NUMBERING_ENTITIES
+        ]
+        self.numbering_summary.setText("Сейчас: " + "; ".join(parts) + ".")
+
+    def edit_prefixes(self) -> bool:
+        """Открывает окно заполнения префиксов. False — окно закрыто без сохранения."""
+        dialog = PrefixDialog(self.config, self)
+        if not dialog.exec_():
             return False
+        self._show_prefix_summary()
         self.numbering_hint.setText("Префиксы сохранены.")
         return True
 

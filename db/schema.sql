@@ -405,3 +405,11 @@ CREATE INDEX IF NOT EXISTS ix_app_sessions_heartbeat
 
 -- 17. Версия схемы --------------------------------------------------------
 CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL);
+
+-- 18. Нормализованный слой атрибутов ---------------------------------------
+-- Таблицы attr_<код> (attr_model, attr_serial, attr_barcode, attr_ip,
+-- attr_room…), применимость значений attr_applies, применимость статусов
+-- status_applies и реестр полей attr_registry создаёт модуль db/attrs.py.
+-- Причина: DDL повторяется для 15 атрибутов, и один источник текста не даёт
+-- схеме разойтись с миграцией v10. Модуль вызывается при каждом запуске:
+-- он создаёт таблицы и дописывает значения из записей.
