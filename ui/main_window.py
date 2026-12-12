@@ -12,7 +12,7 @@ import logging
 import sys
 from pathlib import Path
 
-from PyQt5.QtCore import QProcess, QSettings, Qt
+from PyQt5.QtCore import QProcess, QSettings, QTimer, Qt
 from PyQt5.QtGui import QKeySequence
 from PyQt5.QtWidgets import (
     QAction,
@@ -32,6 +32,7 @@ from PyQt5.QtWidgets import (
 from gui.version import APP_NAME, app_title
 from services import AppServices
 from ui import style
+from ui.dialogs.access_dialog import AccessDialog
 from ui.dialogs.database_dialog import DatabaseDialog
 from ui.dialogs.help_dialog import HelpDialog
 from ui.dialogs.import_dialog import ImportDialog
@@ -39,11 +40,13 @@ from ui.tabs.assignments_tab import AssignmentsTab
 from ui.tabs.audit_tab import AuditTab
 from ui.tabs.computers_tab import ComputersTab
 from ui.tabs.laptops_tab import LaptopsTab
+from ui.tabs.inventory_tab import InventoryTab
 from ui.tabs.links_tab import LinksTab
 from ui.tabs.monitors_tab import MonitorsTab
 from ui.tabs.phones_tab import PhonesTab
 from ui.tabs.printers_tab import PrintersTab
 from ui.tabs.quality_tab import QualityTab
+from ui.tabs.reports_tab import ReportsTab
 from ui.tabs.search_tab import SearchTab
 from ui.tabs.settings_tab import SettingsTab
 from ui.tabs.statuses_tab import StatusesTab
@@ -86,6 +89,29 @@ class MainWindow(QMainWindow):
             self.restoreGeometry(geometry)
 
         self.refresh_counts()
+        self._start_session_timer()
+
+    def _start_session_timer(self) -> None:
+        """Отметка работы: кто ещё открыл базу и кто давно не отвечает."""
+        try:
+            self.services.sessions.start()
+        except Exception:  # noqa: BLE001 - отметка не должна мешать запуску
+            logger.warning("Не удалось отметить начало работы", exc_info=True)
+        self.session_timer = QTimer(self)
+        self.session_timer.setInterval(60_000)
+        self.session_timer.timeout.connect(self._heartbeat)
+        self.session_timer.start()
+
+    def _heartbeat(self) -> None:
+        """Обновляет отметку и подсказывает о других пользователях."""
+        try:
+            self.services.sessions.heartbeat()
+            others = self.services.sessions.others()
+        except Exception:  # noqa: BLE001
+            return
+        if others:
+            names = ", ".join(sorted({str(item["user_login"]) for item in others}))
+            self.status.flash(f"С базой работают: {names}")
 
     # ------------------------------------------------------------------ #
     #  Построение окна
@@ -127,6 +153,8 @@ class MainWindow(QMainWindow):
         self.audit_tab = AuditTab(self.services, self.config, self)
         self.quality_tab = QualityTab(self.services, self.config, self)
         self.values_tab = ValuesTab(self.services, self.config, self)
+        self.inventory_tab = InventoryTab(self.services, self.config, self)
+        self.reports_tab = ReportsTab(self.services, self.config, self)
         self.settings_tab = SettingsTab(self.services, self.config, self)
         self.settings_tab.databaseChangeRequested.connect(
             self._on_database_change_requested
@@ -153,6 +181,8 @@ class MainWindow(QMainWindow):
             (self.phones_tab, "Телефоны"),
             (self.assignments_tab, "Выдача"),
             (self.links_tab, "Размещение"),
+            (self.inventory_tab, "Инвентаризация"),
+            (self.reports_tab, "Отчёты"),
         )
         reference_sections = (
             (self.users_tab, "Пользователи"),
@@ -225,10 +255,19 @@ class MainWindow(QMainWindow):
         export_action.triggered.connect(self._export_current)
         file_menu.addAction(export_action)
 
-        import_action = QAction("Импорт из CSV, Excel или ODS…", self)
-        import_action.setShortcut(QKeySequence("Ctrl+I"))
-        import_action.triggered.connect(self.open_import)
-        file_menu.addAction(import_action)
+        self.import_action = QAction("Импорт из CSV, Excel или ODS…", self)
+        self.import_action.setShortcut(QKeySequence("Ctrl+I"))
+        self.import_action.triggered.connect(self.open_import)
+        file_menu.addAction(self.import_action)
+
+        self.transfer_action = QAction("Увольнение и перевод сотрудника…", self)
+        self.transfer_action.setShortcut(QKeySequence("Ctrl+T"))
+        self.transfer_action.triggered.connect(self.open_transfer)
+        file_menu.addAction(self.transfer_action)
+
+        access_action = QAction("Пользователь и роль…", self)
+        access_action.triggered.connect(self.open_access)
+        file_menu.addAction(access_action)
 
         export_all_action = QAction("Экспорт всей базы в Excel…", self)
         export_all_action.triggered.connect(self.export_all_excel)
@@ -259,6 +298,11 @@ class MainWindow(QMainWindow):
         find_action.triggered.connect(self._focus_search)
         view_menu.addAction(find_action)
 
+        scan_action = QAction("Сканировать код (QR, штрихкод)", self)
+        scan_action.setShortcut(QKeySequence("Ctrl+L"))
+        scan_action.triggered.connect(self.focus_scan)
+        view_menu.addAction(scan_action)
+
         view_menu.addSeparator()
         theme_menu = view_menu.addMenu("Тема")
         self.theme_group = QActionGroup(self)
@@ -288,6 +332,7 @@ class MainWindow(QMainWindow):
             self.services.database.path, self.services.database.schema_version()
         )
         self.status.set_user(self.services.user)
+        self.apply_roles()
 
     # ------------------------------------------------------------------ #
     #  Навигация
@@ -418,6 +463,8 @@ class MainWindow(QMainWindow):
         self.audit_tab.refresh()
         self.quality_tab.refresh()
         self.values_tab.refresh()
+        self.inventory_tab.refresh()
+        self.reports_tab.refresh()
         self.settings_tab.refresh()
         self.refresh_counts()
         self.status.flash("Данные обновлены")
@@ -477,6 +524,70 @@ class MainWindow(QMainWindow):
         self.show_section(tab)
         tab.refresh()
         tab.open_card(key)
+
+    # ------------------------------------------------------------------ #
+    #  Роль пользователя
+    # ------------------------------------------------------------------ #
+    def open_access(self) -> None:
+        """Имя пользователя и роль: автор правок и доступные действия."""
+        dialog = AccessDialog(self.config, self)
+        if dialog.exec_() != QDialog.Accepted:
+            return
+        user, role = dialog.values()
+        self.config.set("user", "current_user", user)
+        self.config.set("access", "role", role)
+        try:
+            self.config.save()
+        except OSError as exc:
+            QMessageBox.warning(self, "Доступ", f"Не удалось сохранить:\n{exc}")
+            return
+        self.services.user = user or self.services.user
+        self.status.set_user(self.services.user)
+        self.apply_roles()
+        self.status.flash("Роль применена. Для полного действия перезапустите программу.")
+
+    def apply_roles(self) -> None:
+        """Скрывает действия, недоступные текущей роли."""
+        editable = bool(getattr(self.services, "can_edit", True))
+        admin = bool(getattr(self.services, "can_admin", True))
+        for tab in self.entity_tabs:
+            apply = getattr(tab, "apply_role", None)
+            if callable(apply):
+                apply()
+        if hasattr(self, "import_action"):
+            self.import_action.setEnabled(editable)
+        if hasattr(self, "transfer_action"):
+            self.transfer_action.setEnabled(editable)
+        inventory_role = getattr(self.inventory_tab, "apply_role", None)
+        if callable(inventory_role):
+            inventory_role()
+        for widget in (self.statuses_tab, self.values_tab, self.settings_tab):
+            index = self.stack.indexOf(widget)
+            item = self._nav_items.get(index)
+            if item is not None:
+                item.setDisabled(not admin)
+        self.status.flash(
+            f"Роль: {self.services.role}. Правка записей: {'да' if editable else 'нет'}."
+        )
+
+    # ------------------------------------------------------------------ #
+    #  Сканирование и передача дел
+    # ------------------------------------------------------------------ #
+    def focus_scan(self) -> None:
+        """Ctrl+L: поле сканера на вкладке «Поиск»."""
+        self.show_section(self.search_tab)
+        self.search_tab.focus_scan()
+
+    def open_transfer(self) -> None:
+        """Увольнение и перевод сотрудника."""
+        if not getattr(self.services, "can_edit", True):
+            QMessageBox.information(self, "Доступ", "Роль не даёт права на правку.")
+            return
+        from ui.dialogs.transfer_dialog import TransferDialog
+
+        dialog = TransferDialog(self.services, "", self)
+        dialog.exec_()
+        self.refresh_all()
 
     def _focus_search(self) -> None:
         """Ctrl+F: фокус на фильтре текущего раздела."""
@@ -616,6 +727,10 @@ class MainWindow(QMainWindow):
     #  Завершение
     # ------------------------------------------------------------------ #
     def closeEvent(self, event) -> None:  # noqa: N802 - имя из Qt
-        """Сохраняет геометрию окна."""
+        """Сохраняет геометрию окна и снимает отметку работы."""
         self.settings.setValue("window/geometry", self.saveGeometry())
+        try:
+            self.services.sessions.stop()
+        except Exception:  # noqa: BLE001 - закрытие не должно падать
+            logger.warning("Не удалось снять отметку работы", exc_info=True)
         super().closeEvent(event)

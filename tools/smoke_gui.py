@@ -213,10 +213,61 @@ def main() -> int:
     count = export_csv(csv_path, columns, rows, ";", "utf-8-sig")
     print("CSV:", count, "строк →", csv_path)
 
-    # Проверки.
-    # 9 разделов + группа «Справочники» + 3 последних пункта.
-    assert window.nav.topLevelItemCount() == 13, "ожидалось 13 пунктов меню"
-    assert window.stack.count() == 15, "ожидалось 15 страниц навигации"
+    # Новые возможности 2.7.0.
+    from services.report_service import REPORTS  # noqa: E402
+    from utils.documents import build_record_document  # noqa: E402
+
+    window.inventory_tab.refresh()
+    window.reports_tab.refresh()
+    for key, _title in REPORTS:
+        report = services.reports.build(key, 30)
+        assert "rows" in report
+    print("Отчёты: построено", len(REPORTS))
+
+    session = services.inventory.start("Смоук-проверка", "")
+    expected = services.inventory.expected(session)
+    assert expected, "в списке инвентаризации должна быть техника"
+    number = str(expected[0]["inventory_no"])
+    found = services.inventory.mark_by_code(session, number)
+    assert found and services.inventory.totals(session)["ok"] >= 1
+    services.inventory.close(session)
+    print("Инвентаризация: отмечено", found["equipment_no"])
+
+    services.maintenance.add(
+        "pc", number if number.startswith("PC") else "PC-0001",
+        "12.12.2026", "repair", "Смоук-ремонт", 150, "demo",
+    )
+    jobs = services.maintenance.jobs(
+        "pc", number if number.startswith("PC") else "PC-0001"
+    )
+    assert jobs, "журнал обслуживания должен содержать запись"
+    print("Обслуживание: записей", len(jobs), "| гарантия:", len(services.maintenance.warranty_due(30)))
+
+    # Справочники: у каждого атрибута своя таблица.
+    names = [item["table_name"] for item in services.values_dict.repo.registry()]
+    assert len(names) == len(set(names)) and len(names) > 50
+    services.computers.repo.remember_value("model", "Смоук-модель", "demo")
+    assert any(
+        item["value"] == "Смоук-модель"
+        for item in services.computers.repo.known_values("model", 1000)
+    ), "значение справочника должно попасть в подсказки"
+    print("Справочников атрибутов:", len(names))
+
+    name, page = build_record_document(services, "users", "user001")
+    assert "Акт приёма-передачи" in page
+    name, page = build_record_document(services, "computers", number if number.startswith("PC") else "PC-0001")
+    assert "Паспорт техники" in page
+    print("Документы: собраны акт и паспорт")
+
+    target = services.users.list_current()[0]["login"]
+    summary = services.transfer.run(target, mode="storage", status="fired", author="demo")
+    print("Передача дел:", summary["devices"], "техники,", summary["workplaces"], "РМ")
+    assert not summary["errors"]
+
+    # Проверки навигации.
+    # 11 разделов + группа «Справочники» + 3 последних пункта.
+    assert window.nav.topLevelItemCount() == 15, "ожидалось 15 пунктов меню"
+    assert window.stack.count() == 17, "ожидалось 17 страниц навигации"
     assert window.workplaces_tab.model.rowCount() == 40
     assert window.users_tab.model.rowCount() == 22
     assert window.links_tab.model.rowCount() >= 100
@@ -239,6 +290,13 @@ def main() -> int:
     pump(app)
     import_dialog.path = import_path
     import_dialog.path_label.setText(str(import_path))
+    # Лист читается без диалога выбора файла: подставляем его напрямую.
+    from utils.importer import read_sheets  # noqa: E402
+
+    import_dialog.sheets = read_sheets(import_path)
+    import_dialog.sheet_combo.clear()
+    for sheet_index, (sheet_title, sheet_rows) in enumerate(import_dialog.sheets):
+        import_dialog.sheet_combo.addItem(sheet_title or "Лист 1", sheet_index)
     import_dialog._reload()
     good = sum(1 for row in import_dialog.rows if row.ok)
     bad = len(import_dialog.rows) - good

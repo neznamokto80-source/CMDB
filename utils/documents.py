@@ -1,0 +1,365 @@
+"""
+Документы для печати: акт приёма-передачи, паспорт техники, лист РМ.
+
+Печать идёт через браузер, как у наклеек: приложение пишет HTML-файл и
+открывает его. Так документ печатается на любом принтере без настройки
+страниц в программе, а подписи и дата ставятся на бумаге.
+"""
+from __future__ import annotations
+
+import html
+from datetime import datetime
+from pathlib import Path
+
+#: Общее оформление печатной страницы.
+_STYLE = """
+  body { font-family: Arial, sans-serif; margin: 24px; color: #111; }
+  h1 { font-size: 18px; margin: 0 0 4px; }
+  h2 { font-size: 14px; margin: 18px 0 6px; }
+  .sub { color: #555; margin-bottom: 16px; font-size: 12px; }
+  table { border-collapse: collapse; width: 100%; font-size: 12px; }
+  th, td { border: 1px solid #888; padding: 5px 7px; text-align: left; vertical-align: top; }
+  th { background: #eee; }
+  .pairs td:first-child { width: 30%; background: #f6f6f6; }
+  .sign { margin-top: 36px; display: flex; gap: 40px; font-size: 13px; }
+  .sign div { flex: 1; border-top: 1px solid #333; padding-top: 6px; }
+  .muted { color: #666; }
+  @media print { body { margin: 10mm; } }
+"""
+
+
+def _esc(value) -> str:
+    """Экранирует текст для HTML."""
+    if value is None:
+        return ""
+    return html.escape(str(value))
+
+
+def _pairs(rows: list[tuple[str, object]]) -> str:
+    """Таблица «поле — значение»."""
+    body = "".join(
+        f"<tr><td>{_esc(caption)}</td><td>{_esc(value) if value else '—'}</td></tr>"
+        for caption, value in rows
+    )
+    return f'<table class="pairs">{body}</table>'
+
+
+def _table(headers: list[str], rows: list[list]) -> str:
+    """Обычная таблица с заголовком."""
+    head = "".join(f"<th>{_esc(title)}</th>" for title in headers)
+    body = "".join(
+        "<tr>" + "".join(f"<td>{_esc(cell)}</td>" for cell in row) + "</tr>"
+        for row in rows
+    )
+    return f"<table><tr>{head}</tr>{body}</table>"
+
+
+def _page(title: str, subtitle: str, parts: list[str]) -> str:
+    """Собирает страницу документа."""
+    body = "\n".join(parts)
+    return f"""<!DOCTYPE html>
+<html lang="ru"><head><meta charset="utf-8">
+<title>{_esc(title)}</title><style>{_STYLE}</style></head>
+<body><h1>{_esc(title)}</h1>
+<div class="sub">{_esc(subtitle)}</div>
+{body}
+</body></html>
+"""
+
+
+def _today() -> str:
+    """Дата документа."""
+    return datetime.now().strftime("%d.%m.%Y")
+
+
+def transfer_act(
+    person: dict,
+    devices: list[dict],
+    issuer: str = "",
+    note: str = "",
+    date_text: str = "",
+) -> str:
+    """Акт приёма-передачи техники: сотрудник и список устройств."""
+    fio = str(person.get("fio") or person.get("login") or "")
+    rows = [
+        [
+            index,
+            item.get("type_label") or item.get("equipment_type"),
+            item.get("equipment_no"),
+            item.get("model") or "",
+            item.get("serial_no") or "",
+            item.get("workplace_code") or "",
+        ]
+        for index, item in enumerate(devices, start=1)
+    ]
+    parts = [
+        _pairs(
+            [
+                ("Сотрудник", f"{fio} ({person.get('login') or ''})"),
+                ("Подразделение", person.get("department")),
+                ("Должность", person.get("position")),
+                ("Кабинет", person.get("cabinet")),
+                ("Дата", date_text or _today()),
+            ]
+        ),
+        "<h2>Передана техника</h2>",
+        _table(
+            ["№", "Тип", "Инвентарный №", "Модель", "Серийный №", "Рабочее место"],
+            rows,
+        ),
+    ]
+    if note:
+        parts.append(f"<h2>Примечание</h2><p>{_esc(note)}</p>")
+    parts.append(
+        '<div class="sign"><div>Сдал (ИТ-отдел): '
+        f"{_esc(issuer)}</div><div>Принял: {_esc(fio)}</div></div>"
+    )
+    return _page(
+        "Акт приёма-передачи техники",
+        f"Передача оборудования сотруднику {fio}",
+        parts,
+    )
+
+
+def workplace_act(
+    workplace: dict,
+    devices: list[dict],
+    responsible: str = "",
+    date_text: str = "",
+) -> str:
+    """Лист рабочего места: расположение, ответственный и техника."""
+    parts = [
+        _pairs(
+            [
+                ("Код РМ", workplace.get("code")),
+                ("Расположение", workplace.get("location")),
+                ("Ответственный", responsible or workplace.get("user_login")),
+                ("Статус", workplace.get("status")),
+                ("Дата", date_text or _today()),
+            ]
+        ),
+        "<h2>Размещённая техника</h2>",
+        _table(
+            ["№", "Тип", "Инвентарный №", "Модель", "Серийный №"],
+            [
+                [
+                    index,
+                    item.get("type_label") or item.get("equipment_type"),
+                    item.get("equipment_no"),
+                    item.get("model") or "",
+                    item.get("serial_no") or "",
+                ]
+                for index, item in enumerate(devices, start=1)
+            ],
+        ),
+        '<div class="sign"><div>Проверил: '
+        f"{_esc(responsible)}</div><div>Дата: {_esc(date_text or _today())}</div></div>",
+    ]
+    return _page(
+        "Лист рабочего места",
+        f"Рабочее место {workplace.get('code') or ''}",
+        parts,
+    )
+
+
+def device_passport(
+    device: dict,
+    equipment_label: str,
+    placement: dict | None,
+    users: list[dict],
+    jobs: list[dict] | None = None,
+    details: list[tuple[str, object]] | None = None,
+) -> str:
+    """Паспорт устройства: реквизиты, размещение, выдача и обслуживание."""
+    position = "не размещена"
+    if placement:
+        position = f"РМ {placement.get('workplace_code')} с {placement.get('valid_from', '')}"
+    people = ", ".join(
+        f"{item.get('user_login')}" for item in (users or [])
+    ) or "не выдана"
+    parts = [_pairs(details or [])]
+    if details is None:
+        parts = [
+            _pairs(
+                [
+                    ("Инвентарный №", device.get("inventory_no")),
+                    ("Тип", equipment_label),
+                    ("Модель", device.get("model")),
+                    ("Название", device.get("name")),
+                    ("Серийный №", device.get("serial_no")),
+                    ("Рабочее место", position),
+                    ("Пользователи", people),
+                ]
+            )
+        ]
+    jobs = jobs or []
+    parts.append("<h2>Обслуживание</h2>")
+    if jobs:
+        parts.append(
+            _table(
+                ["Дата", "Вид работ", "Описание", "Исполнитель", "Стоимость"],
+                [
+                    [
+                        item.get("job_date"),
+                        item.get("kind_label") or item.get("kind"),
+                        item.get("description"),
+                        item.get("performed_by"),
+                        item.get("cost"),
+                    ]
+                    for item in jobs
+                ],
+            )
+        )
+    else:
+        parts.append('<p class="muted">Записей об обслуживании нет.</p>')
+    parts.append(
+        '<div class="sign"><div>Ответственный: '
+        f"{_esc(users[0].get('user_login') if users else '')}</div>"
+        f"<div>Дата: {_esc(_today())}</div></div>"
+    )
+    return _page(
+        "Паспорт техники",
+        f"{equipment_label} {device.get('inventory_no') or ''}",
+        parts,
+    )
+
+
+def inventory_protocol(
+    title: str,
+    started: str,
+    rows: list[dict],
+    totals: dict,
+) -> str:
+    """Протокол инвентаризации: что нашли, что не нашли, что лишнее."""
+    parts = [
+        _pairs(
+            [
+                ("Проверка", title),
+                ("Начата", started),
+                ("Проверено", totals.get("ok", 0)),
+                ("Не найдено", totals.get("missing", 0)),
+                ("Лишнее", totals.get("extra", 0)),
+                ("Всего отмечено", totals.get("total", 0)),
+                ("Дата печати", _today()),
+            ]
+        ),
+        "<h2>Отметки проверки</h2>",
+        _table(
+            ["Результат", "Тип", "Инвентарный №", "РМ", "Когда", "Кто"],
+            [
+                [
+                    item.get("result_label"),
+                    item.get("type_label"),
+                    item.get("equipment_no"),
+                    item.get("workplace_code"),
+                    item.get("checked_at"),
+                    item.get("checked_by"),
+                ]
+                for item in rows
+            ],
+        ),
+    ]
+    return _page("Протокол инвентаризации", title, parts)
+
+
+#: Сущность техники → тип оборудования.
+EQUIPMENT_ENTITY = {
+    "computers": "pc",
+    "laptops": "laptop",
+    "printers": "printer",
+    "monitors": "monitor",
+    "phones": "phone",
+}
+
+
+def build_record_document(services, entity: str, key: str) -> tuple[str, str]:
+    """Документ для записи: имя файла и HTML.
+
+    Пользователь — акт приёма-передачи, РМ — лист рабочего места,
+    техника — паспорт с обслуживанием. Один код для карточки и списка.
+    """
+    from utils.fields import ENTITY_LABELS, FIELDS
+    from utils.validators import EQUIPMENT_LABELS, STATUS_LABELS
+
+    equipment_type = EQUIPMENT_ENTITY.get(entity, "")
+    if entity == "users":
+        card = services.users.card(key) or {}
+        devices = []
+        for link in card.get("devices") or []:
+            type_ = str(link["equipment_type"])
+            number = str(link["equipment_no"])
+            device = services.equipment_service(type_).get_current(number) or {}
+            placement = device.get("placement") or {}
+            devices.append(
+                {
+                    "type_label": EQUIPMENT_LABELS.get(type_, type_),
+                    "equipment_no": number,
+                    "model": device.get("model"),
+                    "serial_no": device.get("serial_no"),
+                    "workplace_code": placement.get("workplace_code"),
+                }
+            )
+        return f"act_{key}.html", transfer_act(card, devices, issuer=services.user)
+
+    if entity == "workplaces":
+        card = services.workplaces.card(key) or {}
+        devices = []
+        for link in card.get("devices") or []:
+            type_ = str(link["equipment_type"])
+            number = str(link["equipment_no"])
+            device = services.equipment_service(type_).get_current(number) or {}
+            devices.append(
+                {
+                    "type_label": EQUIPMENT_LABELS.get(type_, type_),
+                    "equipment_no": number,
+                    "model": device.get("model") or link.get("model"),
+                    "serial_no": device.get("serial_no"),
+                }
+            )
+        user = card.get("user") or {}
+        page = workplace_act(
+            card,
+            devices,
+            responsible=str(user.get("fio") or card.get("user_login") or ""),
+        )
+        return f"workplace_{key}.html", page
+
+    if not equipment_type:
+        raise ValueError(f"Для раздела {entity} документ не предусмотрен")
+    device = services.entity_service(entity).get_current(key) or {}
+    details = []
+    for field in FIELDS[entity]:
+        value = device.get(field.name)
+        text = (
+            STATUS_LABELS.get(str(value or ""), "")
+            if field.name == "status"
+            else ("" if value is None else str(value))
+        )
+        details.append((field.label, text))
+    page = device_passport(
+        device,
+        ENTITY_LABELS.get(entity, "Техника"),
+        device.get("placement"),
+        device.get("users") or [],
+        services.maintenance.jobs(equipment_type, key),
+        details=details,
+    )
+    return f"passport_{key}.html", page
+
+
+def write_document(path: Path, content: str) -> Path:
+    """Пишет HTML-документ и возвращает путь."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(content, encoding="utf-8")
+    return path
+
+
+__all__ = [
+    "build_record_document",
+    "device_passport",
+    "inventory_protocol",
+    "transfer_act",
+    "workplace_act",
+    "write_document",
+]

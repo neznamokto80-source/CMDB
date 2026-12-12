@@ -35,6 +35,9 @@ DEFAULTS: dict = {
         "busy_timeout_ms": 0,          # 0 = взять по режиму (см. ниже)
         "journal_mode": "auto",        # auto | WAL | DELETE
         "retries": 3,
+        # Сеть: запись через замок «одна запись за раз». Включается по режиму,
+        # а не по вкусу: на локальном файле замок только мешает.
+        "serialize_writes": None,
         "backup_on_start": True,
         "backup_keep": 7,
         "backup_dir": "data/backup",
@@ -72,6 +75,11 @@ DEFAULTS: dict = {
     },
     "user": {
         "current_user": "",
+    },
+    # Роль задаёт, какие кнопки доступны: admin — всё, editor — записи,
+    # viewer — только чтение и печатные документы.
+    "access": {
+        "role": "admin",
     },
     # Сохранённые условия фильтра: раздел → [{name, values}].
     "saved_filters": {},
@@ -205,6 +213,21 @@ class AppConfig:
     def current_user(self) -> str:
         user = str(self.value("user", "current_user", "") or "").strip()
         return user or default_user()
+
+    @property
+    def role(self) -> str:
+        """Роль пользователя: admin, editor или viewer."""
+        from utils.access import normalize_role
+
+        return normalize_role(str(self.value("access", "role", "admin") or "admin"))
+
+    @property
+    def serialize_writes(self) -> bool:
+        """Писать в сетевую БД по очереди, через замок."""
+        raw = self.value("database", "serialize_writes", None)
+        if raw is None:
+            return self.db_is_network
+        return _as_bool(raw, self.db_is_network)
 
     @property
     def theme(self) -> str:

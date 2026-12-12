@@ -11,6 +11,8 @@
 Версия 7 — реквизиты учётных таблиц: серийный номер у всей техники, кабинет,
 ФИО, КЕ, профиль, даты и вывод из эксплуатации; MAC-адрес убран.
 Версия 8 — комплект техники: аксессуары закрепляются за системным блоком.
+Версия 9 — склад и гарантия в реквизитах техники, журнал обслуживания,
+инвентаризация (сессии и отметки проверки), список активных пользователей.
 
 Каждый шаг — либо SQL-текст, либо функция(conn). Функции нужны там, где
 решение зависит от состояния БД: добавить колонку только при её отсутствии,
@@ -24,7 +26,7 @@ from typing import Callable
 
 logger = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 9
 
 
 def current_version(conn: sqlite3.Connection) -> int:
@@ -333,6 +335,162 @@ CREATE INDEX IF NOT EXISTS ix_kit_device
 """
 
 
+#: Версия 9: склад, гарантия, обслуживание и инвентаризация.
+_V9_COLUMNS: dict[str, tuple[tuple[str, str], ...]] = {
+    table: (
+        ("warranty_until", "TEXT"),
+        ("storage_place", "TEXT"),
+        ("reserved_for", "TEXT"),
+    )
+    for table in ("computers", "laptops", "printers", "monitors", "phones")
+}
+
+
+def _migrate_v9(conn: sqlite3.Connection) -> None:
+    """Новые колонки техники и таблицы обслуживания и инвентаризации."""
+    for table, columns in _V9_COLUMNS.items():
+        existing = _columns(conn, table)
+        for name, kind in columns:
+            if name in existing:
+                continue
+            logger.info("Миграция v9: добавляю %s.%s", table, name)
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {kind}")
+    conn.executescript(_SCHEMA_V9)
+    _migrate_v9_dictionaries(conn)
+
+
+#: Реестр справочников и SQL-шаблон таблицы одного атрибута.
+_SCHEMA_V9_DICT_REGISTRY = """
+CREATE TABLE IF NOT EXISTS dictionaries (
+    dict_id     INTEGER PRIMARY KEY AUTOINCREMENT,
+    entity      TEXT NOT NULL,
+    field       TEXT NOT NULL,
+    table_name  TEXT NOT NULL UNIQUE,
+    title       TEXT NOT NULL,
+    created_at  TEXT NOT NULL,
+    created_by  TEXT NOT NULL DEFAULT '',
+    UNIQUE (entity, field)
+);
+"""
+
+
+def _migrate_v9_dictionaries(conn: sqlite3.Connection) -> None:
+    """Своя таблица-справочник для каждого атрибута.
+
+    Раньше значения всех атрибутов лежали в одной таблице attribute_values.
+    Теперь у каждого поля своя таблица (dict_computers_model,
+    dict_users_department…), а реестр dictionaries говорит, какая таблица
+    к какому полю относится. Старые значения переносятся в новые таблицы.
+    """
+    # Ленивый импорт: utils.fields не зависит от БД.
+    from utils.fields import FIELDS as ALL_FIELDS
+    from utils.fields import dictionary_fields, dictionary_table
+
+    conn.executescript(_SCHEMA_V9_DICT_REGISTRY)
+    now = "2026-01-01T00:00:00Z"
+    for entity in ALL_FIELDS:
+        for field in dictionary_fields(entity):
+            table = dictionary_table(entity, field.name)
+            conn.execute(
+                f"CREATE TABLE IF NOT EXISTS {table} ("
+                " value TEXT PRIMARY KEY,"
+                " label TEXT,"
+                " sort_order INTEGER NOT NULL DEFAULT 0,"
+                " created_at TEXT NOT NULL,"
+                " created_by TEXT NOT NULL DEFAULT '')"
+            )
+            conn.execute(
+                "INSERT OR IGNORE INTO dictionaries"
+                "(entity, field, table_name, title, created_at)"
+                " VALUES (?, ?, ?, ?, ?)",
+                (entity, field.name, table, f"{field.label} ({entity})", now),
+            )
+
+    # Перенос старых значений, если таблица прошлой версии есть.
+    if "attribute_values" not in {
+        str(row[0])
+        for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
+    }:
+        return
+    for row in conn.execute(
+        "SELECT entity, field, value, created_by, created_at FROM attribute_values"
+    ).fetchall():
+        entity, field, value, author, created_at = row
+        try:
+            from utils.fields import field_map
+
+            if entity not in ALL_FIELDS or field not in field_map(entity):
+                continue
+            table = dictionary_table(str(entity), str(field))
+            conn.execute(
+                f"INSERT OR IGNORE INTO {table}"
+                "(value, label, sort_order, created_at, created_by)"
+                " VALUES (?, ?, 0, ?, ?)",
+                (str(value), str(value), str(created_at or now), str(author or "")),
+            )
+        except sqlite3.Error:
+            logger.warning(
+                "Миграция v9: значение %s.%s=%s не перенесено", entity, field, value
+            )
+
+
+#: Журнал обслуживания, сессии инвентаризации и активные пользователи.
+_SCHEMA_V9 = """
+CREATE TABLE IF NOT EXISTS service_jobs (
+    job_id        INTEGER PRIMARY KEY AUTOINCREMENT,
+    device_type   TEXT NOT NULL
+                  CHECK (device_type IN ('pc','laptop','printer','monitor','phone')),
+    device_no     TEXT NOT NULL,
+    job_date      TEXT NOT NULL,
+    kind          TEXT NOT NULL DEFAULT 'repair',
+    description   TEXT,
+    cost          REAL,
+    performed_by  TEXT,
+    created_at    TEXT NOT NULL,
+    created_by    TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS ix_service_jobs_device
+    ON service_jobs(device_type, device_no, job_date DESC);
+
+CREATE TABLE IF NOT EXISTS inventory_sessions (
+    session_id    INTEGER PRIMARY KEY AUTOINCREMENT,
+    title         TEXT NOT NULL,
+    scope         TEXT,
+    started_at    TEXT NOT NULL,
+    closed_at     TEXT,
+    created_by    TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS inventory_checks (
+    check_id       INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id     INTEGER NOT NULL,
+    equipment_type TEXT NOT NULL
+                   CHECK (equipment_type IN ('pc','laptop','printer','monitor','phone')),
+    equipment_no   TEXT NOT NULL,
+    workplace_code TEXT,
+    result         TEXT NOT NULL DEFAULT 'ok'
+                   CHECK (result IN ('ok','missing','extra')),
+    checked_at     TEXT NOT NULL,
+    checked_by     TEXT NOT NULL DEFAULT '',
+    comment        TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_inventory_check
+    ON inventory_checks(session_id, equipment_type, equipment_no);
+CREATE INDEX IF NOT EXISTS ix_inventory_checks_session
+    ON inventory_checks(session_id, result);
+
+CREATE TABLE IF NOT EXISTS app_sessions (
+    session_id  TEXT PRIMARY KEY,
+    user_login  TEXT NOT NULL,
+    host_name   TEXT NOT NULL DEFAULT '',
+    started_at  TEXT NOT NULL,
+    heartbeat   TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_app_sessions_heartbeat
+    ON app_sessions(heartbeat DESC);
+"""
+
+
 MIGRATIONS: dict[int, str | Callable[[sqlite3.Connection], None]] = {
     2: _migrate_v2,
     3: _SCHEMA_V3_STATUSES,
@@ -341,6 +499,7 @@ MIGRATIONS: dict[int, str | Callable[[sqlite3.Connection], None]] = {
     6: _migrate_v6,
     7: _migrate_v7,
     8: _SCHEMA_V8_KIT,
+    9: _migrate_v9,
 }
 
 

@@ -173,7 +173,14 @@ def prepare_database(cfg: AppConfig, parent=None) -> Database | None:
                 continue
             return None
 
-        database = Database(path, float(cfg.value("database", "timeout", 10.0)))
+        database = Database(
+            path,
+            timeout=cfg.timeout,
+            journal_mode=cfg.journal_mode,
+            busy_timeout_ms=cfg.busy_timeout_ms,
+            retries=cfg.retries,
+            serialize_writes=cfg.serialize_writes,
+        )
 
         # 5. Проверка объектов схемы после открытия.
         missing = verify_schema(database.connection())

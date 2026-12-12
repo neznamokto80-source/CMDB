@@ -14,7 +14,8 @@
 """
 from __future__ import annotations
 
-from PyQt5.QtCore import Qt
+from PyQt5.QtCore import Qt, QUrl
+from PyQt5.QtGui import QDesktopServices
 from PyQt5.QtWidgets import (
     QAbstractItemView,
     QDialog,
@@ -32,7 +33,10 @@ from services import AppServices
 from ui.dialogs.assignment_dialog import AssignmentDialog
 from ui.dialogs.kit_dialog import KitDialog
 from ui.dialogs.link_dialog import LinkDialog
+from ui.dialogs.maintenance_dialog import MaintenanceDialog
+from ui.dialogs.transfer_dialog import TransferDialog
 from ui.widgets.tabs import ProjectTabWidget
+from utils.documents import build_record_document, write_document
 from utils.errors import CmdbError
 from utils.fields import ENTITY_LABELS, FIELDS
 from utils.timeutil import to_local_text
@@ -161,6 +165,17 @@ class CardDialog(QDialog):
         self.tabs.addTab(self.details_page, "Реквизиты")
         self.tabs.addTab(self.user_page, "Пользователь")
         self.tabs.addTab(self.place_page, "Рабочее место")
+
+        # Обслуживание есть только у техники: у РМ и пользователя нет работ.
+        self.maintenance_page = None
+        self.maintenance_layout = None
+        if self.equipment_type:
+            self.maintenance_page = QWidget(self)
+            self.maintenance_layout = QVBoxLayout(self.maintenance_page)
+            self.maintenance_layout.setContentsMargins(0, 8, 0, 0)
+            self.maintenance_layout.setSpacing(8)
+            self.tabs.addTab(self.maintenance_page, "Обслуживание")
+
         self.tabs.addTab(history_page, "История")
         root.addWidget(self.tabs, 1)
 
@@ -171,9 +186,22 @@ class CardDialog(QDialog):
         self.refresh_button = QPushButton("Обновить")
         self.refresh_button.setObjectName("secondary")
         self.refresh_button.clicked.connect(self.reload)
+        self.document_button = QPushButton("Документ")
+        self.document_button.setObjectName("secondary")
+        self.document_button.setToolTip(
+            "Акт приёма-передачи, лист рабочего места или паспорт техники"
+        )
+        self.document_button.clicked.connect(self._print_document)
+        self.transfer_button = QPushButton("Передать дела")
+        self.transfer_button.setObjectName("secondary")
+        self.transfer_button.setToolTip("Вернуть технику или передать её другому сотруднику")
+        self.transfer_button.clicked.connect(self._open_transfer)
+        self.transfer_button.setVisible(self.entity == "users")
         close_button = QPushButton("Закрыть")
         close_button.clicked.connect(self.accept)
         buttons.addWidget(self.edit_button)
+        buttons.addWidget(self.document_button)
+        buttons.addWidget(self.transfer_button)
         buttons.addWidget(self.refresh_button)
         buttons.addStretch(1)
         buttons.addWidget(close_button)
@@ -209,6 +237,8 @@ class CardDialog(QDialog):
         self._fill_details(current)
         self._fill_user_tab(current)
         self._fill_place_tab(current)
+        if self.maintenance_layout is not None:
+            self._fill_maintenance()
         self._fill_history()
         return True
 
@@ -656,6 +686,97 @@ class CardDialog(QDialog):
             QMessageBox.warning(self, "Не удалось убрать", str(exc))
             return
         self.reload()
+
+    # ------------------------------------------------------------------ #
+    #  Обслуживание
+    # ------------------------------------------------------------------ #
+    def _fill_maintenance(self) -> None:
+        """Журнал работ по устройству и кнопки управления."""
+        if self.maintenance_layout is None:
+            return
+        _clear(self.maintenance_layout)
+        jobs = self.services.maintenance.jobs(self.equipment_type, self.key)
+        self.maintenance_layout.addWidget(
+            QLabel(f"Записей об обслуживании: {len(jobs)}")
+        )
+        view = _table(("Дата", "Работы", "Описание", "Исполнитель", "Стоимость"), self)
+        view.setRowCount(len(jobs))
+        for row, job in enumerate(jobs):
+            values = (
+                str(job.get("job_date") or ""),
+                str(job.get("kind_label") or ""),
+                str(job.get("description") or ""),
+                str(job.get("performed_by") or ""),
+                "" if job.get("cost") is None else f"{job['cost']:.2f}",
+            )
+            for column, value in enumerate(values):
+                view.setItem(row, column, QTableWidgetItem(value))
+        view.resizeColumnsToContents()
+        self.maintenance_layout.addWidget(view, 1)
+
+        row = QHBoxLayout()
+        add_button = QPushButton("Добавить работу")
+        add_button.setObjectName("primary")
+        add_button.clicked.connect(self._open_maintenance)
+        row.addWidget(add_button)
+        row.addStretch(1)
+        self.maintenance_layout.addLayout(row)
+
+    def _open_maintenance(self) -> None:
+        """Открывает журнал работ для этого устройства."""
+        if not self.equipment_type:
+            return
+        dialog = MaintenanceDialog(
+            self.services,
+            self.equipment_type,
+            self.key,
+            title=f"{ENTITY_LABELS.get(self.entity, '')} {self.key}",
+            parent=self,
+        )
+        dialog.exec_()
+        self.reload()
+
+    def _open_transfer(self) -> None:
+        """Увольнение или перевод сотрудника."""
+        if self.entity != "users":
+            return
+        dialog = TransferDialog(self.services, self.key, self)
+        dialog.exec_()
+        self.reload()
+
+    # ------------------------------------------------------------------ #
+    #  Печатные документы
+    # ------------------------------------------------------------------ #
+    def _document_folder(self):
+        """Каталог для печатных документов."""
+        config = getattr(self.services, "config", None)
+        return getattr(config, "export_dir", None)
+
+    def _device_row(self, equipment_type: str, number: str) -> dict:
+        """Данные устройства для документа: модель, серийный и РМ."""
+        device = self.services.equipment_service(equipment_type).get_current(number) or {}
+        placement = device.get("placement") or {}
+        return {
+            "type_label": EQUIPMENT_LABELS.get(equipment_type, equipment_type),
+            "equipment_no": number,
+            "model": device.get("model"),
+            "serial_no": device.get("serial_no"),
+            "workplace_code": placement.get("workplace_code"),
+        }
+
+    def _print_document(self) -> None:
+        """Собирает и открывает печатный документ карточки."""
+        folder = self._document_folder()
+        if folder is None:
+            QMessageBox.warning(self, "Документ", "Каталог выгрузки не задан.")
+            return
+        try:
+            name, page = build_record_document(self.services, self.entity, self.key)
+            path = write_document(folder / name, page)
+        except (OSError, ValueError, CmdbError) as exc:
+            QMessageBox.warning(self, "Документ", f"Не удалось подготовить документ:\n{exc}")
+            return
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
 
     def _detach_placement(self) -> None:
         """Снимает технику с рабочего места."""

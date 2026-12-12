@@ -11,15 +11,20 @@ from repositories.audit import AuditRepository
 from services.assignment_service import AssignmentService
 from services.computer_service import ComputerService
 from services.consistency_service import ConsistencyService
+from services.inventory_service import InventoryService
 from services.kit_service import KitService
 from services.laptop_service import LaptopService
+from services.maintenance_service import MaintenanceService
 from services.link_service import LinkService
 from services.monitor_service import MonitorService
 from services.phone_service import PhoneService
 from services.printer_service import PrinterService
 from services.quality_service import QualityService
+from services.report_service import ReportService
 from services.search_service import SearchService
+from services.session_service import SessionService
 from services.status_service import StatusService
+from services.transfer_service import TransferService
 from services.user_service import UserService
 from services.value_dict_service import ValueDictService
 from services.workplace_service import WorkplaceService
@@ -56,11 +61,42 @@ class AppServices:
         self.consistency = ConsistencyService(database)
         self.kit = KitService(database, self.user)
         self.quality = QualityService(database)
+        # Обслуживание, инвентаризация и отчёты: только чтение и журнал работ.
+        self.maintenance = MaintenanceService(database, self.user)
+        self.inventory = InventoryService(database, self.user)
+        self.reports = ReportService(database, self.maintenance)
+        # Отметки работы с общей базой: кто ещё открыл приложение сейчас.
+        self.sessions = SessionService(database, self.user)
+        # Передача дел сотрудника: техника, РМ и статус за одну операцию.
+        self.transfer = TransferService(self)
         # Справочник статусов читается до первого сохранения: кэш подписей
         # нужен формам, таблицам и импорту.
         self.statuses = StatusService(database, self.user)
         # Справочник значений правит кабинеты, КЕ и другие подсказки.
         self.values_dict = ValueDictService(self)
+
+    @property
+    def role(self) -> str:
+        """Роль пользователя: admin, editor или viewer."""
+        from utils.access import normalize_role
+
+        if self.config is None:
+            return "admin"
+        return normalize_role(getattr(self.config, "role", "admin"))
+
+    @property
+    def can_edit(self) -> bool:
+        """Можно ли менять записи и связи."""
+        from utils.access import can_edit
+
+        return can_edit(self.role)
+
+    @property
+    def can_admin(self) -> bool:
+        """Можно ли менять настройки и справочники."""
+        from utils.access import can_admin
+
+        return can_admin(self.role)
 
     def entity_service(self, entity: str):
         """Сервис сущности по её имени."""
@@ -97,6 +133,8 @@ __all__ = [
     "AuditRepository",
     "ComputerService",
     "ConsistencyService",
+    "InventoryService",
+    "MaintenanceService",
     "KitService",
     "LaptopService",
     "LinkService",
@@ -104,7 +142,10 @@ __all__ = [
     "PhoneService",
     "PrinterService",
     "QualityService",
+    "ReportService",
     "SearchService",
+    "SessionService",
+    "TransferService",
     "StatusService",
     "UserService",
     "ValueDictService",

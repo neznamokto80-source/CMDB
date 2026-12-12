@@ -267,6 +267,9 @@ def ensure_database(
     return created
 
 
+from utils.netlock import LOCK_NAME, WriteLock  # noqa: E402 - нужен до класса
+
+
 class Database:
     """Обёртка над sqlite3: соединение на поток, повторы и транзакции."""
 
@@ -277,12 +280,16 @@ class Database:
         journal_mode: str = "WAL",
         busy_timeout_ms: int = 10_000,
         retries: int = 3,
+        serialize_writes: bool = False,
     ):
         self.path = Path(path)
         self.timeout = float(timeout)
         self.journal_mode = journal_mode
         self.busy_timeout_ms = int(busy_timeout_ms)
         self.retries = max(1, int(retries))
+        # Сетевой режим: запись идёт через замок «одна запись за раз».
+        self.serialize_writes = bool(serialize_writes)
+        self.lock_path = self.path.with_name(LOCK_NAME)
         self._local = threading.local()
 
     # --- соединение ---------------------------------------------------
@@ -358,16 +365,26 @@ class Database:
         def begin() -> None:
             conn.execute("BEGIN IMMEDIATE")
 
-        self._retry(begin, "Начало транзакции")
+        lock = None
+        if self.serialize_writes:
+            # Сеть: пока один сохраняет, другие ждут. Локальный файл в этом
+            # не нуждается — там блокировками занимается самой SQLite.
+            lock = WriteLock(self.lock_path, timeout=max(30.0, self.timeout * 3))
+            lock.acquire()
         try:
-            yield conn
-            self._retry(lambda: conn.execute("COMMIT"), "Сохранение изменений")
-        except Exception:
+            self._retry(begin, "Начало транзакции")
             try:
-                conn.execute("ROLLBACK")
-            except sqlite3.Error:  # pragma: no cover - соединение уже мертво
-                pass
-            raise
+                yield conn
+                self._retry(lambda: conn.execute("COMMIT"), "Сохранение изменений")
+            except Exception:
+                try:
+                    conn.execute("ROLLBACK")
+                except sqlite3.Error:  # pragma: no cover - соединение уже мертво
+                    pass
+                raise
+        finally:
+            if lock is not None:
+                lock.release()
 
     # --- обслуживание -------------------------------------------------
     def backup(self, dest_dir: Path, keep: int = 7, force: bool = False) -> Path | None:

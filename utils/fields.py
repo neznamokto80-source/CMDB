@@ -65,6 +65,18 @@ USER_FIELDS: tuple[Field, ...] = (
     Field("comment", "Комментарий", max_len=200, hint="Свободный текст"),
 )
 
+# --- склад и гарантия ------------------------------------------------------
+# Общий хвост реквизитов техники: гарантия, место хранения и резерв. Поля
+# одинаковы у всех видов техники, поэтому описаны один раз.
+STOCK_FIELDS: tuple[Field, ...] = (
+    Field("warranty_until", "Гарантия до", kind="date", max_len=20,
+          hint="10.12.2027"),
+    Field("storage_place", "Место хранения", max_len=100,
+          hint="Склад, шкаф 3, полка 2"),
+    Field("reserved_for", "Зарезервировано для", kind="reference",
+          reference="users", hint="Пользователь из справочника"),
+)
+
 # --- компьютеры и ноутбуки ------------------------------------------------
 # Набор реквизитов — по учётной таблице ПК: название, ФИО, кабинет,
 # серийный номер, даты производства и инвентаризации, КЕ и вывод из
@@ -90,6 +102,7 @@ COMPUTER_FIELDS: tuple[Field, ...] = (
     Field("ke", "КЕ", max_len=16, hint="Номер КЕ"),
     Field("decommissioned_on", "Вывод из эксплуатации", max_len=20,
           hint="Дата вывода или «Да»"),
+    *STOCK_FIELDS,
     Field("status", "Статус", kind="combo"),
     Field("comment", "Комментарий", max_len=200, hint="Свободный текст"),
 )
@@ -115,6 +128,7 @@ LAPTOP_FIELDS: tuple[Field, ...] = (
     Field("ke", "КЕ", max_len=16, hint="Номер КЕ"),
     Field("decommissioned_on", "Вывод из эксплуатации", max_len=20,
           hint="Дата вывода или «Да»"),
+    *STOCK_FIELDS,
     Field("status", "Статус", kind="combo"),
     Field("comment", "Комментарий", max_len=200, hint="Свободный текст"),
 )
@@ -139,6 +153,7 @@ PRINTER_FIELDS: tuple[Field, ...] = (
     Field("cartridge_model", "Картридж", max_len=100, hint="Модель картриджа"),
     Field("decommissioned_on", "Вывод из эксплуатации", max_len=20,
           hint="Дата вывода или «Да»"),
+    *STOCK_FIELDS,
     Field("status", "Статус", kind="combo"),
     Field("comment", "Комментарий", max_len=200, hint="Свободный текст"),
 )
@@ -157,6 +172,7 @@ MONITOR_FIELDS: tuple[Field, ...] = (
     Field("ke", "КЕ", max_len=16, hint="Номер КЕ"),
     Field("decommissioned_on", "Вывод из эксплуатации", max_len=20,
           hint="Дата вывода или «Да»"),
+    *STOCK_FIELDS,
     Field("status", "Статус", kind="combo"),
     Field("comment", "Комментарий", max_len=200, hint="Свободный текст"),
 )
@@ -171,6 +187,7 @@ PHONE_FIELDS: tuple[Field, ...] = (
     Field("cabinet", "Кабинет", max_len=32),
     Field("decommissioned_on", "Вывод из эксплуатации", max_len=20,
           hint="Дата вывода или «Да»"),
+    *STOCK_FIELDS,
     Field("status", "Статус", kind="combo"),
     Field("comment", "Комментарий", max_len=200, hint="Свободный текст"),
 )
@@ -265,6 +282,29 @@ ENTITY_STATUS_SCOPE = {
 def entity_status_scope(entity: str) -> str:
     """Область применения статусов для сущности."""
     return ENTITY_STATUS_SCOPE.get(entity, "equipment")
+
+
+# Виды полей, для которых ведётся свой справочник значений. Ключи, статусы,
+# даты и ссылки на другие записи сюда не входят: у них своё хранение.
+DICT_KINDS = ("text", "int", "float", "ip")
+
+
+def dictionary_fields(entity: str) -> tuple[Field, ...]:
+    """Поля сущности, у которых есть собственная таблица-справочник.
+
+    Справочник есть у каждого атрибута: и у текста, и у чисел, и у дат,
+    и у ссылок на другого пользователя. Исключение одно — бизнес-ключ:
+    он уникален, и список его значений смысла не имеет.
+    """
+    key = ENTITY_KEYS.get(entity, "")
+    return tuple(
+        field for field in FIELDS.get(entity, ()) if field.name != key
+    )
+
+
+def dictionary_table(entity: str, field: str) -> str:
+    """Имя таблицы-справочника атрибута: dict_computers_model."""
+    return f"dict_{entity}_{field}"
 
 
 def field_names(entity: str) -> tuple[str, ...]:

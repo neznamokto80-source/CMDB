@@ -13,6 +13,7 @@ from pathlib import Path
 from PyQt5.QtCore import pyqtSignal
 from PyQt5.QtWidgets import (
     QCheckBox,
+    QComboBox,
     QFileDialog,
     QFormLayout,
     QGroupBox,
@@ -25,6 +26,7 @@ from PyQt5.QtWidgets import (
     QWidget,
 )
 
+from utils.access import ROLES, normalize_role
 from utils.fields import ENTITY_LABELS
 from utils.numbering import (
     NUMBERING_ENTITIES,
@@ -67,6 +69,7 @@ class SettingsTab(QWidget):
 
         root.addWidget(self._build_database_group())
         root.addWidget(self._build_numbering_group())
+        root.addWidget(self._build_access_group())
         root.addWidget(self._build_backup_group())
         root.addWidget(self._build_import_export_group())
         root.addStretch(1)
@@ -146,6 +149,76 @@ class SettingsTab(QWidget):
         actions.addWidget(self.numbering_hint, 1)
         layout.addLayout(actions)
         return group
+
+    def _build_access_group(self) -> QGroupBox:
+        """Пользователь, роль и кто сейчас работает с базой."""
+        group = QGroupBox("Доступ и активные пользователи")
+        layout = QFormLayout(group)
+        layout.setContentsMargins(16, 12, 16, 12)
+        layout.setSpacing(8)
+
+        self.user_edit = QLineEdit()
+        self.user_edit.setPlaceholderText("Имя для истории и журнала")
+        layout.addRow("Пользователь", self.user_edit)
+
+        self.role_combo = QComboBox()
+        for value, label in ROLES:
+            self.role_combo.addItem(label, value)
+        layout.addRow("Роль", self.role_combo)
+
+        self.network_hint = QLabel("")
+        self.network_hint.setObjectName("hint")
+        self.network_hint.setWordWrap(True)
+        layout.addRow("База", self.network_hint)
+
+        row = QHBoxLayout()
+        save = QPushButton("Сохранить доступ")
+        save.setObjectName("primary")
+        save.clicked.connect(self.save_access)
+        show = QPushButton("Кто работает")
+        show.setObjectName("secondary")
+        show.clicked.connect(self.show_active_users)
+        row.addWidget(save)
+        row.addWidget(show)
+        self.access_hint = QLabel("")
+        self.access_hint.setObjectName("hint")
+        row.addWidget(self.access_hint, 1)
+        layout.addRow("", row)
+        return group
+
+    def save_access(self) -> bool:
+        """Сохраняет имя пользователя и роль."""
+        user = self.user_edit.text().strip()
+        role = str(self.role_combo.currentData() or "viewer")
+        self.config.set("user", "current_user", user)
+        self.config.set("access", "role", role)
+        try:
+            self.config.save()
+        except OSError as exc:
+            QMessageBox.warning(self, "Настройки", f"Не удалось сохранить:\n{exc}")
+            return False
+        self.access_hint.setText(
+            "Сохранено. Роль применится после перезапуска программы."
+        )
+        return True
+
+    def show_active_users(self) -> None:
+        """Показывает, кто ещё работает с этой базой."""
+        try:
+            active = self.services.sessions.active()
+        except Exception as exc:  # noqa: BLE001
+            QMessageBox.warning(self, "Активные пользователи", str(exc))
+            return
+        if not active:
+            QMessageBox.information(self, "Активные пользователи", "Список пуст.")
+            return
+        lines = [
+            f"{item['user_login']} · {item.get('host_name') or '—'} · с {item['started_at']}"
+            for item in active
+        ]
+        QMessageBox.information(
+            self, "Активные пользователи", "\n".join(lines)
+        )
 
     def _build_backup_group(self) -> QGroupBox:
         """Резервные копии: каталог, число копий, создание сейчас."""
@@ -227,6 +300,15 @@ class SettingsTab(QWidget):
         self.backup_on_start_box.setChecked(bool(self.config.backup_on_start))
         self.delimiter_edit.setText(self.config.csv_delimiter[:1] or ";")
         self.lenient_box.setChecked(bool(self.config.lenient_codes))
+        self.user_edit.setText(str(self.config.value("user", "current_user", "") or ""))
+        role = normalize_role(getattr(self.config, "role", "admin"))
+        index = self.role_combo.findData(role)
+        if index >= 0:
+            self.role_combo.setCurrentIndex(index)
+        mode = "сетевая" if getattr(self.config, "db_is_network", False) else "локальная"
+        writes = "по очереди (замок)" if getattr(self.config, "serialize_writes", False) else "обычная"
+        self.network_hint.setText(f"База {mode}; запись: {writes}.")
+        self.access_hint.setText("")
         self.backup_hint.setText("")
         self.import_export_hint.setText("")
 

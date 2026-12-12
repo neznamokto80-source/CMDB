@@ -33,8 +33,10 @@ from ui.dialogs.card_dialog import CardDialog
 from ui.dialogs.history_dialog import HistoryDialog
 from ui.dialogs.import_dialog import ImportDialog
 from ui.dialogs.state_at_date_dialog import StateAtDateDialog
+from ui.dialogs.transfer_dialog import TransferDialog
 from ui.models.base import DictTableModel
 from ui.widgets.filter_panel import FilterPanel
+from utils.documents import build_record_document, write_document
 from utils.errors import CmdbError
 from utils.export import (
     ExportUnavailable,
@@ -147,6 +149,21 @@ class EntityTab(QWidget):
         self.bulk_button.setToolTip("Поставить одно значение нескольким записям")
         self.bulk_button.clicked.connect(self.open_bulk_edit)
 
+        self.doc_button = QPushButton("Документ")
+        self.doc_button.setObjectName("secondary")
+        self.doc_button.setToolTip(
+            "Печать: акт приёма-передачи, лист рабочего места или паспорт техники"
+        )
+        self.doc_button.clicked.connect(self.print_record_document)
+
+        self.transfer_button = QPushButton("Передать дела")
+        self.transfer_button.setObjectName("secondary")
+        self.transfer_button.setToolTip(
+            "Увольнение или перевод: техника, рабочие места и статус"
+        )
+        self.transfer_button.clicked.connect(self.open_transfer)
+        self.transfer_button.setVisible(self.ENTITY == "users")
+
         self.labels_button = QPushButton("Наклейки")
         self.labels_button.setObjectName("secondary")
         self.labels_button.setToolTip("Печать наклеек с инвентарными номерами")
@@ -165,6 +182,8 @@ class EntityTab(QWidget):
             self.delete_button,
             self.history_button,
             self.date_button,
+            self.doc_button,
+            self.transfer_button,
             self.labels_button,
             self.export_button,
         ):
@@ -189,9 +208,20 @@ class EntityTab(QWidget):
         self.view.doubleClicked.connect(self._on_double_click)
         root.addWidget(self.view, 1)
 
+        hint_row = QHBoxLayout()
         self.hint = QLabel("")
         self.hint.setObjectName("hint")
-        root.addWidget(self.hint)
+        self.hint.setWordWrap(True)
+        self.more_button = QPushButton("Показать ещё")
+        self.more_button.setObjectName("secondary")
+        self.more_button.setToolTip(
+            "Подгрузить следующую часть списка: лимит строк задан в настройках"
+        )
+        self.more_button.clicked.connect(self._load_more)
+        self.more_button.setVisible(False)
+        hint_row.addWidget(self.hint, 1)
+        hint_row.addWidget(self.more_button)
+        root.addLayout(hint_row)
 
     def _build_export_menu(self) -> QMenu:
         menu = QMenu(self)
@@ -252,6 +282,19 @@ class EntityTab(QWidget):
             f"{prefix}Показано {shown} из {total} актуальных записей. "
             "Архивные версии доступны в «Истории» выбранной записи."
         )
+        # Больше строк, чем в лимите — предлагаем догрузить.
+        limited = getattr(self.model, "limit", None)
+        self.more_button.setVisible(
+            bool(limited) and shown >= int(limited) and shown < total
+        )
+
+    def _load_more(self) -> None:
+        """Подгружает следующую часть списка."""
+        step = max(100, int(getattr(self.services, "table_limit", 500)))
+        limit = int(getattr(self.model, "limit", step) or step)
+        if hasattr(self.model, "limit"):
+            self.model.limit = limit + step
+        self.refresh()
 
     # ------------------------------------------------------------------ #
     #  Массовая правка, условия, наклейки
@@ -303,6 +346,45 @@ class EntityTab(QWidget):
         if errors:
             text += "\n\nОшибки:\n" + "\n".join(errors[:10])
         QMessageBox.information(self, "Массовая правка", text)
+
+    def print_record_document(self) -> None:
+        """Печатает документ выбранной записи."""
+        key = self._require_key()
+        if key is None:
+            return
+        folder = self._export_folder()
+        try:
+            name, page = build_record_document(self.services, self.ENTITY, key)
+            path = write_document(folder / name, page)
+        except (OSError, ValueError, CmdbError) as exc:
+            QMessageBox.warning(self, "Документ", f"Не удалось подготовить:\n{exc}")
+            return
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
+
+    def open_transfer(self) -> None:
+        """Увольнение или перевод выбранного сотрудника."""
+        key = self._require_key()
+        if key is None:
+            return
+        dialog = TransferDialog(self.services, key, self)
+        dialog.exec_()
+        self.refresh()
+        self.recordsChanged.emit()
+
+    def apply_role(self) -> None:
+        """Скрывает действия, недоступные текущей роли."""
+        editable = bool(getattr(self.services, "can_edit", True))
+        for button in (
+            self.add_button,
+            self.import_button,
+            self.edit_button,
+            self.delete_button,
+            self.bulk_button,
+            self.transfer_button,
+        ):
+            button.setEnabled(editable)
+        if not editable:
+            self.add_button.setToolTip("Роль «Просмотр»: действия недоступны")
 
     def _saved_filters(self) -> list[dict]:
         """Сохранённые условия этого раздела."""

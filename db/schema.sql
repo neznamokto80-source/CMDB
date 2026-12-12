@@ -342,5 +342,66 @@ CREATE UNIQUE INDEX IF NOT EXISTS ux_kit_pair
 CREATE INDEX IF NOT EXISTS ix_kit_device
     ON equipment_kit(device_type, device_no, valid_from DESC);
 
--- 14. Версия схемы --------------------------------------------------------
+-- 14. Журнал обслуживания техники ---------------------------------------
+-- Ремонт, замена расходников, проверка: что сделали, когда, кем и за сколько.
+-- Это не версионная таблица: записи журнала не переписываются.
+CREATE TABLE IF NOT EXISTS service_jobs (
+    job_id        INTEGER PRIMARY KEY AUTOINCREMENT,
+    device_type   TEXT NOT NULL
+                  CHECK (device_type IN ('pc','laptop','printer','monitor','phone')),
+    device_no     TEXT NOT NULL,
+    job_date      TEXT NOT NULL,
+    kind          TEXT NOT NULL DEFAULT 'repair',
+    description   TEXT,
+    cost          REAL,
+    performed_by  TEXT,
+    created_at    TEXT NOT NULL,
+    created_by    TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS ix_service_jobs_device
+    ON service_jobs(device_type, device_no, job_date DESC);
+
+-- 15. Инвентаризация -----------------------------------------------------
+-- Сессия — одна проверка (кабинет, кабинет и этаж или вся база). Отметка
+-- проверки говорит, что устройство нашли на месте, не нашли или нашли
+-- лишнее. Проверка не меняет реквизиты: она только фиксирует факт.
+CREATE TABLE IF NOT EXISTS inventory_sessions (
+    session_id    INTEGER PRIMARY KEY AUTOINCREMENT,
+    title         TEXT NOT NULL,
+    scope         TEXT,
+    started_at    TEXT NOT NULL,
+    closed_at     TEXT,
+    created_by    TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS inventory_checks (
+    check_id       INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id     INTEGER NOT NULL,
+    equipment_type TEXT NOT NULL
+                   CHECK (equipment_type IN ('pc','laptop','printer','monitor','phone')),
+    equipment_no   TEXT NOT NULL,
+    workplace_code TEXT,
+    result         TEXT NOT NULL DEFAULT 'ok'
+                   CHECK (result IN ('ok','missing','extra')),
+    checked_at     TEXT NOT NULL,
+    checked_by     TEXT NOT NULL DEFAULT '',
+    comment        TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_inventory_check
+    ON inventory_checks(session_id, equipment_type, equipment_no);
+CREATE INDEX IF NOT EXISTS ix_inventory_checks_session
+    ON inventory_checks(session_id, result);
+
+-- 16. Кто сейчас работает с базой (сетевой режим) ------------------------
+CREATE TABLE IF NOT EXISTS app_sessions (
+    session_id  TEXT PRIMARY KEY,
+    user_login  TEXT NOT NULL,
+    host_name   TEXT NOT NULL DEFAULT '',
+    started_at  TEXT NOT NULL,
+    heartbeat   TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_app_sessions_heartbeat
+    ON app_sessions(heartbeat DESC);
+
+-- 17. Версия схемы --------------------------------------------------------
 CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL);

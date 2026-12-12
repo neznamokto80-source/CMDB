@@ -48,6 +48,22 @@ class SearchTab(QWidget):
         root.setContentsMargins(12, 12, 12, 12)
         root.setSpacing(10)
 
+        # Сканер штрихкодов и QR работает как клавиатура: ввёл код и Enter.
+        scan_row = QHBoxLayout()
+        scan_label = QLabel("Сканировать код:")
+        self.scan_edit = SearchLineEdit("Наклейка с QR или штрихкодом", 260)
+        self.scan_edit.setToolTip(
+            "Наведите сканер и нажмите Enter: карточка откроется сразу"
+        )
+        self.scan_edit.returnPressed.connect(self.scan_code)
+        self.scan_button = QPushButton("Открыть")
+        self.scan_button.setObjectName("secondary")
+        self.scan_button.clicked.connect(self.scan_code)
+        scan_row.addWidget(scan_label)
+        scan_row.addWidget(self.scan_edit, 1)
+        scan_row.addWidget(self.scan_button)
+        root.addLayout(scan_row)
+
         row = QHBoxLayout()
         self.kind_combo = QComboBox(self)
         for value, label in SEARCH_KINDS:
@@ -139,6 +155,42 @@ class SearchTab(QWidget):
             self.openRequested.emit("links", key)
             return
         self.openRequested.emit(entity, key)
+
+    def scan_code(self) -> None:
+        """Открывает карточку по коду с наклейки (сканер или ручной ввод)."""
+        code = self.scan_edit.text().strip()
+        if not code:
+            self.scan_edit.setFocus()
+            return
+        try:
+            rows = self.services.search.search(code, "all", 10)
+        except Exception as exc:  # noqa: BLE001 - сканирование не должно падать
+            QMessageBox.warning(self, "Сканирование", f"Не удалось найти код: {exc}")
+            return
+        exact = [
+            row for row in rows if str(row.get("key") or "").lower() == code.lower()
+        ]
+        target = (exact or rows or [None])[0]
+        if target is None:
+            QMessageBox.information(
+                self,
+                "Сканирование",
+                f"Код «{code}» не найден в актуальных записях.",
+            )
+            self.scan_edit.selectAll()
+            return
+        entity = str(target.get("entity") or "")
+        key = str(target.get("key") or "")
+        if entity in ("placements", "assignments"):
+            self.openRequested.emit("links", key)
+        elif entity:
+            self.openRequested.emit(entity, key)
+        self.scan_edit.clear()
+
+    def focus_scan(self) -> None:
+        """Фокус в поле сканера (Ctrl+L)."""
+        self.scan_edit.setFocus()
+        self.scan_edit.selectAll()
 
     def focus_search(self) -> None:
         """Переводит фокус в строку поиска (Ctrl+F)."""
