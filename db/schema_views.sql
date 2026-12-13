@@ -3,6 +3,11 @@
 
 -- Представления пересоздаются при каждом старте: так их определения
 -- обновляются без отдельной миграции (представления дешёвые).
+DROP VIEW IF EXISTS computers;
+DROP VIEW IF EXISTS laptops;
+DROP VIEW IF EXISTS printers;
+DROP VIEW IF EXISTS monitors;
+DROP VIEW IF EXISTS phones;
 DROP VIEW IF EXISTS v_workplaces_current;
 DROP VIEW IF EXISTS v_users_current;
 DROP VIEW IF EXISTS v_computers_current;
@@ -27,6 +32,19 @@ CREATE VIEW v_workplaces_current AS
     SELECT * FROM workplaces WHERE valid_to IS NULL;
 CREATE VIEW v_users_current AS
     SELECT * FROM users WHERE valid_to IS NULL;
+-- Вид техники — только чтение. Физически всё лежит в таблице devices;
+-- эти представления дают привычную выборку по одному виду устройства.
+CREATE VIEW computers AS
+    SELECT * FROM devices WHERE device_type = 'pc';
+CREATE VIEW laptops AS
+    SELECT * FROM devices WHERE device_type = 'laptop';
+CREATE VIEW printers AS
+    SELECT * FROM devices WHERE device_type = 'printer';
+CREATE VIEW monitors AS
+    SELECT * FROM devices WHERE device_type = 'monitor';
+CREATE VIEW phones AS
+    SELECT * FROM devices WHERE device_type = 'phone';
+
 CREATE VIEW v_computers_current AS
     SELECT * FROM computers WHERE valid_to IS NULL;
 CREATE VIEW v_laptops_current AS

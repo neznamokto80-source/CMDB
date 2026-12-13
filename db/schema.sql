@@ -54,10 +54,15 @@ CREATE INDEX IF NOT EXISTS ix_users_history
 CREATE INDEX IF NOT EXISTS ix_users_valid_to
     ON users(login, valid_to);
 
--- 3. Компьютеры -----------------------------------------------------------
-CREATE TABLE IF NOT EXISTS computers (
+-- 3. Техника: компьютеры, ноутбуки, принтеры, мониторы и телефоны --------
+-- Одна таблица для всех устройств. Вид устройства — колонка device_type.
+-- Реквизиты, которых нет у вида, остаются пустыми (NULL).
+CREATE TABLE IF NOT EXISTS devices (
     row_id        INTEGER PRIMARY KEY AUTOINCREMENT,
+    device_type   TEXT NOT NULL
+                  CHECK (device_type IN ('pc','laptop','printer','monitor','phone')),
     inventory_no  TEXT NOT NULL,
+    name          TEXT,
     model         TEXT,
     cpu           TEXT,
     ram_gb        INTEGER,
@@ -66,145 +71,42 @@ CREATE TABLE IF NOT EXISTS computers (
     ip            TEXT,
     serial_no     TEXT,
     owner         TEXT,
-    name          TEXT,
     cabinet       TEXT,
     profile_url   TEXT,
+    host_name     TEXT,
     manufacture_date TEXT,
     inventory_date   TEXT,
     ke            TEXT,
     decommissioned_on TEXT,
-    status        TEXT NOT NULL DEFAULT 'active',
-    comment       TEXT,
-    valid_from    TEXT NOT NULL,
-    valid_to      TEXT,
-    created_by    TEXT NOT NULL,
-    CHECK (valid_to IS NULL OR valid_to > valid_from),
-    CHECK (ram_gb IS NULL OR ram_gb > 0),
-    CHECK (disk_gb IS NULL OR disk_gb > 0)
-);
-CREATE UNIQUE INDEX IF NOT EXISTS ux_computers_current
-    ON computers(inventory_no) WHERE valid_to IS NULL;
-CREATE INDEX IF NOT EXISTS ix_computers_history
-    ON computers(inventory_no, valid_from DESC);
-CREATE INDEX IF NOT EXISTS ix_computers_valid_to
-    ON computers(inventory_no, valid_to);
-
--- 4. Ноутбуки -------------------------------------------------------------
-CREATE TABLE IF NOT EXISTS laptops (
-    row_id        INTEGER PRIMARY KEY AUTOINCREMENT,
-    inventory_no  TEXT NOT NULL,
-    model         TEXT,
-    cpu           TEXT,
-    ram_gb        INTEGER,
-    disk_gb       INTEGER,
-    os            TEXT,
-    ip            TEXT,
-    serial_no     TEXT,
-    owner         TEXT,
-    name          TEXT,
-    cabinet       TEXT,
-    profile_url   TEXT,
-    manufacture_date TEXT,
-    inventory_date   TEXT,
-    ke            TEXT,
-    decommissioned_on TEXT,
-    status        TEXT NOT NULL DEFAULT 'active',
-    comment       TEXT,
-    valid_from    TEXT NOT NULL,
-    valid_to      TEXT,
-    created_by    TEXT NOT NULL,
-    CHECK (valid_to IS NULL OR valid_to > valid_from),
-    CHECK (ram_gb IS NULL OR ram_gb > 0),
-    CHECK (disk_gb IS NULL OR disk_gb > 0)
-);
-CREATE UNIQUE INDEX IF NOT EXISTS ux_laptops_current
-    ON laptops(inventory_no) WHERE valid_to IS NULL;
-CREATE INDEX IF NOT EXISTS ix_laptops_history
-    ON laptops(inventory_no, valid_from DESC);
-CREATE INDEX IF NOT EXISTS ix_laptops_valid_to
-    ON laptops(inventory_no, valid_to);
-
--- 5. Принтеры -------------------------------------------------------------
-CREATE TABLE IF NOT EXISTS printers (
-    row_id          INTEGER PRIMARY KEY AUTOINCREMENT,
-    inventory_no    TEXT NOT NULL,
-    name            TEXT,
-    model           TEXT,
-    host_name       TEXT,
-    manufacture_date TEXT,
-    location        TEXT,
-    cabinet         TEXT,
-    ip              TEXT,
-    web_url         TEXT,
-    serial_no       TEXT,
-    page_count      INTEGER,
-    inventory_date  TEXT,
+    location      TEXT,
+    web_url       TEXT,
+    page_count    INTEGER,
     cartridge_model TEXT,
-    decommissioned_on TEXT,
-    status          TEXT NOT NULL DEFAULT 'active',
-    valid_from      TEXT NOT NULL,
-    valid_to        TEXT,
-    created_by      TEXT NOT NULL,
-    CHECK (valid_to IS NULL OR valid_to > valid_from)
-);
-CREATE UNIQUE INDEX IF NOT EXISTS ux_printers_current
-    ON printers(inventory_no) WHERE valid_to IS NULL;
-CREATE INDEX IF NOT EXISTS ix_printers_history
-    ON printers(inventory_no, valid_from DESC);
-CREATE INDEX IF NOT EXISTS ix_printers_valid_to
-    ON printers(inventory_no, valid_to);
-
--- 6. Мониторы -------------------------------------------------------------
-CREATE TABLE IF NOT EXISTS monitors (
-    row_id        INTEGER PRIMARY KEY AUTOINCREMENT,
-    inventory_no  TEXT NOT NULL,
-    name          TEXT,
-    model         TEXT,
     diagonal      REAL,
-    cabinet       TEXT,
-    manufacture_date TEXT,
-    owner         TEXT,
-    serial_no     TEXT,
-    ke            TEXT,
-    decommissioned_on TEXT,
-    status        TEXT NOT NULL DEFAULT 'active',
-    comment       TEXT,
-    valid_from    TEXT NOT NULL,
-    valid_to      TEXT,
-    created_by    TEXT NOT NULL,
-    CHECK (valid_to IS NULL OR valid_to > valid_from),
-    CHECK (diagonal IS NULL OR diagonal > 0)
-);
-CREATE UNIQUE INDEX IF NOT EXISTS ux_monitors_current
-    ON monitors(inventory_no) WHERE valid_to IS NULL;
-CREATE INDEX IF NOT EXISTS ix_monitors_history
-    ON monitors(inventory_no, valid_from DESC);
-CREATE INDEX IF NOT EXISTS ix_monitors_valid_to
-    ON monitors(inventory_no, valid_to);
-
--- 7. Телефоны -------------------------------------------------------------
-CREATE TABLE IF NOT EXISTS phones (
-    row_id        INTEGER PRIMARY KEY AUTOINCREMENT,
-    inventory_no  TEXT NOT NULL,
-    model         TEXT,
     phone_number  TEXT,
     imei          TEXT,
-    serial_no     TEXT,
-    cabinet       TEXT,
-    decommissioned_on TEXT,
+    warranty_until TEXT,
+    storage_place  TEXT,
+    reserved_for   TEXT,
     status        TEXT NOT NULL DEFAULT 'active',
     comment       TEXT,
     valid_from    TEXT NOT NULL,
     valid_to      TEXT,
     created_by    TEXT NOT NULL,
-    CHECK (valid_to IS NULL OR valid_to > valid_from)
+    CHECK (valid_to IS NULL OR valid_to > valid_from),
+    CHECK (ram_gb IS NULL OR ram_gb > 0),
+    CHECK (disk_gb IS NULL OR disk_gb > 0),
+    CHECK (diagonal IS NULL OR diagonal > 0),
+    CHECK (page_count IS NULL OR page_count >= 0)
 );
-CREATE UNIQUE INDEX IF NOT EXISTS ux_phones_current
-    ON phones(inventory_no) WHERE valid_to IS NULL;
-CREATE INDEX IF NOT EXISTS ix_phones_history
-    ON phones(inventory_no, valid_from DESC);
-CREATE INDEX IF NOT EXISTS ix_phones_valid_to
-    ON phones(inventory_no, valid_to);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_devices_current
+    ON devices(inventory_no) WHERE valid_to IS NULL;
+CREATE INDEX IF NOT EXISTS ix_devices_history
+    ON devices(inventory_no, valid_from DESC);
+CREATE INDEX IF NOT EXISTS ix_devices_valid_to
+    ON devices(inventory_no, valid_to);
+CREATE INDEX IF NOT EXISTS ix_devices_type
+    ON devices(device_type, valid_to);
 
 -- 8. Размещение техники на РМ (версионная связь) --------------------------
 CREATE TABLE IF NOT EXISTS workplace_equipment (

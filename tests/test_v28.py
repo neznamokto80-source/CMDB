@@ -18,13 +18,13 @@ from db.attrs import (
 
 def _add_computer(database, inventory_no: str, **values) -> None:
     """Вставляет актуальную запись техники напрямую."""
-    columns = {"inventory_no": inventory_no, "valid_from": "2026-01-01",
-               "created_by": "tester"}
+    columns = {"device_type": "pc", "inventory_no": inventory_no,
+               "valid_from": "2026-01-01", "created_by": "tester"}
     columns.update(values)
     names = ", ".join(columns)
     marks = ", ".join("?" for _ in columns)
     database.execute(
-        f"INSERT INTO computers({names}) VALUES ({marks})", tuple(columns.values())
+        f"INSERT INTO devices({names}) VALUES ({marks})", tuple(columns.values())
     )
 
 
@@ -64,8 +64,8 @@ def test_same_value_for_two_types(database):
     """Одно значение может быть применимо к нескольким типам сущностей."""
     _add_computer(database, "PC-0001", model="Dell 7010")
     database.execute(
-        "INSERT INTO laptops(inventory_no, model, valid_from, created_by)"
-        " VALUES ('LT-0001', 'Dell 7010', '2026-01-01', 'tester')"
+        "INSERT INTO devices(device_type, inventory_no, model, valid_from, created_by)"
+        " VALUES ('laptop', 'LT-0001', 'Dell 7010', '2026-01-01', 'tester')"
     )
     ensure_attribute_layer(database.connection())
     assert values_for(database.connection(), "model", "pc") == ["Dell 7010"]

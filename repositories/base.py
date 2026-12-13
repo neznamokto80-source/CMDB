@@ -46,6 +46,9 @@ class VersionedRepository:
     key_prefix: str = "REC"
     #: Область применения статусов: у РМ и пользователей свои списки.
     STATUS_SCOPES = {"workplaces": "workplace", "users": "user"}
+    #: Колонка вида устройства и его код: все виды техники лежат в devices.
+    type_field: str = ""
+    type_value: str = ""
 
     def __init__(self, database: Database, lenient_codes: bool = False):
         self.db = database
@@ -205,10 +208,19 @@ class VersionedRepository:
     # ------------------------------------------------------------------ #
     #  Чтение
     # ------------------------------------------------------------------ #
+    def _type_filter(self, alias: str = "") -> tuple[str, list]:
+        """Условие по виду устройства (пусто, если вид не задан)."""
+        if not self.type_field or not self.type_value:
+            return "", []
+        prefix = f"{alias}." if alias else ""
+        return f" AND {prefix}{self.type_field} = ?", [self.type_value]
+
     def _current_row(self, conn: sqlite3.Connection, key: str) -> sqlite3.Row | None:
+        extra, extra_params = self._type_filter()
         return conn.execute(
-            f"SELECT * FROM {self.table} WHERE {self.key_field} = ? AND valid_to IS NULL",
-            (key,),
+            f"SELECT * FROM {self.table} WHERE {self.key_field} = ? AND valid_to IS NULL"
+            + extra,
+            [key] + extra_params,
         ).fetchone()
 
     def get_current(self, key: str) -> dict | None:
@@ -219,21 +231,23 @@ class VersionedRepository:
     def get_at(self, key: str, moment: str | datetime) -> dict | None:
         """Версия, действовавшая на указанный момент (UTC)."""
         stamp = moment if isinstance(moment, str) else to_utc_iso(moment)
+        extra, extra_params = self._type_filter()
         row = self.db.query_one(
             f"SELECT * FROM {self.table}"
             f" WHERE {self.key_field} = ? AND valid_from <= ?"
-            " AND (valid_to IS NULL OR valid_to > ?)"
+            " AND (valid_to IS NULL OR valid_to > ?)" + extra +
             " ORDER BY valid_from DESC LIMIT 1",
-            (self.normalize_key(key), stamp, stamp),
+            [self.normalize_key(key), stamp, stamp] + extra_params,
         )
         return dict(row) if row else None
 
     def get_history(self, key: str) -> list[dict]:
         """Все версии записи, новые сверху."""
+        extra, extra_params = self._type_filter()
         rows = self.db.query(
-            f"SELECT * FROM {self.table} WHERE {self.key_field} = ?"
+            f"SELECT * FROM {self.table} WHERE {self.key_field} = ?" + extra +
             " ORDER BY valid_from DESC",
-            (self.normalize_key(key),),
+            [self.normalize_key(key)] + extra_params,
         )
         return [dict(row) for row in rows]
 
@@ -251,8 +265,8 @@ class VersionedRepository:
         остаются только записи с обоими значениями. Неизвестное поле из
         фильтра игнорируется.
         """
-        sql = f"SELECT * FROM {self.table} WHERE valid_to IS NULL"
-        params: list = []
+        extra, params = self._type_filter()
+        sql = f"SELECT * FROM {self.table} WHERE valid_to IS NULL" + extra
 
         text = (search or "").strip()
         if text:
@@ -281,17 +295,22 @@ class VersionedRepository:
 
     def count_current(self) -> int:
         """Число актуальных записей."""
+        extra, extra_params = self._type_filter()
         return int(
             self.db.scalar(
-                f"SELECT COUNT(*) FROM {self.table} WHERE valid_to IS NULL", default=0
+                f"SELECT COUNT(*) FROM {self.table} WHERE valid_to IS NULL" + extra,
+                extra_params,
+                default=0,
             )
         )
 
     def list_keys(self) -> list[str]:
         """Ключи всех актуальных записей."""
+        extra, extra_params = self._type_filter()
         rows = self.db.query(
             f"SELECT {self.key_field} FROM {self.table} WHERE valid_to IS NULL"
-            f" ORDER BY {self.key_field}"
+            + extra + f" ORDER BY {self.key_field}",
+            extra_params,
         )
         return [str(row[0]) for row in rows]
 
@@ -311,7 +330,9 @@ class VersionedRepository:
             f"{column} IS NOT NULL",
             f"TRIM(CAST({column} AS TEXT)) <> ''",
         ]
-        params: list = []
+        extra, params = self._type_filter()
+        if extra:
+            conditions.append(extra.replace(" AND ", ""))
         for name, value in (filters or {}).items():
             text = str(value or "").strip()
             if not text or name not in self.columns or name == column:
@@ -472,6 +493,9 @@ class VersionedRepository:
         """Вставляет новую версию записи."""
         columns = list(self.columns) + ["valid_from", "valid_to", "created_by"]
         params = [values.get(name) for name in self.columns] + [moment, None, user]
+        if self.type_field and self.type_value:
+            columns.insert(0, self.type_field)
+            params.insert(0, self.type_value)
         placeholders = ", ".join("?" for _ in columns)
         sql = (
             f"INSERT INTO {self.table} ({', '.join(columns)}) VALUES ({placeholders})"

@@ -210,9 +210,9 @@ def seed_demo(
             number = f"INV-PC-{index:04d}"
             ip = f"192.168.{index // 250 + 1}.{index % 250 + 10}"
             conn.execute(
-                "INSERT INTO computers(inventory_no, name, model, cpu, ram_gb, disk_gb,"
+                "INSERT INTO devices(device_type, inventory_no, name, model, cpu, ram_gb, disk_gb,"
                 " os, ip, serial_no, status, valid_from, valid_to, created_by)"
-                " VALUES (?,?,?,?,?,?,?,?,?,?,?,NULL,?)",
+                " VALUES ('pc',?,?,?,?,?,?,?,?,?,?,?,NULL,?)",
                 (
                     number,
                     f"ПК {rng.choice(SURNAMES)}",
@@ -238,9 +238,9 @@ def seed_demo(
         for index in range(1, laptop_count + 1):
             number = f"INV-LT-{index:04d}"
             conn.execute(
-                "INSERT INTO laptops(inventory_no, name, model, cpu, ram_gb, disk_gb, os,"
+                "INSERT INTO devices(device_type, inventory_no, name, model, cpu, ram_gb, disk_gb, os,"
                 " ip, serial_no, status, valid_from, valid_to, created_by)"
-                " VALUES (?,?,?,?,?,?,?,?,?,?,?,NULL,?)",
+                " VALUES ('laptop',?,?,?,?,?,?,?,?,?,?,?,NULL,?)",
                 (
                     number,
                     f"NB {rng.choice(SURNAMES)}",
@@ -266,9 +266,9 @@ def seed_demo(
         for index in range(1, printer_count + 1):
             number = f"INV-PR-{index:04d}"
             conn.execute(
-                "INSERT INTO printers(inventory_no, model, ip, cartridge_model,"
+                "INSERT INTO devices(device_type, inventory_no, model, ip, cartridge_model,"
                 " status, valid_from, valid_to, created_by)"
-                " VALUES (?,?,?,?,?,?,NULL,?)",
+                " VALUES ('printer',?,?,?,?,?,?,NULL,?)",
                 (
                     number,
                     rng.choice(PRINTER_MODELS),
@@ -289,9 +289,9 @@ def seed_demo(
         for index in range(1, monitor_count + 1):
             number = f"INV-MN-{index:04d}"
             conn.execute(
-                "INSERT INTO monitors(inventory_no, model, diagonal, serial_no,"
+                "INSERT INTO devices(device_type, inventory_no, model, diagonal, serial_no,"
                 " status, valid_from, valid_to, created_by)"
-                " VALUES (?,?,?,?,?,?,NULL,?)",
+                " VALUES ('monitor',?,?,?,?,?,?,NULL,?)",
                 (
                     number,
                     rng.choice(MONITOR_MODELS),
@@ -312,9 +312,9 @@ def seed_demo(
         for index in range(1, phone_count + 1):
             number = f"INV-PH-{index:04d}"
             conn.execute(
-                "INSERT INTO phones(inventory_no, model, phone_number, imei, status,"
+                "INSERT INTO devices(device_type, inventory_no, model, phone_number, imei, status,"
                 " valid_from, valid_to, created_by)"
-                " VALUES (?,?,?,?,?,?,NULL,?)",
+                " VALUES ('phone',?,?,?,?,?,?,NULL,?)",
                 (
                     number,
                     rng.choice(PHONE_MODELS),
@@ -397,7 +397,7 @@ def seed_demo(
         for index, number in enumerate(computers):
             if index % 7 == 0:
                 created["history"] += _add_status_history(
-                    conn, "computers", "inventory_no", number, "active", moment, past, user
+                    conn, "devices", "inventory_no", number, "active", moment, past, user
                 )
         for index, number in enumerate(printers[:3]):
             if count > 2:

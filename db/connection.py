@@ -39,11 +39,7 @@ SQLITE_HEADER = b"SQLite format 3\x00"
 REQUIRED_TABLES = (
     "workplaces",
     "users",
-    "computers",
-    "laptops",
-    "printers",
-    "monitors",
-    "phones",
+    "devices",
     "workplace_equipment",
     "user_equipment",
     "audit_log",
@@ -59,6 +55,11 @@ REQUIRED_TABLES = (
     "schema_version",
 )
 REQUIRED_VIEWS = (
+    "computers",
+    "laptops",
+    "printers",
+    "monitors",
+    "phones",
     "v_workplaces_current",
     "v_users_current",
     "v_computers_current",
@@ -83,11 +84,8 @@ REQUIRED_INDEXES = (
     "ix_workplaces_history",
     "ux_users_current",
     "ix_users_history",
-    "ux_computers_current",
-    "ux_laptops_current",
-    "ux_printers_current",
-    "ux_monitors_current",
-    "ux_phones_current",
+    "ux_devices_current",
+    "ix_devices_type",
     "ux_wp_equipment_pair",
     "ux_equipment_active_owner",
     "ux_user_equipment_pair",
@@ -450,18 +448,28 @@ class Database:
     def stats(self) -> dict[str, int]:
         """Число актуальных записей по каждой сущности."""
         tables = (
-            ("workplaces", "workplaces"),
-            ("users", "users"),
-            ("computers", "computers"),
-            ("laptops", "laptops"),
-            ("printers", "printers"),
-            ("monitors", "monitors"),
-            ("phones", "phones"),
-            ("placement", "workplace_equipment"),
-            ("assignment", "user_equipment"),
+            ("workplaces", "workplaces", ""),
+            ("users", "users", ""),
+            ("computers", "devices", "pc"),
+            ("laptops", "devices", "laptop"),
+            ("printers", "devices", "printer"),
+            ("monitors", "devices", "monitor"),
+            ("phones", "devices", "phone"),
+            ("placement", "workplace_equipment", ""),
+            ("assignment", "user_equipment", ""),
         )
         result: dict[str, int] = {}
-        for name, table in tables:
+        for name, table, device_type in tables:
+            if device_type:
+                result[name] = int(
+                    self.scalar(
+                        f"SELECT COUNT(*) FROM {table}"
+                        " WHERE valid_to IS NULL AND device_type = ?",
+                        (device_type,),
+                        default=0,
+                    )
+                )
+                continue
             result[name] = int(
                 self.scalar(
                     f"SELECT COUNT(*) FROM {table} WHERE valid_to IS NULL", default=0

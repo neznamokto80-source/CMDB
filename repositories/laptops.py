@@ -8,7 +8,9 @@ class LaptopRepository(VersionedRepository):
     """Версионная таблица laptops с бизнес-ключом inventory_no."""
 
     entity = "laptops"
-    table = "laptops"
+    table = "devices"
+    type_field = "device_type"
+    type_value = "laptop"
     key_field = "inventory_no"
     label = "Ноутбук"
     key_prefix = "LT"

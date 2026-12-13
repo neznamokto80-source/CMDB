@@ -32,7 +32,7 @@ from typing import Callable
 
 logger = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 11
+SCHEMA_VERSION = 12
 
 
 def current_version(conn: sqlite3.Connection) -> int:
@@ -56,6 +56,11 @@ def _columns(conn: sqlite3.Connection, table: str) -> set[str]:
     except sqlite3.Error:
         return set()
     return {str(row[1]) for row in rows}
+
+
+def _table_exists(conn: sqlite3.Connection, table: str) -> bool:
+    """Есть ли таблица в базе."""
+    return bool(_table_sql(conn, table))
 
 
 def _table_sql(conn: sqlite3.Connection, table: str) -> str:
@@ -210,6 +215,8 @@ _COMMENT_TABLES = (
 def _migrate_v5(conn: sqlite3.Connection) -> None:
     """Добавляет колонку «Комментарий» только там, где её ещё нет."""
     for table in _COMMENT_TABLES:
+        if not _table_exists(conn, table):
+            continue
         if "comment" in _columns(conn, table):
             continue
         logger.info("Миграция v5: добавляю %s.comment", table)
@@ -294,6 +301,8 @@ _V7_COLUMNS: dict[str, tuple[tuple[str, str], ...]] = {
 def _migrate_v7(conn: sqlite3.Connection) -> None:
     """Новые реквизиты учётных таблиц; MAC-адрес убирается из техники."""
     for table, columns in _V7_COLUMNS.items():
+        if not _table_exists(conn, table):
+            continue
         existing = _columns(conn, table)
         for name, kind in columns:
             if name in existing:
@@ -355,6 +364,8 @@ _V9_COLUMNS: dict[str, tuple[tuple[str, str], ...]] = {
 def _migrate_v9(conn: sqlite3.Connection) -> None:
     """Новые колонки техники и таблицы обслуживания и инвентаризации."""
     for table, columns in _V9_COLUMNS.items():
+        if not _table_exists(conn, table):
+            continue
         existing = _columns(conn, table)
         for name, kind in columns:
             if name in existing:
@@ -537,6 +548,109 @@ def _migrate_v11(conn: sqlite3.Connection) -> None:
         logger.info("Миграция v11: удалено таблиц справочников: %s", len(names))
 
 
+_SCHEMA_V12_DEVICES = """
+CREATE TABLE IF NOT EXISTS devices (
+    row_id        INTEGER PRIMARY KEY AUTOINCREMENT,
+    device_type   TEXT NOT NULL
+                  CHECK (device_type IN ('pc','laptop','printer','monitor','phone')),
+    inventory_no  TEXT NOT NULL,
+    name          TEXT,
+    model         TEXT,
+    cpu           TEXT,
+    ram_gb        INTEGER,
+    disk_gb       INTEGER,
+    os            TEXT,
+    ip            TEXT,
+    serial_no     TEXT,
+    owner         TEXT,
+    cabinet       TEXT,
+    profile_url   TEXT,
+    host_name     TEXT,
+    manufacture_date TEXT,
+    inventory_date   TEXT,
+    ke            TEXT,
+    decommissioned_on TEXT,
+    location      TEXT,
+    web_url       TEXT,
+    page_count    INTEGER,
+    cartridge_model TEXT,
+    diagonal      REAL,
+    phone_number  TEXT,
+    imei          TEXT,
+    warranty_until TEXT,
+    storage_place  TEXT,
+    reserved_for   TEXT,
+    status        TEXT NOT NULL DEFAULT 'active',
+    comment       TEXT,
+    valid_from    TEXT NOT NULL,
+    valid_to      TEXT,
+    created_by    TEXT NOT NULL,
+    CHECK (valid_to IS NULL OR valid_to > valid_from),
+    CHECK (ram_gb IS NULL OR ram_gb > 0),
+    CHECK (disk_gb IS NULL OR disk_gb > 0),
+    CHECK (diagonal IS NULL OR diagonal > 0),
+    CHECK (page_count IS NULL OR page_count >= 0)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_devices_current
+    ON devices(inventory_no) WHERE valid_to IS NULL;
+CREATE INDEX IF NOT EXISTS ix_devices_history
+    ON devices(inventory_no, valid_from DESC);
+CREATE INDEX IF NOT EXISTS ix_devices_valid_to
+    ON devices(inventory_no, valid_to);
+CREATE INDEX IF NOT EXISTS ix_devices_type
+    ON devices(device_type, valid_to);
+"""
+
+#: Старые таблицы техники → код вида устройства в devices.
+LEGACY_DEVICE_TABLES: dict[str, str] = {
+    "computers": "pc",
+    "laptops": "laptop",
+    "printers": "printer",
+    "monitors": "monitor",
+    "phones": "phone",
+}
+
+#: Колонки таблицы devices (без row_id и device_type).
+DEVICE_COLUMNS: tuple[str, ...] = (
+    "inventory_no", "name", "model", "cpu", "ram_gb", "disk_gb", "os", "ip",
+    "serial_no", "owner", "cabinet", "profile_url", "host_name",
+    "manufacture_date", "inventory_date", "ke", "decommissioned_on",
+    "location", "web_url", "page_count", "cartridge_model", "diagonal",
+    "phone_number", "imei", "warranty_until", "storage_place", "reserved_for",
+    "status", "comment", "valid_from", "valid_to", "created_by",
+)
+
+
+def _migrate_v12(conn: sqlite3.Connection) -> None:
+    """Сводит пять таблиц техники в одну таблицу devices.
+
+    Строки переносятся как есть: valid_from/valid_to сохраняются, история
+    не меняется. Номера row_id выдаются заново — на них никто не ссылается,
+    связи хранят инвентарный номер. Повторный запуск безопасен: уже
+    перенесённые таблицы отсутствуют.
+    """
+    conn.executescript(_SCHEMA_V12_DEVICES)
+    for table, device_type in LEGACY_DEVICE_TABLES.items():
+        row = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)
+        ).fetchone()
+        if row is None:
+            continue
+        present = {
+            str(item[1])
+            for item in conn.execute(f"PRAGMA table_info({table})").fetchall()
+        }
+        columns = [name for name in DEVICE_COLUMNS if name in present]
+        names = ", ".join(["device_type"] + columns)
+        values = ", ".join(columns)
+        conn.execute(
+            f"INSERT INTO devices ({names}) SELECT ?, {values} FROM {table}",
+            (device_type,),
+        )
+        conn.execute(f"DROP TABLE {table}")
+        logger.info("Миграция v12: %s перенесена в devices", table)
+
+
 MIGRATIONS: dict[int, str | Callable[[sqlite3.Connection], None]] = {
     2: _migrate_v2,
     3: _SCHEMA_V3_STATUSES,
@@ -548,6 +662,7 @@ MIGRATIONS: dict[int, str | Callable[[sqlite3.Connection], None]] = {
     9: _migrate_v9,
     10: _migrate_v10,
     11: _migrate_v11,
+    12: _migrate_v12,
 }
 
 
