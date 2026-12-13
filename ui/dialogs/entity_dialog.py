@@ -41,7 +41,7 @@ from services import AppServices
 from ui import style
 from ui.dialogs.values_dialog import ValuesDialog
 from ui.widgets.field_options import field_values
-from utils.errors import CmdbError, ValidationError
+from utils.errors import CmdbError, StaleVersionError, ValidationError
 from utils.fields import (
     ENTITY_EQUIPMENT_TYPE,
     ENTITY_KEYS,
@@ -629,19 +629,15 @@ class EntityDialog(QDialog):
 
         data = self.values()
         try:
-            if self.key and getattr(self, "_opened_valid_from", ""):
-                # Кто-то изменил запись, пока форма была открыта.
-                fresh = self.service.get_current(self.key)
-                if fresh and str(fresh.get("valid_from") or "") != self._opened_valid_from:
-                    QMessageBox.warning(
-                        self,
-                        "Запись изменилась",
-                        "Эту запись уже изменил другой пользователь. "
-                        "Закройте форму и откройте её заново.",
-                    )
-                    return False
             if self.key:
-                self.service.update(self.key, data, self.services.user)
+                # Версию, с которой открыта форма, сверяет сам репозиторий
+                # внутри транзакции: правка не затрёт чужую.
+                self.service.update(
+                    self.key,
+                    data,
+                    self.services.user,
+                    expected_valid_from=getattr(self, "_opened_valid_from", ""),
+                )
             else:
                 self.service.create(data, self.services.user)
             self._apply_links(data)
@@ -651,6 +647,18 @@ class EntityDialog(QDialog):
                 style.mark_error(widget)
                 widget.setFocus()
             QMessageBox.warning(self, "Проверьте данные", exc.message)
+            return False
+        except StaleVersionError as exc:
+            # Запись изменили, пока форма была открыта. Сохранять поверх
+            # нельзя: второй пользователь затёр бы чужую правку.
+            QMessageBox.warning(self, "Запись изменилась", str(exc))
+            if QMessageBox.question(
+                self,
+                "Перечитать запись",
+                "Показать текущие значения записи?\n"
+                "Несохранённые правки этой формы будут потеряны.",
+            ) == QMessageBox.Yes:
+                self._load(self.key)
             return False
         except CmdbError as exc:
             QMessageBox.warning(self, "Не удалось сохранить", str(exc))

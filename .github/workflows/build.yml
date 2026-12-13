@@ -1,0 +1,64 @@
+name: build
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  test:
+    name: Тесты
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Зависимости
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+          python -m pip install -r web/requirements.txt
+          python -m pip install pytest pytest-qt
+      - name: pytest
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: pytest -v
+
+  build:
+    name: EXE и релиз
+    needs: test
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Зависимости
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+          python -m pip install pytest pytest-qt
+      - name: Тесты в среде сборки
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: pytest -v
+      - name: Сборка EXE
+        run: python build_exe.py --gui
+      - name: Проверка файла
+        run: python -c "import pathlib,sys; p=pathlib.Path('dist/CMDB.exe'); d=p.read_bytes()[:2]; print(p, p.stat().st_size); sys.exit(0 if d==b'MZ' else 1)"
+      - name: Артефакт
+        uses: actions/upload-artifact@v4
+        with:
+          name: CMDB-exe
+          path: dist/CMDB.exe
+      - name: Релиз по тегу
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "${{ github.ref_name }}" "dist/CMDB.exe" --title "${{ github.ref_name }}" --notes-file ChangeLog.md

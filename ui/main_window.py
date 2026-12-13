@@ -36,6 +36,7 @@ from ui.dialogs.access_dialog import AccessDialog
 from ui.dialogs.database_dialog import DatabaseDialog
 from ui.dialogs.help_dialog import HelpDialog
 from ui.dialogs.import_dialog import ImportDialog
+from ui.dialogs.reminder_dialog import ReminderDialog
 from ui.tabs.assignments_tab import AssignmentsTab
 from ui.tabs.audit_tab import AuditTab
 from ui.tabs.computers_tab import ComputersTab
@@ -49,6 +50,7 @@ from ui.tabs.quality_tab import QualityTab
 from ui.tabs.reports_tab import ReportsTab
 from ui.tabs.search_tab import SearchTab
 from ui.tabs.settings_tab import SettingsTab
+from ui.tabs.software_tab import SoftwareTab
 from ui.tabs.statuses_tab import StatusesTab
 from ui.tabs.users_tab import UsersTab
 from ui.tabs.values_tab import ValuesTab
@@ -113,6 +115,19 @@ class MainWindow(QMainWindow):
             names = ", ".join(sorted({str(item["user_login"]) for item in others}))
             self.status.flash(f"С базой работают: {names}")
 
+    def show_reminders(self) -> None:
+        """Напоминания о гарантии, ТО и инвентаризации при запуске."""
+        try:
+            items = self.services.reminders.collect()
+        except Exception:  # noqa: BLE001 - напоминания не должны мешать работе
+            logger.warning("Не удалось построить напоминания", exc_info=True)
+            return
+        if not items:
+            return
+        dialog = ReminderDialog(items, self)
+        dialog.openRequested.connect(self.open_record)
+        dialog.exec_()
+
     # ------------------------------------------------------------------ #
     #  Построение окна
     # ------------------------------------------------------------------ #
@@ -155,6 +170,7 @@ class MainWindow(QMainWindow):
         self.values_tab = ValuesTab(self.services, self.config, self)
         self.inventory_tab = InventoryTab(self.services, self.config, self)
         self.reports_tab = ReportsTab(self.services, self.config, self)
+        self.software_tab = SoftwareTab(self.services, self.config, self)
         self.settings_tab = SettingsTab(self.services, self.config, self)
         self.settings_tab.databaseChangeRequested.connect(
             self._on_database_change_requested
@@ -190,6 +206,7 @@ class MainWindow(QMainWindow):
             (self.values_tab, "Значения"),
         )
         last_sections = (
+            (self.software_tab, "Программы и лицензии"),
             (self.quality_tab, "Качество данных"),
             (self.audit_tab, "Журнал изменений"),
             (self.settings_tab, "Настройки"),
@@ -297,6 +314,10 @@ class MainWindow(QMainWindow):
         find_action.setShortcut(QKeySequence("Ctrl+F"))
         find_action.triggered.connect(self._focus_search)
         view_menu.addAction(find_action)
+
+        reminders_action = QAction("Напоминания…", self)
+        reminders_action.triggered.connect(self.show_reminders)
+        view_menu.addAction(reminders_action)
 
         scan_action = QAction("Сканировать код (QR, штрихкод)", self)
         scan_action.setShortcut(QKeySequence("Ctrl+L"))
@@ -529,22 +550,10 @@ class MainWindow(QMainWindow):
     #  Роль пользователя
     # ------------------------------------------------------------------ #
     def open_access(self) -> None:
-        """Имя пользователя и роль: автор правок и доступные действия."""
-        dialog = AccessDialog(self.config, self)
-        if dialog.exec_() != QDialog.Accepted:
-            return
-        user, role = dialog.values()
-        self.config.set("user", "current_user", user)
-        self.config.set("access", "role", role)
-        try:
-            self.config.save()
-        except OSError as exc:
-            QMessageBox.warning(self, "Доступ", f"Не удалось сохранить:\n{exc}")
-            return
-        self.services.user = user or self.services.user
+        """Учётные записи, роли и пароли: данные берутся из базы."""
+        AccessDialog(self.services, self).exec_()
         self.status.set_user(self.services.user)
         self.apply_roles()
-        self.status.flash("Роль применена. Для полного действия перезапустите программу.")
 
     def apply_roles(self) -> None:
         """Скрывает действия, недоступные текущей роли."""
@@ -561,6 +570,9 @@ class MainWindow(QMainWindow):
         inventory_role = getattr(self.inventory_tab, "apply_role", None)
         if callable(inventory_role):
             inventory_role()
+        software_role = getattr(self.software_tab, "apply_role", None)
+        if callable(software_role):
+            software_role()
         for widget in (self.statuses_tab, self.values_tab, self.settings_tab):
             index = self.stack.indexOf(widget)
             item = self._nav_items.get(index)

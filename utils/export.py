@@ -62,7 +62,7 @@ def export_workbook(path: Path, sheets: list[tuple[str, list[tuple[str, str]], l
         from openpyxl.utils import get_column_letter
     except ImportError as exc:  # pragma: no cover - зависит от окружения
         raise ExportUnavailable(
-            "Для Excel нужна библиотека openpyxl: pip install openpyxl"
+            "Для Excel нужна библиотека openpyxl: python -m pip install openpyxl"
         ) from exc
 
     path = Path(path)
@@ -108,7 +108,7 @@ def export_excel(
         from openpyxl.utils import get_column_letter
     except ImportError as exc:  # pragma: no cover - зависит от окружения
         raise ExportUnavailable(
-            "Для Excel нужна библиотека openpyxl: pip install openpyxl"
+            "Для Excel нужна библиотека openpyxl: python -m pip install openpyxl"
         ) from exc
 
     path = Path(path)

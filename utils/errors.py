@@ -43,5 +43,21 @@ class ConflictError(CmdbError):
     """Нарушено бизнес-правило уникальности или связности."""
 
 
+class StaleVersionError(ConflictError):
+    """Запись изменили после того, как её открыл пользователь.
+
+    Сохранение отменяется: иначе правка второго пользователя молча затрёт
+    правку первого. Форма предлагает перечитать текущую версию.
+    """
+
+    def __init__(self, message: str = "", expected: str = "", actual: str = ""):
+        super().__init__(
+            message
+            or "Запись изменил другой пользователь. Перечитайте её и повторите правку."
+        )
+        self.expected = expected
+        self.actual = actual
+
+
 class DatabaseError(CmdbError):
     """Проблема с файлом БД, драйвером или схемой."""

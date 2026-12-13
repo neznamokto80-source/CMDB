@@ -26,8 +26,17 @@ REPORTS: tuple[tuple[str, str], ...] = (
     ("load_by_user", "Техника по пользователям"),
     ("models", "Модели техники"),
     ("service_jobs", "Журнал обслуживания"),
+    ("movement", "Движение техники"),
 )
 REPORT_LABELS = dict(REPORTS)
+
+
+def _format_stamp(value) -> str:
+    """Момент UTC в читаемую строку: без «T», без секунд."""
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    return text[:16].replace("T", " ")
 
 
 class ReportService:
@@ -48,6 +57,56 @@ class ReportService:
         title = REPORT_LABELS.get(name, name)
         columns, rows = builder(int(days))
         return {"title": title, "columns": columns, "rows": rows}
+
+    # ------------------------------------------------------------------ #
+    #  Движение техники
+    # ------------------------------------------------------------------ #
+    def _report_movement(self, days: int = 0):
+        """Цепочка перемещений: где стояла, у кого была, когда.
+
+        Строки берутся из истории связей: каждая версия размещения на РМ и
+        каждая выдача пользователю. Свежие строки сверху. По этой цепочке
+        видно, откуда пришла техника и кто был ответственным.
+        """
+        columns = [
+            ("equipment_no", "Номер"),
+            ("action", "Событие"),
+            ("place", "Где / у кого"),
+            ("from", "С"),
+            ("to", "По"),
+            ("author", "Кто изменил"),
+        ]
+        sql = (
+            "SELECT 'workplace' AS kind, equipment_no,"
+            " workplace_code AS place, created_by AS author,"
+            " valid_from, valid_to FROM workplace_equipment"
+            " UNION ALL"
+            " SELECT 'user', equipment_no, user_login, created_by,"
+            " valid_from, valid_to FROM user_equipment"
+            " ORDER BY equipment_no, valid_from DESC"
+        )
+        rows: list[dict] = []
+        for row in self.db.query(sql):
+            number = str(row["equipment_no"] or "")
+            if not number:
+                continue
+            rows.append(
+                {
+                    "equipment_no": number,
+                    "action": (
+                        "Размещение на РМ"
+                        if str(row["kind"]) == "workplace"
+                        else "Выдано пользователю"
+                    ),
+                    "place": str(row["place"] or ""),
+                    "from": _format_stamp(row["valid_from"]),
+                    "to": _format_stamp(row["valid_to"]) or "сейчас",
+                    "author": str(row["author"] or ""),
+                }
+            )
+            if len(rows) >= 2000:
+                break
+        return columns, rows
 
     # ------------------------------------------------------------------ #
     #  Сводка

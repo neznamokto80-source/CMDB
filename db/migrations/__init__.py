@@ -32,7 +32,7 @@ from typing import Callable
 
 logger = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 14
+SCHEMA_VERSION = 15
 
 
 def current_version(conn: sqlite3.Connection) -> int:
@@ -912,6 +912,89 @@ def _migrate_v14(conn: sqlite3.Connection) -> None:
     logger.info("Миграция v14: описаний схемы записано %s", count)
 
 
+#: Учётные записи, вложения и учёт программ с лицензиями.
+#: Роль и пароль теперь в базе: config.json её больше не задаёт.
+_SCHEMA_V15_ACCOUNTS = """
+CREATE TABLE IF NOT EXISTS app_users (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    login         TEXT NOT NULL UNIQUE,
+    full_name     TEXT,
+    department    TEXT,
+    role          TEXT NOT NULL DEFAULT 'viewer'
+                  CHECK (role IN ('admin','editor','viewer')),
+    password_hash TEXT NOT NULL,
+    password_salt TEXT NOT NULL,
+    is_active     INTEGER NOT NULL DEFAULT 1,
+    created_at    TEXT NOT NULL,
+    last_login    TEXT
+);
+
+CREATE TABLE IF NOT EXISTS attachments (
+    attachment_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    entity        TEXT NOT NULL,
+    entity_key    TEXT NOT NULL,
+    file_name     TEXT NOT NULL,
+    stored_name   TEXT NOT NULL UNIQUE,
+    caption       TEXT,
+    size          INTEGER,
+    created_at    TEXT NOT NULL,
+    created_by    TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_attachments_entity
+    ON attachments(entity, entity_key);
+
+CREATE TABLE IF NOT EXISTS software (
+    software_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name        TEXT NOT NULL,
+    vendor      TEXT,
+    kind        TEXT,
+    notes       TEXT,
+    is_active   INTEGER NOT NULL DEFAULT 1,
+    created_at  TEXT NOT NULL,
+    created_by  TEXT,
+    UNIQUE (name, vendor)
+);
+
+CREATE TABLE IF NOT EXISTS licenses (
+    license_id    INTEGER PRIMARY KEY AUTOINCREMENT,
+    software_id   INTEGER NOT NULL
+                  REFERENCES software(software_id) ON DELETE CASCADE,
+    license_key   TEXT,
+    seats         INTEGER NOT NULL DEFAULT 1
+                  CHECK (seats >= 0),
+    valid_until   TEXT,
+    purchase_date TEXT,
+    notes         TEXT,
+    is_active     INTEGER NOT NULL DEFAULT 1,
+    created_at    TEXT NOT NULL,
+    created_by    TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_licenses_software
+    ON licenses(software_id);
+
+CREATE TABLE IF NOT EXISTS license_devices (
+    license_device_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    license_id        INTEGER NOT NULL
+                      REFERENCES licenses(license_id) ON DELETE CASCADE,
+    device_type       TEXT NOT NULL
+                      CHECK (device_type IN
+                        ('pc','laptop','printer','monitor','phone')),
+    inventory_no      TEXT NOT NULL,
+    assigned_at       TEXT NOT NULL,
+    created_by        TEXT,
+    UNIQUE (license_id, device_type, inventory_no)
+);
+CREATE INDEX IF NOT EXISTS ix_license_devices_license
+    ON license_devices(license_id);
+"""
+
+
+def _migrate_v15(conn: sqlite3.Connection) -> None:
+    """Вход по паролю (роль в базе), вложения и учёт лицензий."""
+    conn.executescript(_SCHEMA_V15_ACCOUNTS)
+    logger.info("Миграция v15: таблицы учётных записей, вложений и лицензий")
+
+
 MIGRATIONS: dict[int, str | Callable[[sqlite3.Connection], None]] = {
     2: _migrate_v2,
     3: _SCHEMA_V3_STATUSES,
@@ -926,6 +1009,7 @@ MIGRATIONS: dict[int, str | Callable[[sqlite3.Connection], None]] = {
     12: _migrate_v12,
     13: _migrate_v13,
     14: _migrate_v14,
+    15: _migrate_v15,
 }
 
 

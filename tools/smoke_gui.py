@@ -177,7 +177,10 @@ def main() -> int:
     help_dialog.show()
     pump(app)
     print("Справка: вкладок", help_dialog.tabs.count())
-    assert help_dialog.tabs.count() == 2
+    assert help_dialog.tabs.count() == 3
+    assert [help_dialog.tabs.tabText(i) for i in range(3)] == [
+        "Локальная версия", "Веб версия", "Разработчик"
+    ], "неверные вкладки справки"
     help_path = shots / "cmdb_help.png"
     help_dialog.grab().save(str(help_path))
     print("Снимок (справка):", help_path)
@@ -270,8 +273,8 @@ def main() -> int:
 
     # Проверки навигации.
     # 11 разделов + группа «Справочники» + 3 последних пункта.
-    assert window.nav.topLevelItemCount() == 15, "ожидалось 15 пунктов меню"
-    assert window.stack.count() == 17, "ожидалось 17 страниц навигации"
+    assert window.nav.topLevelItemCount() == 16, "ожидалось 16 пунктов меню"
+    assert window.stack.count() == 18, "ожидалось 18 страниц навигации"
     assert window.workplaces_tab.model.rowCount() == 40
     assert window.users_tab.model.rowCount() == 22
     assert window.links_tab.model.rowCount() >= 100

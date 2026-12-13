@@ -55,6 +55,11 @@ REQUIRED_TABLES = (
     "attr_registry",
     "schema_docs",
     "schema_version",
+    "app_users",
+    "attachments",
+    "software",
+    "licenses",
+    "license_devices",
 )
 REQUIRED_VIEWS = (
     "computers",
@@ -202,6 +207,71 @@ def verify_schema(conn: sqlite3.Connection) -> list[str]:
     return [name for name in REQUIRED_OBJECTS if name not in existing]
 
 
+def backup_before_migration(
+    conn: sqlite3.Connection,
+    path: Path,
+    from_version: int,
+    to_version: int = 0,
+    keep: int = 5,
+) -> Path | None:
+    """Копия файла БД перед обновлением схемы.
+
+    Миграция пересобирает таблицы. Ошибка или отключение питания в этот
+    момент теряет данные, поэтому копия обязательна. Копия пишется рядом
+    с БД в подкаталог backup/ и получает имя с версией схемы.
+
+    Если копию сделать не удалось, поднимается DatabaseError: продолжать
+    миграцию без копии нельзя.
+    """
+    path = Path(path)
+    from_version = int(from_version or 0)
+    to_version = int(to_version or SCHEMA_VERSION)
+    if from_version <= 0 or from_version >= to_version:
+        return None
+    try:
+        if not path.exists() or path.stat().st_size == 0:
+            return None
+    except OSError as exc:
+        raise DatabaseError(f"Не удалось прочитать файл БД {path}: {exc}") from exc
+
+    dest_dir = path.parent / "backup"
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    dest = dest_dir / f"{path.stem}_before_v{to_version}_{stamp}.db"
+    try:
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        suffix = 1
+        while dest.exists():
+            dest = dest_dir / (
+                f"{path.stem}_before_v{to_version}_{stamp}_{suffix}.db"
+            )
+            suffix += 1
+        target = sqlite3.connect(str(dest))
+        try:
+            conn.backup(target)
+        finally:
+            target.close()
+    except (OSError, sqlite3.Error) as exc:
+        raise DatabaseError(
+            "Не удалось сделать копию БД перед обновлением схемы "
+            f"({path}): {exc}. Обновление не начато."
+        ) from exc
+
+    logger.info(
+        "Копия перед миграцией v%s→v%s: %s", from_version, to_version, dest
+    )
+    copies = sorted(
+        dest_dir.glob(f"{path.stem}_before_v*.db"),
+        key=lambda item: item.stat().st_mtime,
+        reverse=True,
+    )
+    for old in copies[max(1, int(keep)):]:
+        try:
+            old.unlink()
+        except OSError:  # pragma: no cover - занятый файл
+            logger.warning("Не удалось удалить старую копию %s", old)
+    return dest
+
+
 def ensure_database(
     path: Path,
     timeout: float = 10.0,
@@ -238,6 +308,13 @@ def ensure_database(
     try:
         logger.info("Проверяю схему БД: %s (версия до обновления: %s)",
                     path, current_version(conn))
+
+        # 0.00. Копия файла БД до пересборки таблиц. Без копии миграция не
+        # начинается: ошибка или отключение питания в этот момент теряет
+        # данные, а вернуть их будет не из чего.
+        before = current_version(conn)
+        if not created and 0 < before < SCHEMA_VERSION:
+            backup_before_migration(conn, path, before, SCHEMA_VERSION)
 
         # 0. Старые представления мешают пересборке таблиц — убираем их.
         dropped_views = drop_all_views(conn)

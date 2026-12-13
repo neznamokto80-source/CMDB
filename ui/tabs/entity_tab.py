@@ -28,6 +28,7 @@ from PyQt5.QtWidgets import (
 from PyQt5.QtCore import QSortFilterProxyModel
 
 from services import AppServices
+from ui.dialogs.bulk_action_dialog import BulkActionDialog
 from ui.dialogs.bulk_edit_dialog import BulkEditDialog
 from ui.dialogs.card_dialog import CardDialog
 from ui.dialogs.history_dialog import HistoryDialog
@@ -150,6 +151,13 @@ class EntityTab(QWidget):
         self.bulk_button.setToolTip("Поставить одно значение нескольким записям")
         self.bulk_button.clicked.connect(self.open_bulk_edit)
 
+        self.bulk_action_button = QPushButton("Групповые операции")
+        self.bulk_action_button.setObjectName("secondary")
+        self.bulk_action_button.setToolTip(
+            "Рабочее место, выдача или статус сразу для нескольких записей"
+        )
+        self.bulk_action_button.clicked.connect(self.open_bulk_action)
+
         self.doc_button = QPushButton("Документ")
         self.doc_button.setObjectName("secondary")
         self.doc_button.setToolTip(
@@ -180,6 +188,7 @@ class EntityTab(QWidget):
             self.card_button,
             self.edit_button,
             self.bulk_button,
+            self.bulk_action_button,
             self.delete_button,
             self.history_button,
             self.date_button,
@@ -367,6 +376,35 @@ class EntityTab(QWidget):
             return
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
 
+    def open_bulk_action(self) -> None:
+        """Групповая операция: РМ, выдача или статус для нескольких записей."""
+        keys = self.selected_keys()
+        if not keys:
+            QMessageBox.information(
+                self,
+                "Групповые операции",
+                f"Выберите {ENTITY_LABELS[self.ENTITY].lower()} в таблице. "
+                "Можно выделить несколько строк: Ctrl или Shift.",
+            )
+            return
+        dialog = BulkActionDialog(self.ENTITY, self.services, len(keys), self)
+        if dialog.exec_() != QDialog.Accepted:
+            return
+        action, value = dialog.result_value()
+        done, errors = self.services.bulk.apply(self.ENTITY, keys, action, value)
+        self.refresh()
+        self.recordsChanged.emit()
+        if errors:
+            QMessageBox.warning(
+                self,
+                "Групповые операции",
+                f"Выполнено: {done}.\nНе удалось:\n" + "\n".join(errors[:15]),
+            )
+        else:
+            QMessageBox.information(
+                self, "Групповые операции", f"Выполнено записей: {done}."
+            )
+
     def open_transfer(self) -> None:
         """Увольнение или перевод выбранного сотрудника."""
         key = self._require_key()
@@ -386,6 +424,7 @@ class EntityTab(QWidget):
             self.edit_button,
             self.delete_button,
             self.bulk_button,
+            self.bulk_action_button,
             self.transfer_button,
         ):
             button.setEnabled(editable)

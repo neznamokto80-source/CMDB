@@ -13,11 +13,14 @@ import logging
 import sys
 import traceback
 
-from PyQt5.QtWidgets import QApplication, QMessageBox
+from PyQt5.QtCore import QTimer
+from PyQt5.QtWidgets import QApplication, QDialog, QMessageBox
 
 from gui.version import APP_NAME, APP_VERSION
 from services import AppServices
+from services.auth_service import AuthService
 from ui import style
+from ui.dialogs.login_dialog import LoginDialog
 from ui.main_window import MainWindow
 from utils.config import load_config
 from utils.demo import seed_demo
@@ -175,22 +178,39 @@ def main(argv: list[str] | None = None) -> int:
             logger.warning("Запуск остановлен на этапе проверки БД")
             return 1
 
+        # Вход по логину и паролю: роль берётся из таблицы app_users.
+        auth = AuthService(database)
+        if auth.ensure_bootstrap():
+            logger.warning("Создана первая учётная запись администратора")
+        login = LoginDialog(auth)
+        if login.exec_() != QDialog.Accepted or not login.user:
+            logger.info("Вход не выполнен, приложение закрыто")
+            database.close()
+            return 1
+        current_user = str(login.user["login"])
+        role = str(login.user["role"])
+        logger.info("Пользователь: %s, роль %s", current_user, role)
+
         if args.seed_demo > 0:
-            created = seed_demo(database, config.current_user, args.seed_demo)
+            created = seed_demo(database, current_user, args.seed_demo)
             logger.info("Демо-данные: %s", created)
 
         services = AppServices(
             database,
-            user=config.current_user,
+            user=current_user,
             lenient_codes=config.lenient_codes,
             table_limit=config.table_limit,
             config=config,
+            role=role,
         )
 
         logger.info("Создаю главное окно")
         window = MainWindow(services, config)
         window.show()
         logger.info("Окно открыто: %s", config.db_path)
+        # Напоминания о сроках — после открытия окна: диалог не задерживает
+        # запуск и не мешает, если сроков нет.
+        QTimer.singleShot(900, window.show_reminders)
 
         exit_code = app.exec_()
         database.close()

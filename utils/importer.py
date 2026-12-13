@@ -131,7 +131,7 @@ def _read_xlsx_sheets(path: Path) -> list[tuple[str, list[list]]]:
         from openpyxl import load_workbook
     except ImportError as exc:
         raise ImportFileError(
-            "Для Excel нужна библиотека openpyxl: pip install openpyxl"
+            "Для Excel нужна библиотека openpyxl: python -m pip install openpyxl"
         ) from exc
     try:
         workbook = load_workbook(str(path), read_only=True, data_only=True)

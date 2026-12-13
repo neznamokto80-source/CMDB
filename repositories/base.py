@@ -33,7 +33,12 @@ from repositories.audit import AuditRepository
 from repositories.statuses import allowed_codes, labels_by_code
 from utils import validators
 from utils.diff import diff_dicts
-from utils.errors import ConflictError, NotFoundError, ValidationError
+from utils.errors import (
+    ConflictError,
+    NotFoundError,
+    StaleVersionError,
+    ValidationError,
+)
 from utils.fields import FIELDS, Field, field_map
 from utils.timeutil import next_after, now_utc, to_utc_iso
 
@@ -421,9 +426,18 @@ class VersionedRepository:
         return row_id
 
     def update(
-        self, business_key: str, changes: dict, user: str = ""
+        self,
+        business_key: str,
+        changes: dict,
+        user: str = "",
+        expected_valid_from: str | None = None,
     ) -> tuple[int, bool]:
-        """Изменяет запись по SCD2. Возвращает (row_id, были ли изменения)."""
+        """Изменяет запись по SCD2. Возвращает (row_id, были ли изменения).
+
+        expected_valid_from — версия, которую открыл пользователь. Сверка идёт
+        внутри транзакции: если запись уже изменили, сохранение отменяется и
+        правка не затирает чужую.
+        """
         key = self.normalize_key(business_key)
         prepared = dict(changes)
         # Бизнес-ключ меняется не правкой, а созданием новой записи.
@@ -434,6 +448,17 @@ class VersionedRepository:
             current = self._current_row(conn, key)
             if current is None:
                 raise NotFoundError(f"{self.label} «{key}» не найдена")
+
+            if (
+                expected_valid_from
+                and str(current["valid_from"]) != str(expected_valid_from)
+            ):
+                raise StaleVersionError(
+                    f"{self.label} «{key}» изменена другим пользователем после "
+                    "того, как вы её открыли. Перечитайте запись и повторите правку.",
+                    expected=str(expected_valid_from),
+                    actual=str(current["valid_from"]),
+                )
 
             before = dict(current)
             merged = {name: before.get(name) for name in self.columns}

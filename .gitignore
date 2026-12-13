@@ -15,7 +15,11 @@ data/*
 !data/cmdb_test.db
 logs/
 exports/
+attachments/
 config.json
+
+# Веб-версия: локальная проверочная база
+web_cmdb.db
 
 # Инструменты
 .pytest_cache/

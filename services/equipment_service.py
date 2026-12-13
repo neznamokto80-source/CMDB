@@ -40,8 +40,11 @@ class EquipmentService:
         return self.repo.create(entity or {}, user or self.user)
 
     def update(self, business_key: str, changes: dict,
-               user: str | None = None) -> tuple[int, bool]:
-        return self.repo.update(business_key, changes or {}, user or self.user)
+               user: str | None = None,
+               expected_valid_from: str | None = None) -> tuple[int, bool]:
+        return self.repo.update(
+            business_key, changes or {}, user or self.user, expected_valid_from
+        )
 
     def soft_delete(self, business_key: str, user: str | None = None) -> None:
         """Закрывает связи (РМ и пользователи), затем саму версию."""

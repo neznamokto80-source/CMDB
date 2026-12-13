@@ -301,6 +301,10 @@ def copy_runtime_files() -> None:
             shutil.copy2(source, config_path)
         (target / "logs").mkdir(exist_ok=True)
         (target / "data").mkdir(exist_ok=True)
+        # Инструкция первого входа — рядом с EXE, всегда свежая.
+        readme_source = PROJECT_ROOT / "README.txt"
+        if readme_source.exists():
+            shutil.copy2(readme_source, target / "README.txt")
         print(f"  рабочие файлы: {target}")
 
 

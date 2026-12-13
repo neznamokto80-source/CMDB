@@ -150,6 +150,14 @@ class SettingsTab(QWidget):
         self.role_combo = QComboBox()
         for value, label in ROLES:
             self.role_combo.addItem(label, value)
+        index = self.role_combo.findData(self.services.role)
+        if index >= 0:
+            self.role_combo.setCurrentIndex(index)
+        # Роль хранится в базе, а не в config.json: здесь только показ.
+        self.role_combo.setEnabled(False)
+        self.role_combo.setToolTip(
+            "Роль меняется в окне «Пользователи и роли» (Файл)"
+        )
         layout.addRow("Роль", self.role_combo)
 
         self.network_hint = QLabel("")
@@ -173,18 +181,10 @@ class SettingsTab(QWidget):
         return group
 
     def save_access(self) -> bool:
-        """Сохраняет имя пользователя и роль."""
-        user = self.user_edit.text().strip()
-        role = str(self.role_combo.currentData() or "viewer")
-        self.config.set("user", "current_user", user)
-        self.config.set("access", "role", role)
-        try:
-            self.config.save()
-        except OSError as exc:
-            QMessageBox.warning(self, "Настройки", f"Не удалось сохранить:\n{exc}")
-            return False
+        """Логин и роль теперь в базе: config.json их не задаёт."""
         self.access_hint.setText(
-            "Сохранено. Роль применится после перезапуска программы."
+            "Логин и роль выдаёт администратор: Файл → Пользователи и роли. "
+            "Правка config.json больше не даёт прав."
         )
         return True
 

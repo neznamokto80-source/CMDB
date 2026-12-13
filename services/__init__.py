@@ -9,17 +9,22 @@ from __future__ import annotations
 from db.connection import Database
 from repositories.audit import AuditRepository
 from services.assignment_service import AssignmentService
+from services.attachment_service import AttachmentService
+from services.auth_service import AuthService
+from services.bulk_service import BulkService
 from services.computer_service import ComputerService
 from services.consistency_service import ConsistencyService
 from services.inventory_service import InventoryService
 from services.kit_service import KitService
 from services.laptop_service import LaptopService
 from services.maintenance_service import MaintenanceService
+from services.license_service import LicenseService
 from services.link_service import LinkService
 from services.monitor_service import MonitorService
 from services.phone_service import PhoneService
 from services.printer_service import PrinterService
 from services.quality_service import QualityService
+from services.reminder_service import ReminderService
 from services.report_service import ReportService
 from services.search_service import SearchService
 from services.session_service import SessionService
@@ -40,12 +45,24 @@ class AppServices:
         lenient_codes: bool = False,
         table_limit: int = 500,
         config=None,
+        role: str | None = None,
     ):
         self.database = database
         self.user = user or "system"
         self.table_limit = int(table_limit)
         # Настройки приложения: формы берут из них префикс номера записи.
         self.config = config
+        #: Роль из базы (app_users). None — взять из config.json.
+        self._role = role
+
+        # Учётные записи: вход, пароли и роли.
+        self.auth = AuthService(database)
+        # Вложения записей: файлы рядом с базой.
+        self.attachments = AttachmentService(database, self.user)
+        # Групповые операции по связям: РМ, выдача, статус.
+        self.bulk = BulkService(self)
+        # Программы и лицензии: отдельный учёт.
+        self.licenses = LicenseService(database, self.user)
 
         self.workplaces = WorkplaceService(database, self.user, lenient_codes)
         self.users = UserService(database, self.user, lenient_codes)
@@ -65,6 +82,8 @@ class AppServices:
         self.maintenance = MaintenanceService(database, self.user)
         self.inventory = InventoryService(database, self.user)
         self.reports = ReportService(database, self.maintenance)
+        # Напоминания о сроках: гарантия, ТО, инвентаризация.
+        self.reminders = ReminderService(database, self.maintenance)
         # Отметки работы с общей базой: кто ещё открыл приложение сейчас.
         self.sessions = SessionService(database, self.user)
         # Передача дел сотрудника: техника, РМ и статус за одну операцию.
@@ -77,9 +96,15 @@ class AppServices:
 
     @property
     def role(self) -> str:
-        """Роль пользователя: admin, editor или viewer."""
+        """Роль пользователя: admin, editor или viewer.
+
+        Роль приходит из таблицы app_users при входе. config.json остаётся
+        запасным вариантом для тестов и командной строки.
+        """
         from utils.access import normalize_role
 
+        if self._role:
+            return normalize_role(self._role)
         if self.config is None:
             return "admin"
         return normalize_role(getattr(self.config, "role", "admin"))
@@ -130,18 +155,23 @@ class AppServices:
 __all__ = [
     "AppServices",
     "AssignmentService",
+    "AttachmentService",
     "AuditRepository",
+    "AuthService",
+    "BulkService",
     "ComputerService",
     "ConsistencyService",
     "InventoryService",
     "MaintenanceService",
     "KitService",
     "LaptopService",
+    "LicenseService",
     "LinkService",
     "MonitorService",
     "PhoneService",
     "PrinterService",
     "QualityService",
+    "ReminderService",
     "ReportService",
     "SearchService",
     "SessionService",

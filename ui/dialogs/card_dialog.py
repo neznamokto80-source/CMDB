@@ -31,6 +31,7 @@ from PyQt5.QtWidgets import (
 
 from services import AppServices
 from ui.dialogs.assignment_dialog import AssignmentDialog
+from ui.dialogs.attachments_dialog import AttachmentsDialog
 from ui.dialogs.kit_dialog import KitDialog
 from ui.dialogs.link_dialog import LinkDialog
 from ui.dialogs.maintenance_dialog import MaintenanceDialog
@@ -197,10 +198,21 @@ class CardDialog(QDialog):
         self.transfer_button.setToolTip("Вернуть технику или передать её другому сотруднику")
         self.transfer_button.clicked.connect(self._open_transfer)
         self.transfer_button.setVisible(self.entity == "users")
+        self.attachments_button = QPushButton("Вложения…")
+        self.attachments_button.setObjectName("secondary")
+        self.attachments_button.setToolTip(
+            "Скан акта, фото, паспорт техники: файлы рядом с базой"
+        )
+        self.attachments_button.clicked.connect(
+            lambda: AttachmentsDialog(
+                self.services, self.entity, self.key, self
+            ).exec_()
+        )
         close_button = QPushButton("Закрыть")
         close_button.clicked.connect(self.accept)
         buttons.addWidget(self.edit_button)
         buttons.addWidget(self.document_button)
+        buttons.addWidget(self.attachments_button)
         buttons.addWidget(self.transfer_button)
         buttons.addWidget(self.refresh_button)
         buttons.addStretch(1)
