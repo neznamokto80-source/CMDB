@@ -48,6 +48,8 @@ jobs:
           QT_QPA_PLATFORM: offscreen
         run: pytest -v
       - name: Сборка EXE
+        env:
+          PYTHONIOENCODING: utf-8
         run: python build_exe.py --gui
       - name: Проверка файла
         run: python -c "import pathlib,sys; p=pathlib.Path('dist/CMDB.exe'); d=p.read_bytes()[:2]; print(p, p.stat().st_size); sys.exit(0 if d==b'MZ' else 1)"
