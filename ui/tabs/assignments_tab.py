@@ -31,6 +31,7 @@ from utils.export import default_name, export_csv
 from utils.fields import equipment_options
 from utils.paths import app_dir
 from utils.timeutil import to_local_text
+from ui.tablefit import fit_columns
 
 
 class AssignmentsTab(QWidget):
@@ -125,7 +126,7 @@ class AssignmentsTab(QWidget):
         self.model.refresh(
             self.search.text().strip(), str(self.type_combo.currentData() or "")
         )
-        self.view.resizeColumnsToContents()
+        fit_columns(self.view)
         self.hint.setText(
             f"Активных выдач: {self.model.rowCount()}. "
             "Одно устройство может быть выдано нескольким пользователям."

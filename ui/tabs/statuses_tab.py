@@ -30,6 +30,7 @@ from services import AppServices
 from ui import style
 from utils.errors import CmdbError
 from utils.validators import STATUS_SCOPE_LABELS, STATUS_SCOPES
+from ui.tablefit import fit_columns
 
 COLUMNS = (
     "Код", "Название", "Применяется к", "Комментарий", "Служебный", "Записей"
@@ -255,7 +256,7 @@ class StatusesTab(QWidget):
                 if column == 5:
                     cell.setTextAlignment(int(Qt.AlignRight | Qt.AlignVCenter))
                 self.table.setItem(row, column, cell)
-        self.table.resizeColumnsToContents()
+        fit_columns(self.table)
         self.hint.setText(
             f"Статусов в справочнике: {len(items)}. "
             "«Записей» — сколько актуальных записей используют статус. "

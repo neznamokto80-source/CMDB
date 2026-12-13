@@ -21,6 +21,7 @@ from PyQt5.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+from ui.tablefit import fit_columns
 
 
 class QualityTab(QWidget):
@@ -86,7 +87,7 @@ class QualityTab(QWidget):
             self.table.setItem(row, 1, QTableWidgetItem(str(issue["object"])))
             self.table.setItem(row, 2, QTableWidgetItem(str(issue["key"])))
 
-        self.table.resizeColumnsToContents()
+        fit_columns(self.table)
         self.table.setColumnWidth(0, max(260, self.table.columnWidth(0)))
         total = len(self.issues)
         if total:

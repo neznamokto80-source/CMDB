@@ -1,8 +1,9 @@
 """Тесты веб-версии на базе приложения.
 
 Веб-версия и программа работают с одним файлом SQLite и одними таблицами:
-техника, пользователи, история версий, журнал. Здесь проверяется вход, права
-по подразделениям, правка с проверкой версии и история.
+техника, пользователи, история версий, журнал. Здесь проверяется оформление
+как в программе, фильтры со списками, правка с проверкой версии, откат
+версии, права и настройки сервера.
 """
 from __future__ import annotations
 
@@ -15,6 +16,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 
 from services import AppServices  # noqa: E402
 from web.main import create_app  # noqa: E402
+from web.server import WebServerController, normalize_url  # noqa: E402
 
 
 @pytest.fixture()
@@ -39,11 +41,10 @@ def _login(client: TestClient, login: str, password: str = ""):
 
 
 def _admin(client: TestClient):
-    response = _login(client, "admin", "")
-    assert response.status_code == 303
+    assert _login(client, "admin", "").status_code == 303
 
 
-def test_uses_application_database(client, app, services):
+def test_uses_application_database(client, app):
     """Веб-версия открывает базу приложения: таблицы те же."""
     _admin(client)
     assert app.state.db_path.exists()
@@ -61,16 +62,15 @@ def test_uses_application_database(client, app, services):
 
 def test_login_is_required(client):
     """Без входа страницы не показываются."""
-    response = client.get("/devices")
-    assert response.status_code == 200
-    assert "Вход" in response.text
+    response = client.get("/entity/computers")
+    assert response.status_code == 303
     assert client.get("/api/devices").status_code == 401
 
 
 def test_first_login_is_admin_without_password(client):
     """Первый вход: admin, поле пароля пустое."""
     assert _login(client, "admin", "").status_code == 303
-    assert client.get("/devices").status_code == 200
+    assert client.get("/search").status_code == 200
 
 
 def test_wrong_password_is_rejected(client):
@@ -78,37 +78,65 @@ def test_wrong_password_is_rejected(client):
     assert _login(client, "admin", "wrong-password").status_code == 401
 
 
-def test_device_created_in_web_is_in_application(client, services):
-    """Техника, добавленная в браузере, видна сервисам приложения."""
+def test_look_matches_application(client):
+    """Тема, боковое меню и фильтры — как в программе."""
+    _admin(client)
+    page = client.get("/entity/computers").text
+    assert "#1e1e2e" in page, "тёмная тема программы"
+    assert "Рабочие места" in page and "Программы и лицензии" in page
+    assert "ФИЛЬТРЫ" in page.upper() or "Фильтры" in page
+
+
+def test_filters_have_value_lists(client, services):
+    """У полей фильтра есть списки значений из базы."""
     services.users.create({"login": "user001", "fio": "Иванов Иван",
                            "department": "Бухгалтерия"})
+    services.users.create({"login": "user002", "fio": "Петров Пётр",
+                           "department": "ИТ"})
+    services.computers.create({"inventory_no": "INV-1", "owner": "Иванов Иван"})
+    _admin(client)
+    page = client.get("/entity/computers").text
+    assert "list_status" in page, "список статусов"
+    assert "list_owner" in page, "список ФИО"
+    assert "Иванов Иван" in page and "Петров Пётр" in page
+    assert "list_model" in page and "list_cabinet" in page
+
+
+def test_filter_matches_part_of_text(client, services):
+    """Фильтр находит запись по части значения."""
+    services.users.create({"login": "user001", "fio": "Иванов Иван"})
+    services.users.create({"login": "user002", "fio": "Петров Пётр"})
+    services.computers.create({"inventory_no": "INV-F1", "owner": "Иванов Иван"})
+    services.computers.create({"inventory_no": "INV-F2", "owner": "Петров Пётр"})
+    _admin(client)
+    page = client.get("/entity/computers?f_owner=Иван").text
+    # В таблице — только найденная запись; подсказки фильтра — отдельно.
+    assert ">INV-F1</a>" in page
+    assert ">INV-F2</a>" not in page
+
+
+def test_device_created_in_web_is_in_application(client, services):
+    """Техника, добавленная в браузере, видна сервисам приложения."""
     _admin(client)
     response = client.post(
-        "/devices",
-        data={
-            "inventory_no": "INV-WEB-1",
-            "device_type": "pc",
-            "model": "Dell",
-            "serial_no": "SN-1",
-            "owner": "Иванов Иван",
-            "cabinet": "101",
-            "status": "active",
-        },
+        "/entity/computers",
+        data={"inventory_no": "INV-WEB-1", "model": "Dell",
+              "serial_no": "SN-1", "owner": "Иванов Иван", "cabinet": "101",
+              "status": "active"},
     )
     assert response.status_code == 303
     current = services.computers.get_current("INV-WEB-1")
     assert current is not None
     assert current["model"] == "Dell"
     assert current["owner"] == "Иванов Иван"
-    assert "INV-WEB-1" in client.get("/devices").text
-    assert client.get("/api/devices").json()["count"] == 1
+    assert "INV-WEB-1" in client.get("/entity/computers").text
 
 
 def test_device_from_application_is_visible(client, services):
     """Техника, добавленная в программе, видна в браузере."""
     services.computers.create({"inventory_no": "INV-APP-1", "model": "HP"})
     _admin(client)
-    assert "INV-APP-1" in client.get("/devices").text
+    assert "INV-APP-1" in client.get("/entity/computers").text
 
 
 def test_update_uses_application_history(client, services):
@@ -117,22 +145,34 @@ def test_update_uses_application_history(client, services):
     current = services.computers.get_current("INV-HIST-1")
     _admin(client)
     response = client.post(
-        "/devices/INV-HIST-1",
-        data={
-            "model": "HP",
-            "status": "active",
-            "version": str(current["valid_from"]),
-        },
+        "/entity/computers/INV-HIST-1",
+        data={"model": "HP", "status": "active",
+              "version": str(current["valid_from"])},
     )
     assert response.status_code == 303
     assert services.computers.get_current("INV-HIST-1")["model"] == "HP"
-    history = services.computers.get_history("INV-HIST-1")
-    assert len(history) >= 2
+    assert len(services.computers.get_history("INV-HIST-1")) >= 2
 
-    page = client.get("/history/INV-HIST-1")
+    page = client.get("/entity/computers/INV-HIST-1/history")
     assert page.status_code == 200
-    assert "Dell" in page.text
-    assert "HP" in page.text
+    assert "Dell" in page.text and "HP" in page.text
+
+
+def test_restore_version_creates_new_version(client, services):
+    """Кнопка «Вернуть» возвращает значения старой версии."""
+    services.computers.create({"inventory_no": "INV-BACK-1", "model": "Dell"})
+    first = services.computers.get_current("INV-BACK-1")
+    _admin(client)
+    client.post("/entity/computers/INV-BACK-1",
+                data={"model": "HP", "status": "active",
+                      "version": str(first["valid_from"])})
+    assert services.computers.get_current("INV-BACK-1")["model"] == "HP"
+
+    response = client.post("/entity/computers/INV-BACK-1/restore",
+                           data={"version": str(first["valid_from"])})
+    assert response.status_code == 303
+    assert services.computers.get_current("INV-BACK-1")["model"] == "Dell"
+    assert len(services.computers.get_history("INV-BACK-1")) == 3
 
 
 def test_update_rejects_stale_version(client, services):
@@ -142,10 +182,10 @@ def test_update_rejects_stale_version(client, services):
     version = str(current["valid_from"])
     _admin(client)
     data = {"model": "HP", "status": "active", "version": version}
-    assert client.post("/devices/INV-VER-1", data=data).status_code == 303
+    assert client.post("/entity/computers/INV-VER-1", data=data).status_code == 303
 
     stale = client.post(
-        "/devices/INV-VER-1",
+        "/entity/computers/INV-VER-1",
         data={"model": "Lenovo", "status": "active", "version": version},
     )
     assert stale.status_code == 409
@@ -163,14 +203,14 @@ def test_editor_sees_only_own_department(client, services, app):
     services.computers.create({"inventory_no": "INV-SHARED-1"})
 
     app.state.auth.add("buh", "secret1", "editor", department="Бухгалтерия")
-
     _login(client, "buh", "secret1")
-    listing = client.get("/devices").text
+
+    listing = client.get("/entity/computers").text
     assert "INV-BUH-1" in listing
     assert "INV-SHARED-1" in listing
     assert "INV-IT-1" not in listing
 
-    users = client.get("/users").text
+    users = client.get("/entity/users").text
     assert "it1" not in users
     assert "buh1" in users
 
@@ -179,8 +219,9 @@ def test_viewer_cannot_create(client, app):
     """Роль «просмотр» не добавляет технику."""
     app.state.auth.add("guest", "secret2", "viewer")
     _login(client, "guest", "secret2")
-    response = client.post("/devices", data={"inventory_no": "INV-X"})
-    assert response.status_code == 403
+    assert client.post("/entity/computers",
+                       data={"inventory_no": "INV-X"}).status_code == 403
+    assert client.get("/entity/computers/new/form").status_code == 403
 
 
 def test_accounts_page_is_admin_only(client, app):
@@ -188,6 +229,7 @@ def test_accounts_page_is_admin_only(client, app):
     app.state.auth.add("boss", "secret3", "editor")
     _login(client, "boss", "secret3")
     assert client.get("/accounts").status_code == 403
+    assert client.get("/server").status_code == 403
 
 
 def test_shared_login_between_web_and_application(client, app, services):
@@ -196,12 +238,65 @@ def test_shared_login_between_web_and_application(client, app, services):
         item for item in app.state.auth.list_users() if item["login"] == "admin"
     )
     _admin(client)
-    assert client.post(
-        f"/accounts/{account['id']}/password", data={"password": "newpass1"}
-    ).status_code == 303
+    assert client.post(f"/accounts/{account['id']}/password",
+                       data={"password": "newpass1"}).status_code == 303
     client.post("/logout")
     assert _login(client, "admin", "").status_code == 401
     assert _login(client, "admin", "newpass1").status_code == 303
-
-    # Приложение проверяет тот же пароль той же функцией.
     assert services.auth.authenticate("admin", "newpass1") is not None
+
+
+def test_reports_and_reminders_pages(client):
+    """Отчёты и напоминания открываются и читают ту же базу."""
+    _admin(client)
+    for url in ("/reports?name=summary", "/reports?name=movement",
+                "/reminders", "/software", "/audit"):
+        assert client.get(url).status_code == 200, url
+
+
+def test_software_and_license_are_saved(client, services):
+    """Программа и лицензия, добавленные в браузере, видны в приложении."""
+    _admin(client)
+    assert client.post("/software", data={"name": "Office 365",
+                                          "kind": "office"}).status_code == 303
+    software = services.licenses.software()
+    assert any(item["name"] == "Office 365" for item in software)
+    software_id = next(item["software_id"] for item in software
+                       if item["name"] == "Office 365")
+    assert client.post("/licenses", data={"software_id": software_id,
+                                          "seats": 5}).status_code == 303
+    licenses = services.licenses.licenses()
+    assert licenses and licenses[0]["seats"] == 5
+
+
+def test_server_stop_needs_admin_or_token(client):
+    """Остановить сервер может администратор или ключ управления."""
+    response = client.post("/api/server/stop")
+    assert response.status_code == 403
+
+
+def test_server_address_is_normalized():
+    """Адрес веб-версии приводится к http://хост:порт."""
+    assert normalize_url("192.168.0.10") == "http://192.168.0.10:8000"
+    assert normalize_url("server:8010/") == "http://server:8010"
+    assert normalize_url("") == "http://127.0.0.1:8000"
+    assert normalize_url("https://cmdb.local") == "https://cmdb.local:8000"
+
+
+def _free_port() -> int:
+    """Свободный порт: на нём точно никто не слушает."""
+    import socket
+
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
+def test_controller_reads_server_state(tmp_path):
+    """Контроллер видит, что сервер не отвечает, и знает свой адрес."""
+    controller = WebServerController(db_path=tmp_path / "cmdb.db")
+    controller.port = _free_port()
+    status = controller.local_status()
+    assert status["running"] is False
+    assert status["url"].startswith("http://127.0.0.1:")
+    assert controller.db_path == tmp_path / "cmdb.db"

@@ -30,6 +30,7 @@ from utils.export import default_name, export_csv
 from utils.fields import equipment_options
 from utils.paths import app_dir
 from utils.timeutil import to_local_text
+from ui.tablefit import fit_columns
 
 
 class LinkHistoryModel(DictTableModel):
@@ -145,7 +146,7 @@ class LinksTab(QWidget):
         self.model.refresh(
             self.search.text().strip(), str(self.type_combo.currentData() or "")
         )
-        self.view.resizeColumnsToContents()
+        fit_columns(self.view)
         self.hint.setText(
             f"Активных связей: {self.model.rowCount()}. "
             "Связи версионные: отвязка не удаляет историю."

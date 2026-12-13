@@ -22,6 +22,7 @@ from PyQt5.QtWidgets import (
     QHBoxLayout,
     QMainWindow,
     QMessageBox,
+    QPushButton,
     QStackedWidget,
     QTreeWidget,
     QTreeWidgetItem,
@@ -37,6 +38,7 @@ from ui.dialogs.database_dialog import DatabaseDialog
 from ui.dialogs.help_dialog import HelpDialog
 from ui.dialogs.import_dialog import ImportDialog
 from ui.dialogs.reminder_dialog import ReminderDialog
+from ui.dialogs.web_server_dialog import WebServerDialog
 from ui.tabs.assignments_tab import AssignmentsTab
 from ui.tabs.audit_tab import AuditTab
 from ui.tabs.computers_tab import ComputersTab
@@ -286,6 +288,15 @@ class MainWindow(QMainWindow):
         access_action.triggered.connect(self.open_access)
         file_menu.addAction(access_action)
 
+        # Веб-версия: запуск и остановка кнопкой. Только администратор.
+        self.web_action = QAction("Веб-сервер…", self)
+        self.web_action.setToolTip(
+            "Запуск и остановка веб-версии: этот компьютер или удалённый"
+        )
+        self.web_action.triggered.connect(self.open_web_server)
+        self.web_action.setVisible(self.services.can_admin)
+        file_menu.addAction(self.web_action)
+
         export_all_action = QAction("Экспорт всей базы в Excel…", self)
         export_all_action.triggered.connect(self.export_all_excel)
         file_menu.addAction(export_all_action)
@@ -353,6 +364,16 @@ class MainWindow(QMainWindow):
             self.services.database.path, self.services.database.schema_version()
         )
         self.status.set_user(self.services.user)
+        # Кнопка веб-версии в правом верхнем углу: только у администратора.
+        self.web_button = QPushButton("Веб-сервер")
+        self.web_button.setObjectName("primary")
+        self.web_button.setToolTip(
+            "Запустить или остановить веб-версию: на этом компьютере "
+            "или удалённом"
+        )
+        self.web_button.clicked.connect(self.open_web_server)
+        self.web_button.setVisible(self.services.can_admin)
+        self.menuBar().setCornerWidget(self.web_button, Qt.TopRightCorner)
         self.apply_roles()
 
     # ------------------------------------------------------------------ #
@@ -553,6 +574,17 @@ class MainWindow(QMainWindow):
         """Учётные записи, роли и пароли: данные берутся из базы."""
         AccessDialog(self.services, self).exec_()
         self.status.set_user(self.services.user)
+
+    def open_web_server(self) -> None:
+        """Запуск и остановка веб-версии кнопкой (только администратор)."""
+        if not self.services.can_admin:
+            QMessageBox.information(
+                self, "Веб-сервер",
+                "Запускать и останавливать веб-версию может только "
+                "администратор.",
+            )
+            return
+        WebServerDialog(self.services, self).exec_()
         self.apply_roles()
 
     def apply_roles(self) -> None:

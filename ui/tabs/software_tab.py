@@ -29,6 +29,7 @@ from PyQt5.QtCore import Qt
 
 from services.license_service import KINDS
 from utils.errors import CmdbError
+from ui.tablefit import fit_columns
 
 #: Колонки лицензий: подпись и ключ.
 LICENSE_COLUMNS: tuple[tuple[str, str], ...] = (
@@ -159,7 +160,7 @@ class SoftwareTab(QWidget):
                 self.table.setItem(
                     row, column, QTableWidgetItem(str(values.get(name) or ""))
                 )
-        self.table.resizeColumnsToContents()
+        fit_columns(self.table)
         self._reload_devices()
 
     def _selected_license(self) -> dict | None:
@@ -184,7 +185,7 @@ class SoftwareTab(QWidget):
                 self.devices_table.setItem(
                     row, column, QTableWidgetItem(str(device.get(name) or ""))
                 )
-        self.devices_table.resizeColumnsToContents()
+        fit_columns(self.devices_table)
 
     def apply_role(self) -> None:
         """Менять лицензии может администратор; читать может любой."""

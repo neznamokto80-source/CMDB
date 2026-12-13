@@ -21,6 +21,7 @@ from PyQt5.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+from ui.tablefit import fit_columns
 
 
 
@@ -102,7 +103,7 @@ class ValuesTab(QWidget):
                 if column == 0:
                     cell.setData(Qt.UserRole, item)
                 self.table.setItem(row, column, cell)
-        self.table.resizeColumnsToContents()
+        fit_columns(self.table)
         self.table.setColumnWidth(2, max(180, self.table.columnWidth(2)))
 
     def _selected(self) -> dict | None:

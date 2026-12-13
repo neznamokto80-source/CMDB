@@ -19,6 +19,7 @@ from PyQt5.QtWidgets import (
     QTableWidgetItem,
     QVBoxLayout,
 )
+from ui.tablefit import fit_columns
 
 #: Колонки: подпись и ключ строки напоминания.
 COLUMNS: tuple[tuple[str, str], ...] = (
@@ -63,7 +64,7 @@ class ReminderDialog(QDialog):
         for row, item in enumerate(self.items):
             for column, (key, _label) in enumerate(COLUMNS):
                 self.table.setItem(row, column, QTableWidgetItem(str(item.get(key) or "")))
-        self.table.resizeColumnsToContents()
+        fit_columns(self.table)
         self.table.doubleClicked.connect(lambda _index: self.open_selected())
         layout.addWidget(self.table, 1)
 

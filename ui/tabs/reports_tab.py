@@ -29,6 +29,7 @@ from PyQt5.QtWidgets import (
 
 from services.report_service import REPORTS
 from utils.export import ExportUnavailable, default_name, export_csv, export_excel
+from ui.tablefit import fit_columns
 
 
 class ReportsTab(QWidget):
@@ -129,7 +130,7 @@ class ReportsTab(QWidget):
                 value = row.get(name)
                 text = "" if value is None else str(value)
                 self.table.setItem(row_index, column_index, QTableWidgetItem(text))
-        self.table.resizeColumnsToContents()
+        fit_columns(self.table)
         self.hint.setText(
             f"{self.report['title']}: строк {len(rows)}. "
             "Отчёт только читает данные, правки не вносятся."

@@ -1,0 +1,325 @@
+"""
+Формы и фильтры веб-версии из описания полей программы.
+
+Поля берутся из `utils/fields.py` — тот же список, что рисует форму в
+программе. Поэтому набор реквизитов, подписи и порядок совпадают.
+
+Фильтр по любому полю: выпадающий список со значениями из базы, в который
+можно набрать часть текста. Значения:
+  * статусы — из справочника статусов;
+  * ФИО и ответственные — из таблицы пользователей;
+  * кабинеты — из справочника помещений и уже введённых значений;
+  * остальные поля — из уже введённых значений таблицы.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field as dc_field
+
+from utils.fields import (
+    ENTITY_KEYS,
+    ENTITY_LABELS,
+    ENTITY_TABLES,
+    FIELDS,
+    Field,
+    entity_status_scope,
+    status_options,
+)
+from web.ui import esc
+
+#: Предел числа подсказок в одном списке.
+MAX_OPTIONS = 300
+
+#: Поля, которые в фильтр не попадают: свободный текст и служебные даты.
+SKIP_FILTERS = ("comment", "profile_url", "web_url", "decommissioned_on")
+
+
+@dataclass
+class Choice:
+    """Поле фильтра или формы: подпись и готовые значения списка."""
+
+    name: str
+    label: str
+    options: list[tuple[str, str]] = dc_field(default_factory=list)
+    kind: str = "text"
+    required: bool = False
+    hint: str = ""
+    value: str = ""
+    sources: str = ""
+
+
+def entity_label(entity: str) -> str:
+    """Название сущности для заголовка страницы."""
+    return ENTITY_LABELS.get(entity, entity)
+
+
+def key_field(entity: str) -> str:
+    """Поле бизнес-ключа сущности."""
+    return ENTITY_KEYS.get(entity, "code")
+
+
+def view_name(entity: str) -> str:
+    """Представление таблицы: у каждой сущности своё."""
+    return ENTITY_TABLES.get(entity, entity)
+
+
+def _distinct(database, view: str, column: str, condition: str = "",
+              params: tuple = ()) -> list[str]:
+    """Уже введённые значения колонки: подсказки фильтра и формы.
+
+    condition ограничивает подсказки областью видимости учётной записи.
+    """
+    try:
+        rows = database.query(
+            f"SELECT DISTINCT {column} AS value FROM {view}"
+            " WHERE valid_to IS NULL AND IFNULL(TRIM(CAST(" + column +
+            " AS TEXT)), '') <> ''" + condition +
+            f" ORDER BY value LIMIT {MAX_OPTIONS}",
+            tuple(params),
+        )
+    except Exception:  # noqa: BLE001 - нет колонки или таблицы: без подсказок
+        return []
+    return [str(row["value"]) for row in rows]
+
+
+def _user_names(database, scope: str | None = None) -> list[str]:
+    sql = (
+        "SELECT fio FROM users WHERE valid_to IS NULL"
+        " AND IFNULL(TRIM(fio), '') <> ''"
+    )
+    params: tuple = ()
+    if scope is not None:
+        sql += " AND IFNULL(department, '') = ?"
+        params = (scope,)
+    sql += " ORDER BY fio"
+    return [str(row["fio"]) for row in database.query(sql, params)]
+
+
+def _user_logins(database, scope: str | None = None) -> list[str]:
+    sql = "SELECT login FROM users WHERE valid_to IS NULL"
+    params: tuple = ()
+    if scope is not None:
+        sql += " AND IFNULL(department, '') = ?"
+        params = (scope,)
+    sql += " ORDER BY login"
+    return [str(row["login"]) for row in database.query(sql, params)]
+
+
+def _rooms(database) -> list[str]:
+    values = set(_distinct(database, "workplaces", "location"))
+    values.update(_distinct(database, "devices", "cabinet"))
+    return sorted(value for value in values if value)
+
+
+def options_for(database, entity: str, item: Field,
+                scope: str | None = None, condition: str = "",
+                params: tuple = ()) -> list[tuple[str, str]]:
+    """Значения списка для поля: пара «значение, подпись».
+
+    scope — подразделение учётной записи: чужие ФИО в подсказки не попадают.
+    condition — условие видимости для подсказок из уже введённых значений.
+    """
+    if item.kind == "combo":
+        return status_options(entity_status_scope(entity))
+    if item.kind == "date" or item.kind in ("int", "float"):
+        return []
+    if item.source == "users" or item.name in ("owner", "reserved_for"):
+        return [(name, name) for name in _user_names(database, scope)]
+    if item.name == "user_login" or item.reference == "users":
+        return [(login, login) for login in _user_logins(database, scope)]
+    if item.reference == "workplaces":
+        return [(code, code) for code in
+                _distinct(database, "workplaces", "code")]
+    if item.source == "rooms":
+        return [(room, room) for room in _rooms(database)]
+    if item.name == "department":
+        return [(value, value) for value in _distinct(database, "users",
+                                                     "department")]
+    values = _distinct(database, view_name(entity), item.name, condition,
+                       params)
+    return [(value, value) for value in values]
+
+
+def filter_fields(database, entity: str, scope: str | None = None,
+                  condition: str = "", params: tuple = ()) -> list[Choice]:
+    """Поля фильтра: список со значениями у каждого, кроме свободного текста."""
+    result = []
+    for item in FIELDS.get(entity, ()):
+        if item.name in SKIP_FILTERS or item.kind == "date":
+            continue
+        result.append(
+            Choice(
+                name=item.name,
+                label=item.label,
+                options=options_for(database, entity, item, scope, condition,
+                                    params),
+                kind=item.kind,
+            )
+        )
+    return result
+
+
+def form_fields(database, entity: str, values: dict | None = None) -> list[Choice]:
+    """Поля формы записи: те же, что в программе."""
+    values = values or {}
+    result = []
+    for item in FIELDS.get(entity, ()):
+        result.append(
+            Choice(
+                name=item.name,
+                label=item.label,
+                options=options_for(database, entity, item),
+                kind=item.kind,
+                required=item.required,
+                hint=item.hint,
+                value="" if values.get(item.name) is None
+                else str(values.get(item.name)),
+            )
+        )
+    return result
+
+
+def _input_id(name: str) -> str:
+    return "f_" + name.replace(" ", "_")
+
+
+def _datalist(choice: Choice) -> str:
+    """Список с подсказками: видно подпись, подставляется значение."""
+    options = "".join(
+        f"<option value='{esc(value)}'>{esc(label)}</option>"
+        if label and label != value else f"<option value='{esc(value)}'></option>"
+        for value, label in choice.options
+    )
+    return (
+        f"<datalist id='list_{esc(choice.name)}'>{options}</datalist>"
+    )
+
+
+def filter_html(action: str, choices: list[Choice], values: dict,
+                hidden: dict | None = None) -> str:
+    """Карточка фильтров: поля со списками и кнопки."""
+    inputs = []
+    for choice in choices:
+        text = str(values.get(choice.name) or "")
+        inputs.append(
+            "<div>"
+            f"<label for='{_input_id(choice.name)}'>{esc(choice.label)}</label>"
+            f"<input id='{_input_id(choice.name)}' name='f_{esc(choice.name)}'"
+            f" value='{esc(text)}' list='list_{esc(choice.name)}'"
+            " autocomplete='off'>"
+            f"{_datalist(choice)}"
+            "</div>"
+        )
+    extra = "".join(
+        f"<input type='hidden' name='{esc(name)}' value='{esc(value)}'>"
+        for name, value in (hidden or {}).items()
+    )
+    return (
+        "<form method='get' action='" + esc(action) + "'>"
+        + extra
+        + "<div class='panel'><div class='title'>Фильтры</div>"
+        "<div class='filters'>" + "".join(inputs) + "</div>"
+        "<div class='actions'><button class='btn btn-primary'>Показать</button>"
+        f"<a class='btn btn-ghost' href='{esc(action)}'>Сбросить</a></div>"
+        "</div></form>"
+    )
+
+
+def form_html(action: str, choices: list[Choice], hidden: dict | None = None,
+              submit: str = "Сохранить") -> str:
+    """Форма записи: поля по порядку, списки с подсказками."""
+    parts = []
+    for choice in choices:
+        field_id = _input_id(choice.name)
+        label = choice.label + (" *" if choice.required else "")
+        if choice.kind == "combo":
+            selected = choice.value
+            options = "".join(
+                f"<option value='{esc(value)}'"
+                f"{' selected' if value == selected else ''}>"
+                f"{esc(label_text)}</option>"
+                for value, label_text in choice.options
+            )
+            if selected and selected not in [value for value, _ in choice.options]:
+                options += (f"<option value='{esc(selected)}' selected>"
+                            f"{esc(selected)}</option>")
+            widget = f"<select id='{field_id}' name='{esc(choice.name)}'>{options}"
+            widget += "</select>"
+        elif choice.kind == "date":
+            widget = (f"<input id='{field_id}' name='{esc(choice.name)}'"
+                      f" value='{esc(choice.value)}' placeholder='ГГГГ-ММ-ДД'>")
+        elif choice.kind in ("int", "float"):
+            widget = (f"<input id='{field_id}' name='{esc(choice.name)}'"
+                      f" value='{esc(choice.value)}' inputmode='numeric'>")
+        else:
+            widget = (f"<input id='{field_id}' name='{esc(choice.name)}'"
+                      f" value='{esc(choice.value)}'"
+                      f" list='list_{esc(choice.name)}' autocomplete='off'>"
+                      f"{_datalist(choice)}")
+        parts.append(
+            "<div>"
+            f"<label for='{field_id}'>{esc(label)}</label>{widget}"
+            + (f"<div class='muted' style='font-size:11px;margin-top:2px'>"
+               f"{esc(choice.hint)}</div>" if choice.hint else "")
+            + "</div>"
+        )
+    extra = "".join(
+        f"<input type='hidden' name='{esc(name)}' value='{esc(value)}'>"
+        for name, value in (hidden or {}).items()
+    )
+    return (
+        f"<form method='post' action='{esc(action)}'>{extra}"
+        "<div class='card'>"
+        f"<div class='title'>Реквизиты</div><div class='grid'>{''.join(parts)}</div>"
+        "</div>"
+        f"<div class='actions'><button class='btn btn-primary'>{esc(submit)}"
+        "</button><a class='btn btn-ghost' href='javascript:history.back()'>"
+        "Отмена</a></div></form>"
+    )
+
+
+def parse_form(form, fields: list[Choice]) -> dict:
+    """Значения формы: пустые строки — None, числа — числа."""
+    result: dict = {}
+    for choice in fields:
+        raw = str(form.get(choice.name) or "").strip()
+        if raw == "":
+            result[choice.name] = None
+        elif choice.kind == "int":
+            try:
+                result[choice.name] = int(raw)
+            except ValueError:
+                result[choice.name] = raw
+        elif choice.kind == "float":
+            try:
+                result[choice.name] = float(raw.replace(",", "."))
+            except ValueError:
+                result[choice.name] = raw
+        else:
+            result[choice.name] = raw
+    return result
+
+
+def filter_values(query) -> dict[str, str]:
+    """Значения фильтров из строки запроса: f_поле=значение."""
+    result = {}
+    for name in query.keys():
+        if name.startswith("f_"):
+            value = str(query.get(name) or "").strip()
+            if value:
+                result[name[2:]] = value
+    return result
+
+
+__all__ = [
+    "Choice",
+    "entity_label",
+    "filter_fields",
+    "filter_html",
+    "filter_values",
+    "form_fields",
+    "form_html",
+    "key_field",
+    "options_for",
+    "parse_form",
+    "view_name",
+]

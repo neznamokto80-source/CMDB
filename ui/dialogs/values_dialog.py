@@ -23,6 +23,7 @@ from PyQt5.QtWidgets import (
     QTableWidgetItem,
     QVBoxLayout,
 )
+from ui.tablefit import fit_columns
 
 COLUMNS = ("Значение", "Записей")
 
@@ -106,7 +107,7 @@ class ValuesDialog(QDialog):
             total_item.setTextAlignment(int(Qt.AlignRight | Qt.AlignVCenter))
             self.table.setItem(row, 1, total_item)
 
-        self.table.resizeColumnsToContents()
+        fit_columns(self.table)
         if self.items:
             self.table.selectRow(0)
         self.hint.setText(

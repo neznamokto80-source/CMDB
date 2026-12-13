@@ -1,0 +1,257 @@
+"""
+Оформление веб-версии.
+
+Веб-версия выглядит как программа: та же тёмная тема Catppuccin Mocha, то же
+боковое меню разделов, та же карточка фильтров и таблица. Цвета взяты из
+`ui/themes.py`, чтобы две версии не расходились.
+
+Здесь только разметка и стили. Данные и маршруты — в `web/main.py`.
+"""
+from __future__ import annotations
+
+import html
+from dataclasses import dataclass, field as dc_field
+
+#: Цвета из тёмной темы программы.
+BG = "#1e1e2e"
+BG_DEEP = "#181825"
+SURFACE = "#313244"
+BORDER = "#45475a"
+TEXT = "#cdd6f4"
+MUTED = "#6c7086"
+HINT = "#9399b2"
+ACCENT = "#89b4fa"
+WARN = "#f9e2af"
+DANGER = "#f38ba8"
+OK = "#a6e3a1"
+
+CSS = f"""
+* {{ box-sizing: border-box; }}
+body {{ margin: 0; background: {BG}; color: {TEXT};
+       font-family: "Segoe UI", system-ui, Arial, sans-serif; font-size: 13px; }}
+a {{ color: {ACCENT}; text-decoration: none; }}
+a:hover {{ text-decoration: underline; }}
+.shell {{ display: flex; min-height: 100vh; }}
+.sidebar {{ width: 210px; flex: 0 0 210px; background: {BG_DEEP};
+            border: 1px solid {SURFACE}; border-radius: 10px;
+            padding: 6px; margin: 8px 0 8px 8px; align-self: flex-start;
+            position: sticky; top: 8px; }}
+.sidebar .group {{ color: {MUTED}; font-size: 11px; padding: 10px 12px 4px;
+                   letter-spacing: 1px; text-transform: uppercase; }}
+.sidebar a {{ display: block; color: {TEXT}; padding: 9px 12px;
+              border-radius: 8px; margin: 1px 0; }}
+.sidebar a:hover {{ background: {SURFACE}; text-decoration: none; }}
+.sidebar a.active {{ background: {SURFACE}; color: {ACCENT}; font-weight: 600; }}
+.content {{ flex: 1; padding: 10px 12px 24px; min-width: 0; }}
+.topbar {{ display: flex; align-items: center; gap: 14px; padding: 2px 4px 10px; }}
+.topbar .brand {{ font-size: 17px; font-weight: 700; }}
+.topbar .who {{ margin-left: auto; color: {HINT}; }}
+h1 {{ font-size: 16px; font-weight: 700; margin: 4px 0 2px; }}
+h2 {{ font-size: 14px; font-weight: 600; color: {ACCENT}; margin: 18px 0 8px;
+      letter-spacing: 1px; text-transform: uppercase; }}
+.subtitle {{ color: {MUTED}; font-size: 12px; margin: 0 0 12px; }}
+.panel {{ background: {BG_DEEP}; border: 1px solid {SURFACE};
+          border-radius: 10px; padding: 12px 14px; margin: 0 0 10px; }}
+.panel .title {{ color: {ACCENT}; font-weight: 600; font-size: 12px;
+                 letter-spacing: 1px; text-transform: uppercase;
+                 margin-bottom: 10px; }}
+.filters {{ display: grid; gap: 8px 12px;
+            grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); }}
+.filters label {{ display: block; color: {HINT}; font-size: 11px;
+                  margin-bottom: 3px; }}
+.actions {{ display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0; }}
+input, select, textarea {{ background: {SURFACE}; color: {TEXT};
+    border: 1px solid {BORDER}; border-radius: 6px; padding: 7px 10px;
+    font-size: 13px; font-family: inherit; width: 100%; }}
+input:focus, select:focus, textarea:focus {{ border-color: {ACCENT};
+    outline: none; }}
+input[type=checkbox] {{ width: auto; }}
+.btn {{ display: inline-block; border: 0; border-radius: 6px;
+        padding: 8px 14px; font-size: 13px; font-family: inherit;
+        background: {SURFACE}; color: {TEXT}; cursor: pointer;
+        text-decoration: none; }}
+.btn:hover {{ background: {BORDER}; text-decoration: none; }}
+.btn-primary {{ background: {ACCENT}; color: #11111b; font-weight: 600; }}
+.btn-danger {{ background: {DANGER}; color: #11111b; font-weight: 600; }}
+.btn-ghost {{ background: transparent; border: 1px solid {BORDER}; }}
+table {{ border-collapse: collapse; width: 100%; background: {BG_DEEP};
+         border: 1px solid {SURFACE}; border-radius: 10px; overflow: hidden; }}
+th {{ background: {BG_DEEP}; color: {ACCENT}; font-weight: 700;
+      text-align: center; padding: 10px 12px; border-bottom: 1px solid {SURFACE};
+      white-space: nowrap; }}
+td {{ padding: 7px 12px; border-bottom: 1px solid #2a2a3c; white-space: nowrap; }}
+tr:hover td {{ background: #26263a; }}
+td.number, th.number {{ text-align: right; }}
+.foot {{ color: {MUTED}; font-size: 11px; margin-top: 8px; }}
+.card {{ background: {BG_DEEP}; border: 1px solid {SURFACE};
+         border-radius: 10px; padding: 14px 16px; margin-bottom: 12px; }}
+.card .title {{ color: {ACCENT}; font-weight: 600; letter-spacing: 1px;
+                text-transform: uppercase; font-size: 12px; margin-bottom: 10px; }}
+.grid {{ display: grid; gap: 10px 14px;
+         grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); }}
+.grid label {{ display: block; color: {HINT}; font-size: 11px;
+               margin-bottom: 3px; }}
+.chip {{ display: inline-block; border-radius: 8px; padding: 3px 9px;
+         font-size: 11px; font-weight: 600; background: {SURFACE};
+         color: {ACCENT}; border: 1px solid {BORDER}; }}
+.chip.warn {{ color: {WARN}; border-color: {WARN}; }}
+.chip.danger {{ color: {DANGER}; border-color: {DANGER}; }}
+.chip.ok {{ color: {OK}; border-color: {OK}; }}
+.error {{ background: #3b2632; border: 1px solid {DANGER}; color: {DANGER};
+          border-radius: 6px; padding: 8px 12px; margin: 0 0 10px;
+          font-weight: 600; }}
+.login {{ max-width: 360px; margin: 12vh auto; background: {BG_DEEP};
+          border: 1px solid {SURFACE}; border-radius: 12px; padding: 24px; }}
+.login h1 {{ text-align: center; }}
+.login .hint {{ color: {HINT}; font-size: 12px; margin-top: 12px; }}
+.muted {{ color: {MUTED}; }}
+"""
+
+#: Пункты бокового меню: ссылка, подпись, нужна ли роль администратора.
+SECTIONS: tuple[tuple[str, str, bool], ...] = (
+    ("/search", "Поиск", False),
+    ("/entity/workplaces", "Рабочие места", False),
+    ("/entity/computers", "ПК", False),
+    ("/entity/laptops", "Ноутбуки", False),
+    ("/entity/printers", "Принтеры", False),
+    ("/entity/monitors", "Мониторы", False),
+    ("/entity/phones", "Телефоны", False),
+    ("/reports", "Отчёты", False),
+)
+#: Раздел «Справочники»: раскрывается в программе, здесь идёт подряд.
+REFERENCE_SECTIONS: tuple[tuple[str, str, bool], ...] = (
+    ("/entity/users", "Пользователи", False),
+    ("/software", "Программы и лицензии", False),
+)
+#: Последние разделы.
+LAST_SECTIONS: tuple[tuple[str, str, bool], ...] = (
+    ("/reminders", "Напоминания", False),
+    ("/audit", "Журнал изменений", False),
+    ("/accounts", "Учётные записи", True),
+    ("/server", "Веб-сервер", True),
+)
+
+
+def esc(value) -> str:
+    """Безопасный текст для HTML."""
+    return html.escape("" if value is None else str(value))
+
+
+def _menu_link(href: str, label: str, active: str) -> str:
+    marker = " class='active'" if active == href else ""
+    return f"<a href='{esc(href)}'{marker}>{esc(label)}</a>"
+
+
+def layout(title: str, account: dict | None, body: str, active: str = "",
+           subtitle: str = "") -> str:
+    """Страница с боковым меню, как в программе."""
+    sidebar = ""
+    topbar = ""
+    if account is not None:
+        is_admin = str(account.get("role")) == "admin"
+        links = [_menu_link(href, label, active)
+                 for href, label, admin_only in SECTIONS
+                 if is_admin or not admin_only]
+        links.append("<div class='group'>Справочники</div>")
+        links += [_menu_link(href, label, active)
+                  for href, label, admin_only in REFERENCE_SECTIONS
+                  if is_admin or not admin_only]
+        links.append("<div class='group'>Служебное</div>")
+        links += [_menu_link(href, label, active)
+                  for href, label, admin_only in LAST_SECTIONS
+                  if is_admin or not admin_only]
+        sidebar = f"<div class='sidebar'>{''.join(links)}</div>"
+        scope = f" · {account.get('department')}" if account.get("department") else ""
+        topbar = (
+            "<div class='topbar'><span class='brand'>CMDB</span>"
+            f"<span class='muted'>база приложения: {esc(account.get('db_label', 'SQLite'))}"
+            "</span>"
+            f"<span class='who'>{esc(account.get('login'))} "
+            f"({esc(account.get('role'))}{esc(scope)})</span>"
+            "<form method='post' action='/logout'>"
+            "<button class='btn btn-ghost'>Выйти</button></form></div>"
+        )
+    return (
+        "<!doctype html><html lang='ru'><head><meta charset='utf-8'>"
+        "<meta name='viewport' content='width=device-width, initial-scale=1'>"
+        f"<title>{esc(title)} — CMDB</title><style>{CSS}</style></head><body>"
+        f"<div class='shell'>{sidebar}<div class='content'>"
+        f"{topbar}<h1>{esc(title)}</h1>"
+        + (f"<p class='subtitle'>{subtitle}</p>" if subtitle else "")
+        + f"{body}</div></div></body></html>"
+    )
+
+
+def login_layout(body: str) -> str:
+    """Страница входа без меню."""
+    return (
+        "<!doctype html><html lang='ru'><head><meta charset='utf-8'>"
+        "<title>Вход — CMDB</title>"
+        f"<style>{CSS}</style></head><body>{body}</body></html>"
+    )
+
+
+@dataclass
+class Table:
+    """Готовая таблица: подписи колонок и строки из HTML-ячеек."""
+
+    columns: list[str]
+    rows: list[list[str]] = dc_field(default_factory=list)
+    numeric: tuple[int, ...] = ()
+    foot: str = ""
+    empty: str = "Записей нет — измените фильтры."
+
+
+def render_table(sheet: Table) -> str:
+    head = "".join(
+        f"<th{' class=number' if index in sheet.numeric else ''}>"
+        f"{esc(label)}</th>"
+        for index, label in enumerate(sheet.columns)
+    )
+    body = "".join(
+        "<tr>"
+        + "".join(
+            f"<td{' class=number' if index in sheet.numeric else ''}>{cell}</td>"
+            for index, cell in enumerate(row)
+        )
+        + "</tr>"
+        for row in sheet.rows
+    )
+    if not sheet.rows:
+        body = (
+            f"<tr><td colspan='{max(1, len(sheet.columns))}' class='muted'>"
+            f"{esc(sheet.empty)}</td></tr>"
+        )
+    foot = f"<p class='foot'>{esc(sheet.foot)}</p>" if sheet.foot else ""
+    return (
+        f"<table><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table>{foot}"
+    )
+
+
+def card(title: str, body: str) -> str:
+    """Блок с заголовком, как группа формы в программе."""
+    return f"<div class='card'><div class='title'>{esc(title)}</div>{body}</div>"
+
+
+def error_block(text: str) -> str:
+    return f"<p class='error'>{esc(text)}</p>" if text else ""
+
+
+def chip(text: str, tone: str = "") -> str:
+    return f"<span class='chip{' ' + tone if tone else ''}'>{esc(text)}</span>"
+
+
+__all__ = [
+    "CSS",
+    "SECTIONS",
+    "REFERENCE_SECTIONS",
+    "LAST_SECTIONS",
+    "Table",
+    "card",
+    "chip",
+    "error_block",
+    "esc",
+    "layout",
+    "login_layout",
+    "render_table",
+]

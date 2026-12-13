@@ -46,6 +46,7 @@ from utils.importer import (
     read_sheets,
 )
 from utils.paths import app_dir
+from ui.tablefit import fit_columns
 
 # Сколько строк показывать в предварительной таблице.
 PREVIEW_LIMIT = 300
@@ -319,7 +320,7 @@ class ImportDialog(QDialog):
             self.mapping_combos[field.name] = combo
             row_widget.setCellWidget(row, 1, combo)
 
-        row_widget.resizeColumnsToContents()
+        fit_columns(row_widget)
         row_widget.setColumnWidth(1, max(220, row_widget.columnWidth(1)))
         self.mapping_layout.addWidget(row_widget)
         self.mapping_group.setVisible(True)
@@ -419,7 +420,7 @@ class ImportDialog(QDialog):
                 check.setForeground(QColor("#f38ba8"))
             self.table.setItem(row_index, len(columns) - 1, check)
 
-        self.table.resizeColumnsToContents()
+        fit_columns(self.table)
         for index in range(self.table.columnCount()):
             self.table.setColumnWidth(
                 index, max(80, min(320, self.table.columnWidth(index)))

@@ -26,6 +26,7 @@ from services.search_service import SEARCH_KINDS
 from ui.models.search_model import SearchModel
 from ui.widgets.search_widget import SearchLineEdit
 from utils.tasks import FunctionTask
+from ui.tablefit import fit_columns
 
 
 class SearchTab(QWidget):
@@ -131,7 +132,7 @@ class SearchTab(QWidget):
         self._task = None
         self.search_button.setEnabled(True)
         self.model.set_rows(list(rows or []))
-        self.view.resizeColumnsToContents()
+        fit_columns(self.view)
         self.hint.setText(f"Найдено записей: {self.model.rowCount()}")
 
     def _on_failed(self, message: str) -> None:

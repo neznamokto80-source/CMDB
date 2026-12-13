@@ -42,6 +42,7 @@ from utils.errors import CmdbError
 from utils.fields import ENTITY_LABELS, FIELDS
 from utils.timeutil import to_local_text
 from utils.validators import EQUIPMENT_LABELS, RELATION_LABELS, STATUS_LABELS
+from ui.tablefit import fit_columns
 
 # Сущность техники → тип оборудования.
 EQUIPMENT_ENTITY: dict[str, str] = {
@@ -281,7 +282,7 @@ class CardDialog(QDialog):
         for row, (caption, value) in enumerate(rows):
             self.details_view.setItem(row, 0, QTableWidgetItem(caption))
             self.details_view.setItem(row, 1, QTableWidgetItem(value))
-        self.details_view.resizeColumnsToContents()
+        fit_columns(self.details_view)
         self.details_view.setColumnWidth(0, 240)
 
     # ------------------------------------------------------------------ #
@@ -319,7 +320,7 @@ class CardDialog(QDialog):
                     if column == 0:
                         item.setData(Qt.UserRole, int(link["row_id"]))
                     view.setItem(row, column, item)
-            view.resizeColumnsToContents()
+            fit_columns(view)
             self.user_layout.addWidget(view, 1)
             self._user_buttons(view, workplace=True)
             return
@@ -342,7 +343,7 @@ class CardDialog(QDialog):
                     if column == 0:
                         item.setData(Qt.UserRole, int(link["row_id"]))
                     view.setItem(row, column, item)
-            view.resizeColumnsToContents()
+            fit_columns(view)
             self.user_layout.addWidget(view, 1)
             self._user_buttons(view, workplace=False)
             return
@@ -364,7 +365,7 @@ class CardDialog(QDialog):
                 if column == 0:
                     item.setData(Qt.UserRole, int(link["row_id"]))
                 view.setItem(row, column, item)
-        view.resizeColumnsToContents()
+        fit_columns(view)
         self.user_layout.addWidget(view, 1)
         self._user_buttons(view, workplace=False)
 
@@ -414,7 +415,7 @@ class CardDialog(QDialog):
                     if column == 0:
                         item.setData(Qt.UserRole, int(link["row_id"]))
                     view.setItem(row, column, item)
-            view.resizeColumnsToContents()
+            fit_columns(view)
             self.place_layout.addWidget(view, 1)
 
             row = QHBoxLayout()
@@ -443,7 +444,7 @@ class CardDialog(QDialog):
                 )
                 for column, value in enumerate(values):
                     view.setItem(row, column, QTableWidgetItem(value))
-            view.resizeColumnsToContents()
+            fit_columns(view)
             self.place_layout.addWidget(view, 1)
             self.place_layout.addWidget(
                 QLabel("Новое рабочее место назначается в его карточке.")
@@ -489,7 +490,7 @@ class CardDialog(QDialog):
             )
             for column, value in enumerate(values):
                 self.versions_view.setItem(row, column, QTableWidgetItem(value))
-        self.versions_view.resizeColumnsToContents()
+        fit_columns(self.versions_view)
 
         links = self._link_history()
         self.history_links_view.setRowCount(len(links))
@@ -502,7 +503,7 @@ class CardDialog(QDialog):
             )
             for column, value in enumerate(values):
                 self.history_links_view.setItem(row, column, QTableWidgetItem(value))
-        self.history_links_view.resizeColumnsToContents()
+        fit_columns(self.history_links_view)
 
     def _link_history(self) -> list[dict]:
         """История размещений и выдач, относящаяся к объекту."""
@@ -653,7 +654,7 @@ class CardDialog(QDialog):
                 if column == 0:
                     item.setData(Qt.UserRole, int(link["row_id"]))
                 view.setItem(row, column, item)
-        view.resizeColumnsToContents()
+        fit_columns(view)
         self.place_layout.addWidget(view, 1)
 
         buttons = QHBoxLayout()
@@ -723,7 +724,7 @@ class CardDialog(QDialog):
             )
             for column, value in enumerate(values):
                 view.setItem(row, column, QTableWidgetItem(value))
-        view.resizeColumnsToContents()
+        fit_columns(view)
         self.maintenance_layout.addWidget(view, 1)
 
         row = QHBoxLayout()

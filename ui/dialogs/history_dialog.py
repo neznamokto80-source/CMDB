@@ -24,6 +24,7 @@ from ui.dialogs.diff_dialog import DiffDialog
 from ui.dialogs.state_at_date_dialog import StateAtDateDialog
 from ui.models.history_model import HistoryModel
 from utils.fields import ENTITY_LABELS, FIELDS
+from ui.tablefit import fit_columns
 
 
 class HistoryDialog(QDialog):
@@ -56,7 +57,7 @@ class HistoryDialog(QDialog):
         self.view.verticalHeader().setVisible(False)
         self.view.horizontalHeader().setStretchLastSection(True)
         self.view.horizontalHeader().setSectionResizeMode(QHeaderView.Interactive)
-        self.view.resizeColumnsToContents()
+        fit_columns(self.view)
         layout.addWidget(self.view, 1)
 
         hint = QLabel(
@@ -162,7 +163,7 @@ class HistoryDialog(QDialog):
             QMessageBox.warning(self, "Не удалось вернуть", str(exc))
             return
         self.model.set_rows(self.service.get_history(self.key))
-        self.view.resizeColumnsToContents()
+        fit_columns(self.view)
         QMessageBox.information(self, "Возврат версии", "Значения вернулись.")
 
     def _show_at_date(self) -> None:

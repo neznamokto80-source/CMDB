@@ -29,6 +29,7 @@ from services.inventory_service import RESULTS
 from utils.documents import inventory_protocol, write_document
 from utils.errors import CmdbError
 from utils.timeutil import to_local_text
+from ui.tablefit import fit_columns
 
 
 class InventoryTab(QWidget):
@@ -208,7 +209,7 @@ class InventoryTab(QWidget):
                 if column == 0:
                     cell.setData(Qt.UserRole, row)
                 self.table.setItem(row, column, cell)
-        self.table.resizeColumnsToContents()
+        fit_columns(self.table)
         checked = totals.get("total", 0)
         self.progress.setText(
             f"Всего в списке: {len(self.items)}. Отмечено: {checked} "

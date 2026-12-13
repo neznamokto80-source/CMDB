@@ -21,6 +21,7 @@ from ui.models.audit_model import AuditModel
 from ui.widgets.search_widget import SearchLineEdit
 from utils.export import default_name, export_csv
 from utils.paths import app_dir
+from ui.tablefit import fit_columns
 
 # Таблицы, по которым можно фильтровать журнал.
 AUDIT_TABLES = (
@@ -95,7 +96,7 @@ class AuditTab(QWidget):
         self.model.refresh(
             str(self.table_combo.currentData() or ""), self.search.text().strip()
         )
-        self.view.resizeColumnsToContents()
+        fit_columns(self.view)
         self.hint.setText(
             f"Записей в выборке: {self.model.rowCount()}. "
             "История значений хранится в версиях, журнал фиксирует действия."

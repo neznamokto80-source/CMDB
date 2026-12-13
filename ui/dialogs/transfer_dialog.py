@@ -24,6 +24,7 @@ from PyQt5.QtWidgets import (
 
 from utils.errors import CmdbError
 from utils.validators import EQUIPMENT_LABELS, STATUS_LABELS
+from ui.tablefit import fit_columns
 
 
 class TransferDialog(QDialog):
@@ -166,7 +167,7 @@ class TransferDialog(QDialog):
         for row, values in enumerate(rows):
             for column, value in enumerate(values):
                 self.table.setItem(row, column, QTableWidgetItem(value))
-        self.table.resizeColumnsToContents()
+        fit_columns(self.table)
 
     def _update_target_state(self) -> None:
         """Список нового сотрудника нужен только для передачи."""

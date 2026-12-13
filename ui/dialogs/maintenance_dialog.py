@@ -25,6 +25,7 @@ from PyQt5.QtWidgets import (
 
 from services.maintenance_service import KINDS
 from utils.errors import CmdbError, ValidationError
+from ui.tablefit import fit_columns
 
 
 class MaintenanceDialog(QDialog):
@@ -118,7 +119,7 @@ class MaintenanceDialog(QDialog):
                 if column == 0:
                     item.setData(0x0100, int(job["job_id"]))  # Qt.UserRole
                 self.table.setItem(row, column, item)
-        self.table.resizeColumnsToContents()
+        fit_columns(self.table)
 
     def _add(self) -> None:
         """Добавляет запись журнала."""

@@ -75,7 +75,9 @@ def test_soft_delete_closes_version_and_keeps_history(services):
 def test_get_at_returns_version_between_changes(services):
     """Состояние на дату: между правками действует старая версия."""
     services.workplaces.create(WORKPLACE, "tester")
-    moment_between = now_utc()
+    # Момент, когда действовала первая версия: её начало. Так тест не зависит
+    # от точности часов: две правки могут попасть в одну микросекунду.
+    moment_between = services.workplaces.get_current("РМ-0001")["valid_from"]
     services.workplaces.update("РМ-0001", {"location": "Каб. 303"}, "tester")
 
     between = services.workplaces.get_at("РМ-0001", moment_between)

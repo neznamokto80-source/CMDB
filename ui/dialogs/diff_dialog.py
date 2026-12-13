@@ -21,6 +21,7 @@ from ui import style
 from utils.diff import diff_dicts
 from utils.fields import Field
 from utils.timeutil import to_local_text
+from ui.tablefit import fit_columns
 
 
 class DiffDialog(QDialog):
@@ -71,7 +72,7 @@ class DiffDialog(QDialog):
                     item.setBackground(highlight)
                     item.setData(Qt.UserRole, True)
 
-        table.resizeColumnsToContents()
+        fit_columns(table)
         layout.addWidget(table, 1)
 
         summary = QLabel(

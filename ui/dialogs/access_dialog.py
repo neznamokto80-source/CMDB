@@ -25,6 +25,7 @@ from PyQt5.QtWidgets import (
 
 from utils.access import ROLES, ROLE_LABELS
 from utils.errors import CmdbError
+from ui.tablefit import fit_columns
 
 #: Колонки списка: подпись и ключ.
 COLUMNS: tuple[tuple[str, str], ...] = (
@@ -136,7 +137,7 @@ class AccessDialog(QDialog):
                 self.table.setItem(
                     row, column, QTableWidgetItem(str(values.get(name) or ""))
                 )
-        self.table.resizeColumnsToContents()
+        fit_columns(self.table)
 
     def _selected(self) -> dict | None:
         row = self.table.currentRow()

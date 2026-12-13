@@ -25,6 +25,7 @@ from PyQt5.QtWidgets import (
 
 from utils.errors import CmdbError
 from utils.fields import ENTITY_LABELS
+from ui.tablefit import fit_columns
 
 #: Колонки: подпись и ключ строки вложения.
 COLUMNS: tuple[tuple[str, str], ...] = (
@@ -120,7 +121,7 @@ class AttachmentsDialog(QDialog):
                 self.table.setItem(
                     row, column, QTableWidgetItem(str(values.get(name) or ""))
                 )
-        self.table.resizeColumnsToContents()
+        fit_columns(self.table)
 
     def _selected(self) -> dict | None:
         row = self.table.currentRow()

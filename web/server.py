@@ -1,0 +1,266 @@
+"""
+Запуск и остановка веб-версии с рабочего места администратора.
+
+Два случая:
+  * веб-версия на этом компьютере — программа сама запускает сервер
+    отдельным процессом и останавливает его;
+  * веб-версия на другом компьютере — программа проверяет состояние по
+    адресу, останавливает сервер запросом с ключом управления и может
+    запустить его командой (например, по SSH).
+
+Порт, состояние и ключ управления хранятся в `data/web_server.json`, чтобы
+сервер можно было остановить после перезапуска программы.
+"""
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+import uuid
+import webbrowser
+from pathlib import Path
+
+from utils.config import load_config
+from utils.paths import app_dir
+
+#: Адрес и порт по умолчанию.
+DEFAULT_HOST = "127.0.0.1"
+DEFAULT_PORT = 8000
+#: Сколько ждать ответа сервера, секунд.
+WAIT_SECONDS = 15
+#: Имя файла состояния рядом с базой.
+STATE_FILE = "web_server.json"
+
+
+def normalize_url(address: str, port: int = DEFAULT_PORT) -> str:
+    """Приводит адрес к виду http://хост:порт без хвоста."""
+    text = str(address or "").strip().rstrip("/")
+    if not text:
+        text = DEFAULT_HOST
+    if not text.startswith(("http://", "https://")):
+        text = "http://" + text
+    tail = text.split("://", 1)[1]
+    if ":" not in tail and port:
+        text = f"{text}:{int(port)}"
+    return text
+
+
+def _http_json(url: str, method: str = "GET", token: str = "",
+               timeout: float = 5.0) -> dict:
+    """Запрос к серверу веб-версии. Ошибку возвращает словарём."""
+    request = urllib.request.Request(url, method=method)
+    if token:
+        request.add_header("X-CMDB-Token", token)
+    if method == "POST":
+        request.data = b""
+        request.add_header("Content-Type", "application/json")
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            text = response.read().decode("utf-8", "replace")
+            return json.loads(text or "{}")
+    except urllib.error.HTTPError as exc:
+        return {"ok": False, "detail": f"Ответ {exc.code}"}
+    except Exception as exc:  # noqa: BLE001 - сеть: причина важнее типа
+        return {"ok": False, "detail": str(exc)}
+
+
+class WebServerController:
+    """Управление сервером веб-версии: этот компьютер и удалённый."""
+
+    def __init__(self, root: Path | None = None, db_path: Path | None = None):
+        self.root = Path(root) if root else app_dir()
+        self.db_path = Path(db_path) if db_path else self._config_db_path()
+        self.process: subprocess.Popen | None = None
+        self.token = uuid.uuid4().hex
+        self.host = DEFAULT_HOST
+        self.port = DEFAULT_PORT
+        self.state_path = self.db_path.parent / STATE_FILE
+        self.log_path = self.root / "logs" / "web_server.log"
+
+    # ------------------------------------------------------------------ #
+    #  Настройки
+    # ------------------------------------------------------------------ #
+    def _config_db_path(self) -> Path:
+        try:
+            return Path(load_config().db_path)
+        except Exception:  # noqa: BLE001 - без конфига путь по умолчанию
+            return app_dir() / "data" / "cmdb.db"
+
+    def url(self, host: str | None = None, port: int | None = None) -> str:
+        return normalize_url(host or self.host, port or self.port)
+
+    # ------------------------------------------------------------------ #
+    #  Состояние
+    # ------------------------------------------------------------------ #
+    def _saved(self) -> dict:
+        try:
+            return json.loads(self.state_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+
+    def _save(self, data: dict) -> None:
+        try:
+            self.state_path.parent.mkdir(parents=True, exist_ok=True)
+            self.state_path.write_text(
+                json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8"
+            )
+        except OSError:
+            pass
+
+    def local_status(self) -> dict:
+        """Работает ли сервер на этом компьютере."""
+        address = self.url()
+        answer = _http_json(address + "/health", timeout=2.5)
+        owned = self.process is not None and self.process.poll() is None
+        return {
+            "running": bool(answer.get("ok")),
+            "owned": owned,
+            "url": address,
+            "detail": (f"Схема v{answer.get('schema_version')}, база "
+                       f"{Path(str(answer.get('database'))).name}")
+            if answer.get("ok") else str(answer.get("detail") or "нет ответа"),
+        }
+
+    def remote_status(self, address: str, token: str = "") -> dict:
+        """Работает ли сервер по адресу (другой компьютер)."""
+        url = normalize_url(address)
+        answer = _http_json(url + "/health", token=token, timeout=4.0)
+        return {
+            "running": bool(answer.get("ok")),
+            "url": url,
+            "token_ok": bool(token),
+            "detail": (f"Схема v{answer.get('schema_version')}, база "
+                       f"{Path(str(answer.get('database'))).name}")
+            if answer.get("ok") else str(answer.get("detail") or "нет ответа"),
+        }
+
+    # ------------------------------------------------------------------ #
+    #  Этот компьютер
+    # ------------------------------------------------------------------ #
+    def start_local(self, host: str = DEFAULT_HOST, port: int = DEFAULT_PORT) -> dict:
+        """Запускает сервер на этом компьютере отдельным процессом."""
+        self.host, self.port = str(host or DEFAULT_HOST), int(port)
+        status = self.local_status()
+        if status["running"]:
+            return {"ok": True, "message": f"Сервер уже работает: {status['url']}"}
+
+        env = os.environ.copy()
+        env["CMDB_WEB_DB"] = str(self.db_path)
+        env["CMDB_WEB_ADMIN_TOKEN"] = self.token
+        env["PYTHONPATH"] = str(self.root)
+        self.log_path.parent.mkdir(parents=True, exist_ok=True)
+        log = open(self.log_path, "a", encoding="utf-8")  # noqa: SIM115 - живёт с процессом
+        command = [
+            sys.executable, "-m", "uvicorn", "web.main:app",
+            "--host", self.host, "--port", str(self.port),
+        ]
+        creationflags = 0
+        if os.name == "nt":
+            creationflags = subprocess.CREATE_NEW_PROCESS_GROUP  # type: ignore[attr-defined]
+        try:
+            self.process = subprocess.Popen(
+                command, cwd=str(self.root), env=env, stdout=log,
+                stderr=subprocess.STDOUT, creationflags=creationflags,
+            )
+        except OSError as exc:
+            return {"ok": False, "message": f"Не удалось запустить: {exc}"}
+
+        self._save({
+            "pid": self.process.pid, "host": self.host, "port": self.port,
+            "token": self.token, "db": str(self.db_path),
+        })
+        deadline = time.time() + WAIT_SECONDS
+        while time.time() < deadline:
+            if self.process.poll() is not None:
+                return {"ok": False, "message":
+                        "Сервер завершился. Причина в logs/web_server.log"}
+            answer = _http_json(self.url() + "/health", timeout=1.5)
+            if answer.get("ok"):
+                return {"ok": True, "message": f"Сервер запущен: {self.url()}"}
+            time.sleep(0.6)
+        return {"ok": False,
+                "message": "Сервер не ответил за 15 секунд. "
+                           "Проверьте logs/web_server.log"}
+
+    def stop_local(self) -> dict:
+        """Останавливает сервер на этом компьютере."""
+        state = self._saved()
+        token = str(state.get("token") or self.token)
+        address = normalize_url(state.get("host") or self.host,
+                                state.get("port") or self.port)
+        answer = _http_json(address + "/api/server/stop", method="POST",
+                            token=token, timeout=4.0)
+        stopped = bool(answer.get("ok"))
+        time.sleep(1.0)
+        if self.process is not None and self.process.poll() is None:
+            self.process.terminate()
+            try:
+                self.process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                self.process.kill()
+            stopped = True
+        pid = int(state.get("pid") or 0)
+        if not stopped and pid and os.name == "nt":
+            subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"],
+                           capture_output=True, text=True)
+            stopped = True
+        try:
+            self.state_path.unlink()
+        except OSError:
+            pass
+        if stopped:
+            return {"ok": True, "message": "Сервер остановлен"}
+        return {"ok": False, "message": str(answer.get("detail")
+                                            or "Сервер не ответил")}
+
+    def open_in_browser(self, address: str = "") -> str:
+        """Открывает веб-версию в браузере по умолчанию."""
+        url = normalize_url(address) if address else self.url()
+        webbrowser.open(url)
+        return url
+
+    # ------------------------------------------------------------------ #
+    #  Другой компьютер
+    # ------------------------------------------------------------------ #
+    def remote_start(self, command: str) -> dict:
+        """Запускает сервер на другом компьютере готовой командой.
+
+        Команда выполняется на этом компьютере и сама должна попасть на
+        другой: SSH, PsExec или другой ваш способ.
+        """
+        text = str(command or "").strip()
+        if not text:
+            return {"ok": False, "message":
+                    "Укажите команду запуска, например: "
+                    "ssh cmdb-server \"cd /opt/cmdb && nohup python -m uvicorn "
+                    "web.main:app --host 0.0.0.0 --port 8000 &\""}
+        try:
+            subprocess.Popen(text, shell=True, cwd=str(self.root),
+                             stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL)
+        except OSError as exc:
+            return {"ok": False, "message": f"Команда не выполнена: {exc}"}
+        return {"ok": True, "message": "Команда запуска отправлена"}
+
+    def remote_stop(self, address: str, token: str) -> dict:
+        """Останавливает сервер на другом компьютере по ключу управления."""
+        url = normalize_url(address)
+        answer = _http_json(url + "/api/server/stop", method="POST",
+                            token=str(token or ""), timeout=6.0)
+        if answer.get("ok"):
+            return {"ok": True, "message": f"Сервер {url} останавливается"}
+        return {"ok": False, "message": str(answer.get("detail")
+                                            or "Сервер не ответил")}
+
+
+__all__ = [
+    "DEFAULT_HOST",
+    "DEFAULT_PORT",
+    "STATE_FILE",
+    "WebServerController",
+    "normalize_url",
+]

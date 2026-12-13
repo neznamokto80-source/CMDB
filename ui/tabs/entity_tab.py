@@ -58,6 +58,7 @@ from utils.labels import write_labels
 from utils.paths import app_dir
 from utils.timeutil import to_local_text
 from utils.validators import STATUS_LABELS
+from ui.tablefit import fit_columns
 
 
 class EntityTab(QWidget):
@@ -283,7 +284,7 @@ class EntityTab(QWidget):
         filters = self.filters.values()
         self.filters.reload_values()
         self.model.refresh("", "", filters)
-        self.view.resizeColumnsToContents()
+        fit_columns(self.view)
         for index, column in enumerate(self.model.COLUMNS):
             self.view.setColumnWidth(index, max(column.width, self.view.columnWidth(index)))
         self._update_hint()
