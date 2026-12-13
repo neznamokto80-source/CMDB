@@ -63,10 +63,17 @@ def test_ensure_database_is_idempotent(tmp_path):
     db = Database(path)
     try:
         db.execute(
-            "INSERT INTO workplaces(code, location, user_login, status,"
-            " valid_from, valid_to, created_by) VALUES (?,?,?,?,?,NULL,?)",
-            ("РМ-0001", "Каб. 101", "ivanov", "active",
-             "2026-01-01T00:00:00.000000Z", "tester"),
+            "INSERT INTO attr_workplace_code(value_text, valid_from)"
+            " VALUES ('РМ-0001', '2026-01-01T00:00:00.000000Z')"
+        )
+        code_id = db.scalar(
+            "SELECT id FROM attr_workplace_code WHERE value_text = 'РМ-0001'"
+        )
+        db.execute(
+            "INSERT INTO workplaces_data(workplace_id, code_attr_id, status,"
+            " valid_from, valid_to, created_by) VALUES (1,?, 'active',"
+            " '2026-01-01T00:00:00.000000Z', NULL, 'tester')",
+            (code_id,),
         )
     finally:
         db.close()

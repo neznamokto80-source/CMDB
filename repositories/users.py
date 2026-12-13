@@ -9,6 +9,8 @@ class UserRepository(VersionedRepository):
 
     entity = "users"
     table = "users"
+    write_table = "users_data"
+    entity_id_column = "user_id"
     key_field = "login"
     label = "Пользователь"
     key_prefix = "user"

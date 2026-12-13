@@ -13,6 +13,7 @@ from __future__ import annotations
 import logging
 
 from db.connection import Database
+from db.keys import device_id as key_device_id
 from utils.errors import CmdbError
 from utils.timeutil import now_utc
 
@@ -177,20 +178,20 @@ class InventoryService:
         if not number:
             raise CmdbError("Не указан инвентарный номер")
         with self.db.transaction() as conn:
+            target = key_device_id(conn, equipment_type, number)
             conn.execute(
-                "INSERT INTO inventory_checks"
-                "(session_id, equipment_type, equipment_no, workplace_code,"
-                " result, checked_at, checked_by, comment)"
-                " VALUES (?,?,?,?,?,?,?,?)"
-                " ON CONFLICT(session_id, equipment_type, equipment_no)"
+                "INSERT INTO inventory_checks_data"
+                "(session_id, device_id, workplace_id, result,"
+                " checked_at, checked_by, comment)"
+                " VALUES (?,?,?,?,?,?,?)"
+                " ON CONFLICT(session_id, device_id)"
                 " DO UPDATE SET result = excluded.result,"
                 " checked_at = excluded.checked_at,"
                 " checked_by = excluded.checked_by,"
                 " comment = excluded.comment",
                 (
                     int(session_id),
-                    equipment_type,
-                    number,
+                    target,
                     None,
                     result,
                     now_utc(),
@@ -204,10 +205,16 @@ class InventoryService:
                equipment_no: str) -> bool:
         """Снимает отметку."""
         with self.db.transaction() as conn:
+            target = key_device_id(
+                conn, equipment_type, (equipment_no or "").strip().upper(),
+                required=False,
+            )
+            if target is None:
+                return False
             cursor = conn.execute(
-                "DELETE FROM inventory_checks WHERE session_id = ?"
-                " AND equipment_type = ? AND equipment_no = ?",
-                (int(session_id), equipment_type, (equipment_no or "").strip().upper()),
+                "DELETE FROM inventory_checks_data WHERE session_id = ?"
+                " AND device_id = ?",
+                (int(session_id), target),
             )
             return cursor.rowcount > 0
 

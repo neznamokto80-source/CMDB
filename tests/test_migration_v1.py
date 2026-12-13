@@ -114,19 +114,21 @@ def test_old_database_is_upgraded_to_v2(tmp_path):
         assert database.schema_version() == SCHEMA_VERSION
         assert verify_schema(database.connection()) == []
 
-        columns = [row[1] for row in database.query("PRAGMA table_info(workplaces)")]
-        assert "user_login" in columns
-        # Прежние данные сохранились.
-        assert database.scalar("SELECT employee_fio FROM workplaces") == "Иванов Иван"
-        # Старое ограничение заменено: телефон и ноутбук теперь разрешены.
-        database.execute(
-            "INSERT INTO workplace_equipment(workplace_code, equipment_type,"
-            " equipment_no, valid_from, valid_to, created_by)"
-            " VALUES ('РМ-0001', 'phone', 'INV-PH-0001',"
-            " '2026-01-02T00:00:00.000000Z', NULL, 'tester')"
-        )
+        columns = [row[1] for row in database.query("PRAGMA table_info(workplaces_data)")]
+        assert "user_id" in columns
+        assert "code_attr_id" in columns
+        # Прежние данные сохранились: код и место лежат в attr-таблицах.
         assert database.scalar(
-            "SELECT COUNT(*) FROM workplace_equipment WHERE equipment_type = 'phone'"
+            "SELECT v.value_text FROM workplaces_data w"
+            " JOIN attr_workplace_code v ON v.id = w.code_attr_id"
+            " WHERE w.valid_to IS NULL"
+        ) == "РМ-0001"
+        # Связь переведена на номера: в представлении видны прежние номера.
+        assert database.scalar(
+            "SELECT equipment_no FROM workplace_equipment WHERE valid_to IS NULL"
+        ) == "INV-PC-0001"
+        assert database.scalar(
+            "SELECT COUNT(*) FROM workplace_equipment_data"
         ) == 1
     finally:
         database.close()

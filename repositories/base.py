@@ -19,7 +19,13 @@ import logging
 import sqlite3
 from datetime import datetime
 
-from db.attrs import store_record
+from db.attrs import (
+    ENTITY_TYPE,
+    FIELD_ATTRS,
+    REF_FIELDS,
+    resolve_value,
+    store_record,
+)
 from db.connection import Database
 from repositories.attributes import AttributeValueRepository
 from repositories.audit import AuditRepository
@@ -49,6 +55,10 @@ class VersionedRepository:
     #: Колонка вида устройства и его код: все виды техники лежат в devices.
     type_field: str = ""
     type_value: str = ""
+    #: Таблица записи: чтение идёт из представления, запись — в таблицу.
+    write_table: str = ""
+    #: Колонка постоянного номера записи (device_id, user_id, workplace_id).
+    entity_id_column: str = ""
 
     def __init__(self, database: Database, lenient_codes: bool = False):
         self.db = database
@@ -458,7 +468,7 @@ class VersionedRepository:
                 raise NotFoundError(f"{self.label} «{key}» не найдена")
             moment = next_after(str(current["valid_from"]))
             conn.execute(
-                f"UPDATE {self.table} SET valid_to = ?, status = ?"
+                f"UPDATE {self.data_table} SET valid_to = ?, status = ?"
                 " WHERE row_id = ? AND valid_to IS NULL",
                 (moment, validators.STATUS_DELETED, int(current["row_id"])),
             )
@@ -476,12 +486,92 @@ class VersionedRepository:
     # ------------------------------------------------------------------ #
     #  Служебные операции записи
     # ------------------------------------------------------------------ #
+    @property
+    def data_table(self) -> str:
+        """Таблица для записи: у нормализованных сущностей она отдельная."""
+        return self.write_table or self.table
+
+    def _ref_id(
+        self, conn: sqlite3.Connection, table: str, key: str, column: str, value: str
+    ) -> int | None:
+        """Номер связанной записи по её текстовому ключу."""
+        if not value:
+            return None
+        code = "login" if key == "login" else "workplace_code"
+        key_column = "login_attr_id" if key == "login" else "code_attr_id"
+        row = conn.execute(
+            f"SELECT d.{column} FROM {table} d"
+            f" JOIN attr_{code} v ON v.id = d.{key_column}"
+            " WHERE v.value_text = ? AND d.valid_to IS NULL",
+            (str(value).strip(),),
+        ).fetchone()
+        return int(row[0]) if row else None
+
     def _close_version(self, conn: sqlite3.Connection, row_id: int, moment: str) -> None:
         """Ставит valid_to текущей версии."""
         conn.execute(
-            f"UPDATE {self.table} SET valid_to = ? WHERE row_id = ? AND valid_to IS NULL",
+            f"UPDATE {self.data_table} SET valid_to = ?"
+            " WHERE row_id = ? AND valid_to IS NULL",
             (moment, int(row_id)),
         )
+
+    def _entity_id(self, conn: sqlite3.Connection, values: dict) -> int:
+        """Постоянный номер записи: старый для новых версий, 0 для новой.
+
+        Ноль заменяется на row_id сразу после вставки: номер версии и есть
+        номер первой версии записи.
+        """
+        key = values.get(self.key_field)
+        if not key:
+            return 0
+        row = conn.execute(
+            f"SELECT {self.entity_id_column} FROM {self.table}"
+            f" WHERE {self.key_field} = ? LIMIT 1",
+            (key,),
+        ).fetchone()
+        return int(row[0]) if row else 0
+
+    def _row_values(
+        self, conn: sqlite3.Connection, values: dict, moment: str, user: str
+    ) -> tuple[list[str], list]:
+        """Колонки и значения для записи версии.
+
+        Текст любого справочного реквизита заменяется номером значения
+        в attr-таблице, ссылка на пользователя — номером пользователя.
+        """
+        attr_map = FIELD_ATTRS.get(self.entity, {})
+        ref_map = REF_FIELDS.get(self.entity, {})
+        type_code = ENTITY_TYPE.get(self.entity, "")
+        columns: list[str] = []
+        params: list = []
+        if self.type_field and self.type_value:
+            columns.append(self.type_field)
+            params.append(self.type_value)
+        if self.entity_id_column:
+            columns.append(self.entity_id_column)
+            params.append(self._entity_id(conn, values))
+        for name in self.columns:
+            raw = values.get(name)
+            if name in ref_map:
+                table, key, column = ref_map[name]
+                columns.append(column)
+                params.append(
+                    self._ref_id(conn, table, key, column, str(raw or ""))
+                )
+            elif name in attr_map:
+                text = "" if raw is None else str(raw).strip()
+                value = (
+                    resolve_value(conn, attr_map[name], text, type_code, user, moment)
+                    if text else None
+                )
+                columns.append(f"{name}_attr_id")
+                params.append(value)
+            else:
+                columns.append(name)
+                params.append(raw)
+        columns += ["valid_from", "valid_to", "created_by"]
+        params += [moment, None, user]
+        return columns, params
 
     def _insert_version(
         self,
@@ -491,20 +581,24 @@ class VersionedRepository:
         user: str,
     ) -> int:
         """Вставляет новую версию записи."""
-        columns = list(self.columns) + ["valid_from", "valid_to", "created_by"]
-        params = [values.get(name) for name in self.columns] + [moment, None, user]
-        if self.type_field and self.type_value:
-            columns.insert(0, self.type_field)
-            params.insert(0, self.type_value)
+        columns, params = self._row_values(conn, values, moment, user)
         placeholders = ", ".join("?" for _ in columns)
         sql = (
-            f"INSERT INTO {self.table} ({', '.join(columns)}) VALUES ({placeholders})"
+            f"INSERT INTO {self.data_table} ({', '.join(columns)})"
+            f" VALUES ({placeholders})"
         )
         try:
             cursor = conn.execute(sql, params)
         except sqlite3.IntegrityError as exc:
             raise ConflictError(self._humanize(exc, values)) from exc
-        return int(cursor.lastrowid)
+        row_id = int(cursor.lastrowid)
+        if self.entity_id_column:
+            conn.execute(
+                f"UPDATE {self.data_table} SET {self.entity_id_column} = ?"
+                f" WHERE row_id = ? AND {self.entity_id_column} = 0",
+                (row_id, row_id),
+            )
+        return row_id
 
     def _humanize(self, exc: sqlite3.IntegrityError, values: dict) -> str:
         """Технический текст ошибки SQLite → понятное сообщение."""

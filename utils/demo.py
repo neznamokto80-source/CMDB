@@ -1,21 +1,22 @@
 """
-Генератор демонстрационных данных.
+Демонстрационные данные.
 
-Создаёт согласованный набор: справочник пользователей, рабочие места,
-ПК, ноутбуки, принтеры, мониторы, телефоны, размещение техники на РМ,
-выдачу техники пользователям, несколько исторических версий и записей
-журнала. Используется для тестовой БД и флага --seed-demo.
-
-Запуск: python tools/make_test_db.py  или  python main.py --seed-demo 500.
-Все строки пишутся в одной транзакции — либо весь набор, либо ничего.
+Набор согласован: у каждого ПК есть рабочее место, часть техники выдана
+пользователям, у нескольких принтеров есть история перемещения. Данные
+пишутся в нормализованные таблицы: текст реквизита сохраняется как номер
+значения в attr-таблице, связи — как номера записей.
 """
 from __future__ import annotations
 
 import logging
 import random
-from datetime import timedelta
+from datetime import datetime, timedelta
 
+from db.attrs import FIELD_ATTRS, resolve_value
 from db.connection import Database
+from db.keys import device_id as key_device_id
+from db.keys import user_id as key_user_id
+from db.keys import workplace_id as key_workplace_id
 from utils.timeutil import now_utc, parse_iso, to_utc_iso
 
 logger = logging.getLogger(__name__)
@@ -65,6 +66,13 @@ STATUSES = ("active", "active", "active", "repair", "storage")
 USER_STATUSES = ("active", "active", "active", "works", "fired")
 WORKPLACE_STATUSES = ("active",)
 
+#: Числовые реквизиты: остаются колонками, а не строками справочника.
+NUMERIC_FIELDS = ("ram_gb", "disk_gb", "diagonal", "page_count")
+#: Дата и текст — тоже колонки таблицы записи.
+PLAIN_FIELDS = (
+    "manufacture_date", "inventory_date", "decommissioned_on", "warranty_until",
+)
+
 
 def _fio(rng: random.Random) -> str:
     """Случайное ФИО в формате «Фамилия Имя Отчество»."""
@@ -81,7 +89,85 @@ def _audit(conn, table_name: str, key: str, action: str, moment: str,
     )
 
 
-def _add_status_history(conn, table: str, key_column: str, key: str,
+def _value(conn, code: str, text, kind: str, moment: str, user: str) -> int | None:
+    """Номер значения в attr-таблице (пустой текст → NULL)."""
+    cleaned = str(text or "").strip()
+    if not cleaned:
+        return None
+    return resolve_value(conn, code, cleaned, kind, user, moment)
+
+
+def _insert(conn, table: str, values: dict) -> int:
+    """Вставка строки по словарю «колонка → значение»."""
+    names = ", ".join(values)
+    marks = ", ".join("?" for _ in values)
+    cursor = conn.execute(
+        f"INSERT INTO {table}({names}) VALUES ({marks})", tuple(values.values())
+    )
+    return int(cursor.lastrowid)
+
+
+def _insert_user(conn, user_id: int, values: dict, moment: str, user: str) -> None:
+    """Пользователь: логин, ФИО и прочие реквизиты — номера значений."""
+    mapping = FIELD_ATTRS["users"]
+    row = {
+        "user_id": user_id,
+        "status": values.get("status", "active"),
+        "valid_from": moment,
+        "valid_to": None,
+        "created_by": user,
+    }
+    for field, value in values.items():
+        if field == "status":
+            continue
+        row[f"{field}_attr_id"] = _value(
+            conn, mapping[field], value, "user", moment, user
+        )
+    _insert(conn, "users_data", row)
+
+
+def _insert_workplace(conn, workplace_id: int, values: dict, moment: str,
+                      user: str) -> None:
+    """Рабочее место: код и место — значения справочника, ответственный — номер."""
+    mapping = FIELD_ATTRS["workplaces"]
+    row = {
+        "workplace_id": workplace_id,
+        "code_attr_id": _value(conn, mapping["code"], values.get("code"), "workplace",
+                               moment, user),
+        "location_attr_id": _value(conn, mapping["location"],
+                                   values.get("location"), "workplace", moment, user),
+        "user_id": key_user_id(conn, values.get("user_login", ""), required=False),
+        "status": values.get("status", "active"),
+        "valid_from": moment,
+        "valid_to": None,
+        "created_by": user,
+    }
+    _insert(conn, "workplaces_data", row)
+
+
+def _insert_device(conn, device_id: int, kind: str, number: str, values: dict,
+                   status: str, moment: str, user: str) -> None:
+    """Техника: один вид устройства в общей таблице."""
+    mapping = FIELD_ATTRS.get(kind, {})
+    row = {
+        "device_id": device_id,
+        "device_type": kind,
+        "inventory_no_attr_id": _value(conn, "inv_no", number, kind, moment, user),
+        "status": status,
+        "valid_from": moment,
+        "valid_to": None,
+        "created_by": user,
+    }
+    for field, value in values.items():
+        if field in NUMERIC_FIELDS or field in PLAIN_FIELDS:
+            row[field] = value
+        elif field in mapping:
+            row[f"{field}_attr_id"] = _value(conn, mapping[field], value, kind,
+                                            moment, user)
+    _insert(conn, "devices_data", row)
+
+
+def _add_status_history(conn, view: str, base: str, key_column: str, key: str,
                         new_status: str, moment: str, past: str,
                         user: str) -> int:
     """Создаёт историческую версию: статус изменился с прежнего на новый.
@@ -90,43 +176,48 @@ def _add_status_history(conn, table: str, key_column: str, key: str,
     valid_from = moment. Интервалы стыкуются без пересечений.
     """
     row = conn.execute(
-        f"SELECT * FROM {table} WHERE {key_column} = ? AND valid_to IS NULL", (key,)
+        f"SELECT row_id FROM {view} WHERE {key_column} = ? AND valid_to IS NULL",
+        (key,),
     ).fetchone()
     if row is None:
         return 0
-    columns = [item[0] for item in conn.execute(f"SELECT * FROM {table} LIMIT 0").description]
-    data = dict(row)
+    current = conn.execute(
+        f"SELECT * FROM {base} WHERE row_id = ?", (int(row[0]),)
+    ).fetchone()
+    data = {name: current[name] for name in current.keys() if name != "row_id"}
     conn.execute(
-        f"UPDATE {table} SET valid_from = ?, valid_to = ? WHERE row_id = ?",
-        (past, moment, int(row["row_id"])),
+        f"UPDATE {base} SET valid_from = ?, valid_to = ? WHERE row_id = ?",
+        (past, moment, int(row[0])),
     )
     data["valid_from"] = moment
     data["valid_to"] = None
     data["status"] = new_status
-    target = [name for name in columns if name != "row_id"]
-    conn.execute(
-        f"INSERT INTO {table}({', '.join(target)})"
-        f" VALUES ({', '.join('?' for _ in target)})",
-        [data[name] for name in target],
-    )
-    _audit(conn, table, key, "UPDATE", moment, user)
+    _insert(conn, base, data)
+    _audit(conn, view, key, "UPDATE", moment, user)
     return 1
 
 
 def _add_moved_printer(conn, workplace_a: str, workplace_b: str, printer_no: str,
                        moment: str, past: str, user: str) -> int:
     """История перемещения принтера с РМ B на РМ A."""
-    conn.execute(
-        "INSERT INTO workplace_equipment(workplace_code, equipment_type, equipment_no,"
-        " valid_from, valid_to, comment, created_by)"
-        " VALUES (?,?,?,?,?,?,?)",
-        (workplace_b, "printer", printer_no, past, moment,
-         "Прежнее размещение", user),
+    device = key_device_id(conn, "printer", printer_no)
+    old_workplace = key_workplace_id(conn, workplace_b)
+    _insert(
+        conn,
+        "workplace_equipment_data",
+        {
+            "workplace_id": old_workplace,
+            "device_id": device,
+            "valid_from": past,
+            "valid_to": moment,
+            "comment": "Прежнее размещение",
+            "created_by": user,
+        },
     )
     conn.execute(
-        "UPDATE workplace_equipment SET comment = ?"
-        " WHERE equipment_type = 'printer' AND equipment_no = ? AND valid_to IS NULL",
-        ("Перемещён на новое РМ", printer_no),
+        "UPDATE workplace_equipment_data SET comment = ?"
+        " WHERE device_id = ? AND valid_to IS NULL",
+        ("Перемещён на новое РМ", device),
     )
     _audit(conn, "workplace_equipment", f"{workplace_a}/printer", "MOVE", moment, user)
     return 1
@@ -161,170 +252,157 @@ def seed_demo(
         # --- пользователи ---------------------------------------------
         user_count = min(60, max(6, count // 2 + 2))
         logins: list[str] = []
+        user_ids: dict[str, int] = {}
         for index in range(1, user_count + 1):
             login = f"user{index:03d}"
             fio = _fio(rng)
-            conn.execute(
-                "INSERT INTO users(login, fio, position, department, phone, email,"
-                " status, valid_from, valid_to, created_by)"
-                " VALUES (?,?,?,?,?,?,?,?,NULL,?)",
-                (
-                    login,
-                    fio,
-                    rng.choice(POSITIONS),
-                    rng.choice(DEPARTMENTS),
-                    f"+7 (900) {index:03d}-{index % 100:02d}-00",
-                    f"{login}@example.ru",
-                    rng.choice(USER_STATUSES),
-                    past,
-                    user,
-                ),
+            phone = f"+7 (900) {index:03d}-{index % 100:02d}-00"
+            _insert_user(
+                conn,
+                index,
+                {
+                    "login": login,
+                    "fio": fio,
+                    "position": rng.choice(POSITIONS),
+                    "department": rng.choice(DEPARTMENTS),
+                    "phone": phone,
+                    "email": f"{login}@example.ru",
+                    "status": rng.choice(USER_STATUSES),
+                },
+                past,
+                user,
             )
             logins.append(login)
+            user_ids[login] = index
             created["users"] += 1
             _audit(conn, "users", login, "CREATE", past, user)
 
         # --- рабочие места --------------------------------------------
         workplaces: list[str] = []
+        workplace_ids: dict[str, int] = {}
         for index in range(1, count + 1):
             code = f"РМ-{index:04d}"
-            conn.execute(
-                "INSERT INTO workplaces(code, location, user_login, status,"
-                " valid_from, valid_to, created_by) VALUES (?,?,?,?,?,NULL,?)",
-                (
-                    code,
-                    rng.choice(LOCATIONS),
-                    logins[(index - 1) % len(logins)],
-                    rng.choice(WORKPLACE_STATUSES),
-                    past,
-                    user,
-                ),
+            _insert_workplace(
+                conn,
+                index,
+                {
+                    "code": code,
+                    "location": rng.choice(LOCATIONS),
+                    "user_login": logins[(index - 1) % len(logins)],
+                    "status": rng.choice(WORKPLACE_STATUSES),
+                },
+                past,
+                user,
             )
             workplaces.append(code)
+            workplace_ids[code] = index
             created["workplaces"] += 1
             _audit(conn, "workplaces", code, "CREATE", past, user)
 
-        # --- компьютеры -----------------------------------------------
+        # --- техника --------------------------------------------------
+        device_ids: dict[tuple[str, str], int] = {}
+        next_device = 1
+
         computers: list[str] = []
         for index in range(1, count + 1):
             number = f"INV-PC-{index:04d}"
-            ip = f"192.168.{index // 250 + 1}.{index % 250 + 10}"
-            conn.execute(
-                "INSERT INTO devices(device_type, inventory_no, name, model, cpu, ram_gb, disk_gb,"
-                " os, ip, serial_no, status, valid_from, valid_to, created_by)"
-                " VALUES ('pc',?,?,?,?,?,?,?,?,?,?,?,NULL,?)",
-                (
-                    number,
-                    f"ПК {rng.choice(SURNAMES)}",
-                    rng.choice(PC_MODELS),
-                    rng.choice(CPU_MODELS),
-                    rng.choice((8, 16, 32)),
-                    rng.choice((256, 512, 1024)),
-                    rng.choice(OS_LIST),
-                    ip,
-                    f"SN-PC{index:08d}",
-                    rng.choice(STATUSES),
-                    past,
-                    user,
-                ),
+            _insert_device(
+                conn, next_device, "pc", number,
+                {
+                    "name": f"ПК {rng.choice(SURNAMES)}",
+                    "model": rng.choice(PC_MODELS),
+                    "cpu": rng.choice(CPU_MODELS),
+                    "ram_gb": rng.choice((8, 16, 32)),
+                    "disk_gb": rng.choice((256, 512, 1024)),
+                    "os": rng.choice(OS_LIST),
+                    "ip": f"192.168.{index // 250 + 1}.{index % 250 + 10}",
+                    "serial_no": f"SN-PC{index:08d}",
+                },
+                rng.choice(STATUSES), past, user,
             )
+            device_ids[("pc", number)] = next_device
+            next_device += 1
             computers.append(number)
             created["computers"] += 1
             _audit(conn, "computers", number, "CREATE", past, user)
 
-        # --- ноутбуки -------------------------------------------------
         laptop_count = max(2, count // 4)
         laptops: list[str] = []
         for index in range(1, laptop_count + 1):
             number = f"INV-LT-{index:04d}"
-            conn.execute(
-                "INSERT INTO devices(device_type, inventory_no, name, model, cpu, ram_gb, disk_gb, os,"
-                " ip, serial_no, status, valid_from, valid_to, created_by)"
-                " VALUES ('laptop',?,?,?,?,?,?,?,?,?,?,?,NULL,?)",
-                (
-                    number,
-                    f"NB {rng.choice(SURNAMES)}",
-                    rng.choice(LAPTOP_MODELS),
-                    rng.choice(CPU_MODELS),
-                    rng.choice((8, 16, 32)),
-                    rng.choice((256, 512, 1024)),
-                    rng.choice(OS_LIST),
-                    f"192.168.20.{index % 250 + 10}",
-                    f"LT{index:08d}",
-                    rng.choice(STATUSES),
-                    past,
-                    user,
-                ),
+            _insert_device(
+                conn, next_device, "laptop", number,
+                {
+                    "name": f"NB {rng.choice(SURNAMES)}",
+                    "model": rng.choice(LAPTOP_MODELS),
+                    "cpu": rng.choice(CPU_MODELS),
+                    "ram_gb": rng.choice((8, 16, 32)),
+                    "disk_gb": rng.choice((256, 512, 1024)),
+                    "os": rng.choice(OS_LIST),
+                    "ip": f"192.168.20.{index % 250 + 10}",
+                    "serial_no": f"LT{index:08d}",
+                },
+                rng.choice(STATUSES), past, user,
             )
+            device_ids[("laptop", number)] = next_device
+            next_device += 1
             laptops.append(number)
             created["laptops"] += 1
             _audit(conn, "laptops", number, "CREATE", past, user)
 
-        # --- принтеры -------------------------------------------------
         printer_count = max(2, count // 3)
         printers: list[str] = []
         for index in range(1, printer_count + 1):
             number = f"INV-PR-{index:04d}"
-            conn.execute(
-                "INSERT INTO devices(device_type, inventory_no, model, ip, cartridge_model,"
-                " status, valid_from, valid_to, created_by)"
-                " VALUES ('printer',?,?,?,?,?,?,NULL,?)",
-                (
-                    number,
-                    rng.choice(PRINTER_MODELS),
-                    f"192.168.30.{index % 250 + 10}",
-                    rng.choice(CARTRIDGES),
-                    "active",
-                    past,
-                    user,
-                ),
+            _insert_device(
+                conn, next_device, "printer", number,
+                {
+                    "model": rng.choice(PRINTER_MODELS),
+                    "ip": f"192.168.30.{index % 250 + 10}",
+                    "cartridge_model": rng.choice(CARTRIDGES),
+                },
+                "active", past, user,
             )
+            device_ids[("printer", number)] = next_device
+            next_device += 1
             printers.append(number)
             created["printers"] += 1
             _audit(conn, "printers", number, "CREATE", past, user)
 
-        # --- мониторы -------------------------------------------------
         monitor_count = count + max(1, count // 5)
         monitors: list[str] = []
         for index in range(1, monitor_count + 1):
             number = f"INV-MN-{index:04d}"
-            conn.execute(
-                "INSERT INTO devices(device_type, inventory_no, model, diagonal, serial_no,"
-                " status, valid_from, valid_to, created_by)"
-                " VALUES ('monitor',?,?,?,?,?,?,NULL,?)",
-                (
-                    number,
-                    rng.choice(MONITOR_MODELS),
-                    rng.choice(DIAGONALS),
-                    f"SN{index:08d}",
-                    rng.choice(STATUSES),
-                    past,
-                    user,
-                ),
+            _insert_device(
+                conn, next_device, "monitor", number,
+                {
+                    "model": rng.choice(MONITOR_MODELS),
+                    "diagonal": rng.choice(DIAGONALS),
+                    "serial_no": f"SN{index:08d}",
+                },
+                rng.choice(STATUSES), past, user,
             )
+            device_ids[("monitor", number)] = next_device
+            next_device += 1
             monitors.append(number)
             created["monitors"] += 1
             _audit(conn, "monitors", number, "CREATE", past, user)
 
-        # --- телефоны -------------------------------------------------
         phone_count = max(2, count // 2)
         phones: list[str] = []
         for index in range(1, phone_count + 1):
             number = f"INV-PH-{index:04d}"
-            conn.execute(
-                "INSERT INTO devices(device_type, inventory_no, model, phone_number, imei, status,"
-                " valid_from, valid_to, created_by)"
-                " VALUES ('phone',?,?,?,?,?,?,NULL,?)",
-                (
-                    number,
-                    rng.choice(PHONE_MODELS),
-                    f"+7 (495) {100 + index % 800:03d}-{index % 100:02d}-00",
-                    f"{350000000000000 + index:015d}",
-                    rng.choice(STATUSES),
-                    past,
-                    user,
-                ),
+            _insert_device(
+                conn, next_device, "phone", number,
+                {
+                    "model": rng.choice(PHONE_MODELS),
+                    "phone_number": f"+7 (495) {100 + index % 800:03d}-{index % 100:02d}-00",
+                    "imei": f"{350000000000000 + index:015d}",
+                },
+                rng.choice(STATUSES), past, user,
             )
+            device_ids[("phone", number)] = next_device
+            next_device += 1
             phones.append(number)
             created["phones"] += 1
             _audit(conn, "phones", number, "CREATE", past, user)
@@ -342,11 +420,17 @@ def seed_demo(
                 placements.append((workplaces[(index * 5) % count], "laptop", number))
 
         for code, equipment_type, number in placements:
-            conn.execute(
-                "INSERT INTO workplace_equipment(workplace_code, equipment_type,"
-                " equipment_no, valid_from, valid_to, comment, created_by)"
-                " VALUES (?,?,?,?,NULL,?,?)",
-                (code, equipment_type, number, past, "Демо-данные", user),
+            _insert(
+                conn,
+                "workplace_equipment_data",
+                {
+                    "workplace_id": workplace_ids[code],
+                    "device_id": device_ids[(equipment_type, number)],
+                    "valid_from": past,
+                    "valid_to": None,
+                    "comment": "Демо-данные",
+                    "created_by": user,
+                },
             )
             created["links"] += 1
             _audit(conn, "workplace_equipment", f"{code}/{equipment_type}",
@@ -378,11 +462,18 @@ def seed_demo(
                 assignments.append((responsible, "printer", number, "responsible"))
 
         for login, equipment_type, number, relation in assignments:
-            conn.execute(
-                "INSERT INTO user_equipment(user_login, equipment_type, equipment_no,"
-                " relation, valid_from, valid_to, comment, created_by)"
-                " VALUES (?,?,?,?,?,NULL,?,?)",
-                (login, equipment_type, number, relation, past, "Демо-данные", user),
+            _insert(
+                conn,
+                "user_equipment_data",
+                {
+                    "user_id": user_ids[login],
+                    "device_id": device_ids[(equipment_type, number)],
+                    "relation": relation,
+                    "valid_from": past,
+                    "valid_to": None,
+                    "comment": "Демо-данные",
+                    "created_by": user,
+                },
             )
             created["assignments"] += 1
             _audit(conn, "user_equipment", f"{login}/{equipment_type}/{number}",
@@ -392,12 +483,14 @@ def seed_demo(
         for index, code in enumerate(workplaces):
             if index % 10 == 0:
                 created["history"] += _add_status_history(
-                    conn, "workplaces", "code", code, "active", moment, past, user
+                    conn, "workplaces", "workplaces_data", "code", code,
+                    "active", moment, past, user,
                 )
         for index, number in enumerate(computers):
             if index % 7 == 0:
                 created["history"] += _add_status_history(
-                    conn, "devices", "inventory_no", number, "active", moment, past, user
+                    conn, "devices", "devices_data", "inventory_no", number,
+                    "active", moment, past, user,
                 )
         for index, number in enumerate(printers[:3]):
             if count > 2:
@@ -411,3 +504,6 @@ def seed_demo(
 
     logger.info("Созданы демо-данные: %s", created)
     return created
+
+
+__all__ = ["seed_demo"]

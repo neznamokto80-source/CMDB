@@ -163,12 +163,17 @@ def test_consistency_report_is_clean_after_attach(services):
 def test_consistency_finds_orphan_link(services, database):
     """Проверка находит связь на несуществующее устройство."""
     make_workplace(services)
+    workplace = database.scalar(
+        "SELECT w.workplace_id FROM workplaces_data w"
+        " JOIN attr_workplace_code v ON v.id = w.code_attr_id"
+        " WHERE v.value_text = 'РМ-0101' AND w.valid_to IS NULL"
+    )
     database.execute(
-        "INSERT INTO workplace_equipment(workplace_code, equipment_type,"
-        " equipment_no, valid_from, valid_to, created_by)"
-        " VALUES ('РМ-0101', 'printer', 'INV-PR-9999',"
-        " '2026-01-01T00:00:00.000000Z', NULL, 'tester')"
+        "INSERT INTO workplace_equipment_data(workplace_id, device_id,"
+        " valid_from, valid_to, created_by)"
+        " VALUES (?, 99999, '2026-01-01T00:00:00.000000Z', NULL, 'tester')",
+        (workplace,),
     )
 
     problems = services.consistency.check()
-    assert any("отсутствующий принтер" in item["problem"] for item in problems)
+    assert any("отсутствующее устройство" in item["problem"] for item in problems)

@@ -32,7 +32,7 @@ from typing import Callable
 
 logger = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 12
+SCHEMA_VERSION = 13
 
 
 def current_version(conn: sqlite3.Connection) -> int:
@@ -110,7 +110,7 @@ CREATE INDEX IF NOT EXISTS ix_wp_equipment_device
 def _migrate_v2(conn: sqlite3.Connection) -> None:
     """Справочник пользователей и множественные устройства."""
     # 1. Колонка «ответственный пользователь» на рабочем месте.
-    if "user_login" not in _columns(conn, "workplaces"):
+    if _table_exists(conn, "workplaces") and "user_login" not in _columns(conn, "workplaces"):
         logger.info("Миграция v2: добавляю workplaces.user_login")
         conn.execute("ALTER TABLE workplaces ADD COLUMN user_login TEXT")
         conn.execute(
@@ -128,11 +128,12 @@ def _migrate_v2(conn: sqlite3.Connection) -> None:
     conn.execute("DROP INDEX IF EXISTS ux_wp_equipment_active")
 
     # 4. Новые связи пользователь — техника.
-    conn.execute(
-        "CREATE UNIQUE INDEX IF NOT EXISTS ux_user_equipment_pair"
-        " ON user_equipment(user_login, equipment_type, equipment_no)"
-        " WHERE valid_to IS NULL"
-    )
+    if _table_exists(conn, "user_equipment"):
+        conn.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS ux_user_equipment_pair"
+            " ON user_equipment(user_login, equipment_type, equipment_no)"
+            " WHERE valid_to IS NULL"
+        )
 
 
 def repair_partial_migration(conn: sqlite3.Connection) -> list[str]:
@@ -624,6 +625,19 @@ DEVICE_COLUMNS: tuple[str, ...] = (
 def _migrate_v12(conn: sqlite3.Connection) -> None:
     """Сводит пять таблиц техники в одну таблицу devices.
 
+    Свежая база уже создана по новой схеме: старых таблиц нет, шаг пропускается.
+    """
+    legacy = [
+        name for name in LEGACY_DEVICE_TABLES if _table_exists(conn, name)
+    ]
+    if not legacy:
+        return
+    _do_migrate_v12(conn)
+
+
+def _do_migrate_v12(conn: sqlite3.Connection) -> None:
+    """Сводит пять таблиц техники в одну таблицу devices.
+
     Строки переносятся как есть: valid_from/valid_to сохраняются, история
     не меняется. Номера row_id выдаются заново — на них никто не ссылается,
     связи хранят инвентарный номер. Повторный запуск безопасен: уже
@@ -651,6 +665,337 @@ def _migrate_v12(conn: sqlite3.Connection) -> None:
         logger.info("Миграция v12: %s перенесена в devices", table)
 
 
+#: Поля записи, которые в новой схеме хранятся номерами значений attr-таблиц.
+_TARGET_KEYS: dict[str, tuple[str, str]] = {
+    "users": ("users_data", "login"),
+    "workplaces": ("workplaces_data", "code"),
+}
+
+
+def _lookup_ref(
+    conn: sqlite3.Connection, table: str, key: str, column: str, text: str
+) -> int | None:
+    """Номер связанной записи по текстовому ключу (логин)."""
+    if not text:
+        return None
+    code = "login" if key == "login" else "workplace_code"
+    key_column = "login_attr_id" if key == "login" else "code_attr_id"
+    row = conn.execute(
+        f"SELECT d.{column} FROM {table} d"
+        f" JOIN attr_{code} v ON v.id = d.{key_column}"
+        " WHERE v.value_text = ? AND d.valid_to IS NULL",
+        (str(text).strip(),),
+    ).fetchone()
+    return int(row[0]) if row else None
+
+
+def _stable_ids(conn: sqlite3.Connection, table: str, key: str) -> dict[str, int]:
+    """Стабильный номер записи: минимальный row_id среди версий ключа."""
+    rows = conn.execute(
+        f"SELECT {key}, MIN(row_id) FROM {table}"
+        f" WHERE {key} IS NOT NULL GROUP BY {key}"
+    ).fetchall()
+    return {str(value): int(mid) for value, mid in rows}
+
+
+def _convert_entity(
+    conn: sqlite3.Connection, entity: str, old_table: str, new_table: str,
+    id_column: str, key_field: str, device_type: str = "",
+) -> int:
+    """Переносит записи старой таблицы в новую: текст → номера значений."""
+    from db.attrs import ENTITY_TYPE, FIELD_ATTRS, REF_FIELDS, resolve_value
+
+    if not _table_exists(conn, old_table):
+        return 0
+    from utils.fields import FIELDS
+
+    attr_map = FIELD_ATTRS.get(entity, {})
+    ref_map = REF_FIELDS.get(entity, {})
+    type_code = ENTITY_TYPE.get(entity, "")
+    ids = _stable_ids(conn, old_table, key_field)
+    fields = [field.name for field in FIELDS[entity]]
+    rows = conn.execute(f"SELECT * FROM {old_table}").fetchall()
+    copied = 0
+    for row in rows:
+        data = dict(row)
+        key = str(data.get(key_field) or "")
+        if not key or key not in ids:
+            continue
+        made = data.get("valid_from") or "2026-01-01T00:00:00Z"
+        author = str(data.get("created_by") or "")
+        columns: list[str] = ["row_id", id_column]
+        params: list = [int(data["row_id"]), ids[key]]
+        for name in fields:
+            text = data.get(name)
+            if name in ref_map:
+                table, ref_key, ref_column = ref_map[name]
+                ref_value = _lookup_ref(
+                    conn, table, ref_key, ref_column, str(text or "")
+                )
+                columns.append(ref_column)
+                params.append(ref_value)
+            elif name in attr_map:
+                value = None
+                if text is not None and str(text).strip():
+                    value = resolve_value(
+                        conn, attr_map[name], str(text).strip(), type_code,
+                        author, str(made),
+                    )
+                columns.append(f"{name}_attr_id")
+                params.append(value)
+            elif name in data:
+                columns.append(name)
+                params.append(data[name])
+        for name in ("status", "comment", "valid_from", "valid_to", "created_by"):
+            if name in data and name not in columns:
+                columns.append(name)
+                params.append(data[name])
+        if device_type:
+            columns.append("device_type")
+            params.append(device_type)
+        marks = ", ".join("?" for _ in columns)
+        conn.execute(
+            f"INSERT INTO {new_table} ({', '.join(columns)}) VALUES ({marks})"
+            " ON CONFLICT(row_id) DO NOTHING",
+            params,
+        )
+        copied += 1
+    conn.execute(f"DROP TABLE {old_table}")
+    logger.info("Миграция v13: %s → %s, записей %s", old_table, new_table, copied)
+    return copied
+
+
+def _link_map(conn: sqlite3.Connection, sql: str) -> dict[str, int]:
+    """Карта «текстовый ключ → номер записи»."""
+    return {str(key): int(value) for key, value in conn.execute(sql).fetchall()}
+
+
+def _convert_links(conn: sqlite3.Connection) -> None:
+    """Переводит связи на номера устройств, пользователей и РМ.
+
+    Старые таблицы связей могли создать ещё прошлые миграции (на свежей
+    базе они пустые): каждая обрабатывается отдельно и удаляется.
+    """
+    wp_ids = _link_map(
+        conn,
+        "SELECT v.value_text, w.workplace_id FROM workplaces_data w"
+        " JOIN attr_workplace_code v ON v.id = w.code_attr_id"
+        " WHERE w.valid_to IS NULL",
+    )
+    dev_ids = _link_map(
+        conn,
+        "SELECT v.value_text, d.device_id FROM devices_data d"
+        " JOIN attr_inv_no v ON v.id = d.inventory_no_attr_id"
+        " WHERE d.valid_to IS NULL",
+    )
+    user_ids = _link_map(
+        conn,
+        "SELECT v.value_text, u.user_id FROM users_data u"
+        " JOIN attr_login v ON v.id = u.login_attr_id"
+        " WHERE u.valid_to IS NULL",
+    )
+
+    if _table_exists(conn, "workplace_equipment"):
+        rows = conn.execute("SELECT * FROM workplace_equipment").fetchall()
+        for row in rows:
+            data = dict(row)
+            wp = wp_ids.get(str(data.get("workplace_code") or ""))
+            dev = dev_ids.get(str(data.get("equipment_no") or ""))
+            if wp is None or dev is None:
+                logger.warning(
+                    "Миграция v13: размещение %s/%s не найдено, строка пропущена",
+                    data.get("workplace_code"), data.get("equipment_no"),
+                )
+                continue
+            conn.execute(
+                "INSERT INTO workplace_equipment_data(row_id, workplace_id,"
+                " device_id, valid_from, valid_to, comment, created_by)"
+                " VALUES (?,?,?,?,?,?,?)",
+                (int(data["row_id"]), wp, dev, data.get("valid_from"),
+                 data.get("valid_to"), data.get("comment"), data.get("created_by") or ""),
+            )
+        conn.execute("DROP TABLE workplace_equipment")
+        logger.info("Миграция v13: размещений перенесено %s", len(rows))
+
+    if _table_exists(conn, "user_equipment"):
+        rows = conn.execute("SELECT * FROM user_equipment").fetchall()
+        for row in rows:
+            data = dict(row)
+            user = user_ids.get(str(data.get("user_login") or ""))
+            dev = dev_ids.get(str(data.get("equipment_no") or ""))
+            if user is None or dev is None:
+                logger.warning(
+                    "Миграция v13: выдача %s/%s не найдена, строка пропущена",
+                    data.get("user_login"), data.get("equipment_no"),
+                )
+                continue
+            conn.execute(
+                "INSERT INTO user_equipment_data(row_id, user_id, device_id,"
+                " relation, valid_from, valid_to, comment, created_by)"
+                " VALUES (?,?,?,?,?,?,?,?)",
+                (int(data["row_id"]), user, dev, data.get("relation") or "owner",
+                 data.get("valid_from"), data.get("valid_to"),
+                 data.get("comment"), data.get("created_by") or ""),
+            )
+        conn.execute("DROP TABLE user_equipment")
+        logger.info("Миграция v13: выдач перенесено %s", len(rows))
+
+    if _table_exists(conn, "equipment_kit"):
+        rows = conn.execute("SELECT * FROM equipment_kit").fetchall()
+        for row in rows:
+            data = dict(row)
+            dev = dev_ids.get(str(data.get("device_no") or ""))
+            part = dev_ids.get(str(data.get("part_no") or ""))
+            if dev is None or part is None:
+                continue
+            conn.execute(
+                "INSERT INTO equipment_kit_data(row_id, device_id, part_id,"
+                " comment, valid_from, valid_to, created_by)"
+                " VALUES (?,?,?,?,?,?,?)",
+                (int(data["row_id"]), dev, part, data.get("comment"),
+                 data.get("valid_from"), data.get("valid_to"),
+                 data.get("created_by") or ""),
+            )
+        conn.execute("DROP TABLE equipment_kit")
+        logger.info("Миграция v13: комплектов перенесено %s", len(rows))
+
+    if _table_exists(conn, "service_jobs"):
+        rows = conn.execute("SELECT * FROM service_jobs").fetchall()
+        for row in rows:
+            data = dict(row)
+            dev = dev_ids.get(str(data.get("device_no") or ""))
+            if dev is None:
+                continue
+            conn.execute(
+                "INSERT INTO service_jobs_data(job_id, device_id, job_date, kind,"
+                " description, cost, performed_by, created_at, created_by)"
+                " VALUES (?,?,?,?,?,?,?,?,?)",
+                (int(data["job_id"]), dev, data.get("job_date"),
+                 data.get("kind") or "repair", data.get("description"),
+                 data.get("cost"), data.get("performed_by"),
+                 data.get("created_at"), data.get("created_by") or ""),
+            )
+        conn.execute("DROP TABLE service_jobs")
+        logger.info("Миграция v13: работ перенесено %s", len(rows))
+
+    if _table_exists(conn, "inventory_checks"):
+        rows = conn.execute("SELECT * FROM inventory_checks").fetchall()
+        for row in rows:
+            data = dict(row)
+            dev = dev_ids.get(str(data.get("equipment_no") or ""))
+            if dev is None:
+                continue
+            wp = wp_ids.get(str(data.get("workplace_code") or ""))
+            conn.execute(
+                "INSERT INTO inventory_checks_data(check_id, session_id,"
+                " device_id, workplace_id, result, checked_at, checked_by, comment)"
+                " VALUES (?,?,?,?,?,?,?,?)",
+                (int(data["check_id"]), int(data["session_id"]), dev, wp,
+                 data.get("result") or "ok", data.get("checked_at"),
+                 data.get("checked_by") or "", data.get("comment")),
+            )
+        conn.execute("DROP TABLE inventory_checks")
+        logger.info("Миграция v13: отметок инвентаризации %s", len(rows))
+
+
+def _migrate_v13(conn: sqlite3.Connection) -> None:
+    """Нормализация: реквизиты — номера значений, связи — номера записей.
+
+    Свежая база уже создана по новой схеме: старых таблиц нет, остаётся
+    только создать недостающие attr-таблицы.
+    """
+    from db.attrs import ensure_attr_tables
+
+    ensure_attr_tables(conn)
+    if _table_exists(conn, "users"):
+        _convert_entity(conn, "users", "users", "users_data", "user_id", "login")
+    if _table_exists(conn, "workplaces"):
+        _convert_entity(
+            conn, "workplaces", "workplaces", "workplaces_data",
+            "workplace_id", "code",
+        )
+    if _table_exists(conn, "devices"):
+        for device_type in ("pc", "laptop", "printer", "monitor", "phone"):
+            _convert_device_type(conn, device_type)
+        conn.execute("DROP TABLE devices")
+    _convert_links(conn)
+
+
+def _convert_device_type(conn: sqlite3.Connection, device_type: str) -> int:
+    """Переносит строки одного вида устройств из devices в devices_data."""
+    from db.attrs import ENTITY_TYPE, FIELD_ATTRS, REF_FIELDS, resolve_value
+
+    entity = {
+        "pc": "computers",
+        "laptop": "laptops",
+        "printer": "printers",
+        "monitor": "monitors",
+        "phone": "phones",
+    }[device_type]
+    from utils.fields import FIELDS
+
+    def ids_map(table: str, key_column: str) -> dict[str, int]:
+        rows = conn.execute(
+            f"SELECT {key_column}, MIN(row_id) FROM {table}"
+            f" WHERE device_type = ? AND {key_column} IS NOT NULL"
+            " GROUP BY " + key_column,
+            (device_type,),
+        ).fetchall()
+        return {str(value): int(mid) for value, mid in rows}
+
+    device_ids = ids_map("devices", "inventory_no")
+    attr_map = FIELD_ATTRS.get(entity, {})
+    ref_map = REF_FIELDS.get(entity, {})
+    type_code = ENTITY_TYPE.get(entity, "")
+    rows = conn.execute(
+        "SELECT * FROM devices WHERE device_type = ?", (device_type,)
+    ).fetchall()
+    copied = 0
+    for row in rows:
+        data = dict(row)
+        key = str(data.get("inventory_no") or "")
+        if not key:
+            continue
+        made = str(data.get("valid_from") or "2026-01-01T00:00:00Z")
+        author = str(data.get("created_by") or "")
+        columns: list[str] = ["row_id", "device_id", "device_type"]
+        params: list = [int(data["row_id"]), device_ids[key], device_type]
+        for field in FIELDS[entity]:
+            name = field.name
+            text = data.get(name)
+            if name in ref_map:
+                table, ref_key, ref_column = ref_map[name]
+                ref_value = _lookup_ref(
+                    conn, table, ref_key, ref_column, str(text or "")
+                )
+                columns.append(ref_column)
+                params.append(ref_value)
+            elif name in attr_map:
+                value = None
+                if text is not None and str(text).strip():
+                    value = resolve_value(
+                        conn, attr_map[name], str(text).strip(), type_code,
+                        author, made,
+                    )
+                columns.append(f"{name}_attr_id")
+                params.append(value)
+            elif name in data:
+                columns.append(name)
+                params.append(data[name])
+        for name in ("status", "comment", "valid_from", "valid_to", "created_by"):
+            if name in data and name not in columns:
+                columns.append(name)
+                params.append(data[name])
+        marks = ", ".join("?" for _ in columns)
+        conn.execute(
+            f"INSERT INTO devices_data ({', '.join(columns)}) VALUES ({marks})",
+            params,
+        )
+        copied += 1
+    logger.info("Миграция v13: %s → devices_data, записей %s", device_type, copied)
+    return copied
+
+
 MIGRATIONS: dict[int, str | Callable[[sqlite3.Connection], None]] = {
     2: _migrate_v2,
     3: _SCHEMA_V3_STATUSES,
@@ -663,6 +1008,7 @@ MIGRATIONS: dict[int, str | Callable[[sqlite3.Connection], None]] = {
     10: _migrate_v10,
     11: _migrate_v11,
     12: _migrate_v12,
+    13: _migrate_v13,
 }
 
 

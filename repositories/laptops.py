@@ -9,6 +9,8 @@ class LaptopRepository(VersionedRepository):
 
     entity = "laptops"
     table = "devices"
+    write_table = "devices_data"
+    entity_id_column = "device_id"
     type_field = "device_type"
     type_value = "laptop"
     key_field = "inventory_no"

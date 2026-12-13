@@ -15,6 +15,7 @@ import logging
 from datetime import date, datetime, timedelta
 
 from db.connection import Database
+from db.keys import device_id as key_device_id
 from utils import validators
 from utils.errors import ValidationError
 from utils.timeutil import now_utc
@@ -112,13 +113,13 @@ class MaintenanceService:
         text = (description or "").strip()[:500] or None
         author = user or self.user
         with self.db.transaction() as conn:
+            target = key_device_id(conn, equipment_type, number)
             cursor = conn.execute(
-                "INSERT INTO service_jobs(device_type, device_no, job_date, kind,"
+                "INSERT INTO service_jobs_data(device_id, job_date, kind,"
                 " description, cost, performed_by, created_at, created_by)"
-                " VALUES (?,?,?,?,?,?,?,?,?)",
+                " VALUES (?,?,?,?,?,?,?,?)",
                 (
-                    equipment_type,
-                    number,
+                    target,
                     moment,
                     kind,
                     text,
@@ -138,7 +139,7 @@ class MaintenanceService:
         """Удаляет ошибочную запись журнала."""
         with self.db.transaction() as conn:
             cursor = conn.execute(
-                "DELETE FROM service_jobs WHERE job_id = ?", (int(job_id),)
+                "DELETE FROM service_jobs_data WHERE job_id = ?", (int(job_id),)
             )
             removed = cursor.rowcount > 0
         if removed:

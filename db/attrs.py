@@ -12,9 +12,10 @@
 `ensure_attribute_layer`. Повторный вызов безопасен: он только дописывает
 новые значения и пересобирает применимость.
 
-Таблицы учёта (`computers`, `users`…) пока хранят значения в своих колонках:
-формы и представления читают их. Слой атрибутов даёт общий справочник
-значений, поиск по штрихкоду и применимость по типам сущностей.
+Таблицы учёта (`devices_data`, `users_data`, `workplaces_data`) хранят номера
+значений, а не текст: `model_attr_id` указывает на строку `attr_model`.
+Представления (`devices`, `users`, `workplaces`) собирают из номеров
+привычные текстовые колонки, поэтому формы, отчёты и поиск читают текст.
 """
 from __future__ import annotations
 
@@ -75,6 +76,17 @@ ATTRS: dict[str, str] = {
     "workplace_code": "Код РМ",
     "workplace_name": "Наименование РМ",
     "room": "Помещение",
+    # Реквизиты, которые раньше хранились только колонками записи.
+    "name": "Название",
+    "cpu": "Процессор",
+    "os": "ОС",
+    "position": "Должность",
+    "department": "Подразделение",
+    "ke": "КЕ",
+    "profile_url": "Профиль",
+    "storage_place": "Место хранения",
+    "web_url": "Веб-интерфейс",
+    "cartridge_model": "Картридж",
 }
 
 #: Тип сущности для каждой таблицы учёта.
@@ -94,51 +106,120 @@ FIELD_ATTRS: dict[str, dict[str, str]] = {
     "users": {
         "login": "login",
         "fio": "fio",
-        "email": "email",
+        "position": "position",
+        "department": "department",
         "phone": "phone_number",
+        "email": "email",
         "cabinet": "room",
+        "ke": "ke",
+        "profile_url": "profile_url",
     },
     "computers": {
         "inventory_no": "inv_no",
-        "serial_no": "serial",
+        "name": "name",
         "model": "model",
+        "cpu": "cpu",
+        "os": "os",
+        "serial_no": "serial",
         "ip": "ip",
-        "name": "hostname",
         "owner": "fio",
         "cabinet": "room",
+        "profile_url": "profile_url",
+        "ke": "ke",
+        "storage_place": "storage_place",
     },
     "laptops": {
         "inventory_no": "inv_no",
-        "serial_no": "serial",
+        "name": "name",
         "model": "model",
+        "cpu": "cpu",
+        "os": "os",
+        "serial_no": "serial",
         "ip": "ip",
-        "name": "hostname",
         "owner": "fio",
         "cabinet": "room",
+        "profile_url": "profile_url",
+        "ke": "ke",
+        "storage_place": "storage_place",
     },
     "printers": {
         "inventory_no": "inv_no",
-        "serial_no": "serial",
+        "name": "name",
         "model": "model",
-        "ip": "ip",
         "host_name": "hostname",
+        "serial_no": "serial",
+        "ip": "ip",
+        "web_url": "web_url",
         "cabinet": "room",
+        "location": "room",
+        "cartridge_model": "cartridge_model",
+        "storage_place": "storage_place",
     },
     "monitors": {
         "inventory_no": "inv_no",
-        "serial_no": "serial",
+        "name": "name",
         "model": "model",
+        "serial_no": "serial",
         "owner": "fio",
         "cabinet": "room",
+        "ke": "ke",
+        "storage_place": "storage_place",
     },
     "phones": {
+        "inventory_no": "inv_no",
         "serial_no": "serial",
         "model": "model",
         "imei": "imei",
         "phone_number": "phone_number",
         "cabinet": "room",
+        "storage_place": "storage_place",
     },
 }
+
+#: Поля-ссылки: поле → (таблица, ключ, колонка номера записи).
+REF_FIELDS: dict[str, dict[str, tuple[str, str, str]]] = {
+    "workplaces": {"user_login": ("users_data", "login", "user_id")},
+    "computers": {"reserved_for": ("users_data", "login", "reserved_for_id")},
+    "laptops": {"reserved_for": ("users_data", "login", "reserved_for_id")},
+    "printers": {"reserved_for": ("users_data", "login", "reserved_for_id")},
+    "monitors": {"reserved_for": ("users_data", "login", "reserved_for_id")},
+    "phones": {"reserved_for": ("users_data", "login", "reserved_for_id")},
+}
+
+
+#: Колонки attr-таблицы: значение и служебные поля версии.
+_ATTR_TABLE_SQL = """
+CREATE TABLE IF NOT EXISTS {table} (
+    id          INTEGER PRIMARY KEY,
+    value_text  TEXT NOT NULL,
+    valid_from  TEXT NOT NULL,
+    valid_to    TEXT,
+    created_by  TEXT,
+    comment     TEXT,
+    CHECK (valid_to IS NULL OR valid_to > valid_from),
+    CHECK (length(trim(value_text)) > 0)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_{table}_current_value
+    ON {table}(value_text) WHERE valid_to IS NULL;
+CREATE INDEX IF NOT EXISTS ix_{table}_valid
+    ON {table}(valid_from, valid_to);
+"""
+
+
+def ensure_attr_tables(conn: sqlite3.Connection) -> list[str]:
+    """Создаёт отсутствующие таблицы `attr_<код>`.
+
+    Состав берётся из ATTRS. Старые базы получают новые таблицы при первом
+    запуске, свежие — при установке схемы.
+    """
+    created: list[str] = []
+    for code in ATTRS:
+        table = attr_table(code)
+        if _table_exists(conn, table):
+            continue
+        conn.executescript(_ATTR_TABLE_SQL.format(table=table))
+        created.append(table)
+    return created
 
 #: Область применения статуса → типы сущностей.
 STATUS_SCOPE: dict[str, tuple[str, ...]] = {
@@ -206,7 +287,8 @@ def _transaction(conn: sqlite3.Connection) -> Iterator[sqlite3.Connection]:
 
 
 def create_schema(conn: sqlite3.Connection) -> None:
-    """Таблицы слоя описаны в db/schema.sql; функция только проверяет их."""
+    """Проверяет таблицы слоя и создаёт недостающие attr-таблицы."""
+    ensure_attr_tables(conn)
     missing = [
         attr_table(code) for code in ATTRS
         if not _table_exists(conn, attr_table(code))
@@ -241,7 +323,7 @@ def refresh_registry(conn: sqlite3.Connection) -> int:
                 (
                     attr_table(code),
                     entity_type,
-                    _attr_column(code),
+                    f"{field.name}_attr_id",
                     ATTRS[code],
                     _DATA_TYPES.get(code, "int" if field.kind == "int" else "text"),
                     1 if field.required else 0,
@@ -396,6 +478,8 @@ def sync_legacy_dictionaries(conn: sqlite3.Connection) -> int:
 
 def ensure_attribute_layer(conn: sqlite3.Connection) -> dict[str, int]:
     """Создаёт слой атрибутов и дополняет его данными. Безопасно повторять."""
+    for table in ensure_attr_tables(conn):
+        logger.info("Создана таблица атрибута: %s", table)
     create_schema(conn)
     registry = refresh_registry(conn)
     statuses = refresh_status_applies(conn)

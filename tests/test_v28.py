@@ -17,14 +17,34 @@ from db.attrs import (
 
 
 def _add_computer(database, inventory_no: str, **values) -> None:
-    """Вставляет актуальную запись техники напрямую."""
-    columns = {"device_type": "pc", "inventory_no": inventory_no,
-               "valid_from": "2026-01-01", "created_by": "tester"}
-    columns.update(values)
-    names = ", ".join(columns)
-    marks = ", ".join("?" for _ in columns)
+    """Вставляет актуальную запись техники напрямую: текст → номера значений."""
+    from db.attrs import FIELD_ATTRS, resolve_value
+
+    conn = database.connection()
+    mapping = FIELD_ATTRS["computers"]
+    row = {
+        "device_id": int(
+            database.scalar("SELECT COALESCE(MAX(device_id), 0) + 1 FROM devices_data")
+        ),
+        "device_type": "pc",
+        "inventory_no_attr_id": resolve_value(
+            conn, "inv_no", inventory_no, "pc", "tester", "2026-01-01"
+        ),
+        "valid_from": "2026-01-01",
+        "created_by": "tester",
+    }
+    for field, value in values.items():
+        code = mapping.get(field)
+        if code:
+            row[f"{field}_attr_id"] = resolve_value(
+                conn, code, str(value), "pc", "tester", "2026-01-01"
+            )
+        else:
+            row[field] = value
+    names = ", ".join(row)
+    marks = ", ".join("?" for _ in row)
     database.execute(
-        f"INSERT INTO devices({names}) VALUES ({marks})", tuple(columns.values())
+        f"INSERT INTO devices_data({names}) VALUES ({marks})", tuple(row.values())
     )
 
 
@@ -64,8 +84,11 @@ def test_same_value_for_two_types(database):
     """Одно значение может быть применимо к нескольким типам сущностей."""
     _add_computer(database, "PC-0001", model="Dell 7010")
     database.execute(
-        "INSERT INTO devices(device_type, inventory_no, model, valid_from, created_by)"
-        " VALUES ('laptop', 'LT-0001', 'Dell 7010', '2026-01-01', 'tester')"
+        "INSERT INTO devices_data(device_id, device_type, inventory_no_attr_id,"
+        " model_attr_id, valid_from, created_by)"
+        " VALUES (999, 'laptop', (SELECT id FROM attr_inv_no WHERE value_text='LT-0001'),"
+        " (SELECT id FROM attr_model WHERE value_text='Dell 7010'),"
+        " '2026-01-01', 'tester')"
     )
     ensure_attribute_layer(database.connection())
     assert values_for(database.connection(), "model", "pc") == ["Dell 7010"]

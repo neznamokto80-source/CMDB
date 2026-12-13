@@ -37,11 +37,11 @@ logger = logging.getLogger(__name__)
 SQLITE_HEADER = b"SQLite format 3\x00"
 
 REQUIRED_TABLES = (
-    "workplaces",
-    "users",
-    "devices",
-    "workplace_equipment",
-    "user_equipment",
+    "workplaces_data",
+    "users_data",
+    "devices_data",
+    "workplace_equipment_data",
+    "user_equipment_data",
     "audit_log",
     "statuses",
     "entity_types",
@@ -60,6 +60,11 @@ REQUIRED_VIEWS = (
     "printers",
     "monitors",
     "phones",
+    "devices",
+    "workplaces",
+    "users",
+    "workplace_equipment",
+    "user_equipment",
     "v_workplaces_current",
     "v_users_current",
     "v_computers_current",
@@ -80,11 +85,11 @@ REQUIRED_VIEWS = (
     "v_user_equipment_history",
 )
 REQUIRED_INDEXES = (
-    "ux_workplaces_current",
+    "ux_workplaces_code_current",
     "ix_workplaces_history",
-    "ux_users_current",
+    "ux_users_login_current",
     "ix_users_history",
-    "ux_devices_current",
+    "ux_devices_inv_current",
     "ix_devices_type",
     "ux_wp_equipment_pair",
     "ux_equipment_active_owner",
@@ -248,6 +253,8 @@ def ensure_database(
         applied = apply_migrations(conn)
         if applied:
             logger.info("Миграции схемы применены: %s", applied)
+        # 2.0. Представления — после миграций: дальше их читает слой атрибутов.
+        conn.executescript(schema_views_sql())
         # 2.1. Слой атрибутов: дописываем значения из записей при каждом
         # запуске, чтобы справочники совпадали с базой.
         try:
@@ -259,9 +266,6 @@ def ensure_database(
         except sqlite3.Error:
             logger.exception("Слой атрибутов не обновлён")
             raise
-        # 3. Представления — только после миграций.
-        conn.executescript(schema_views_sql())
-
         missing = verify_schema(conn)
         if missing:
             raise DatabaseError("В схеме отсутствуют объекты: " + ", ".join(missing))
@@ -457,7 +461,7 @@ class Database:
             ("phones", "devices", "phone"),
             ("placement", "workplace_equipment", ""),
             ("assignment", "user_equipment", ""),
-        )
+        )  # список: имя, источник, вид техники
         result: dict[str, int] = {}
         for name, table, device_type in tables:
             if device_type:

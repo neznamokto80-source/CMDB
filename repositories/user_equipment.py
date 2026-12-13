@@ -17,20 +17,54 @@ import sqlite3
 from db.connection import Database
 from repositories.audit import AuditRepository
 from utils import validators
-from utils.errors import NotFoundError
+from utils.errors import NotFoundError, ValidationError
 from utils.timeutil import next_after, now_utc
 
 logger = logging.getLogger(__name__)
 
 
 class UserEquipmentRepository:
-    """Выдача техники пользователям и её отзыв."""
+    """Выдача техники пользователям и её отзыв.
+
+    Чтение идёт из представления user_equipment (там логин и номер), запись —
+    в таблицу user_equipment_data, где хранятся номера пользователя и устройства.
+    """
 
     table = "user_equipment"
+    data_table = "user_equipment_data"
     equipment_tables = dict(validators.EQUIPMENT_TABLES)
 
     def __init__(self, database: Database):
         self.db = database
+
+    def _user_id(self, conn: sqlite3.Connection, login: str) -> int:
+        """Номер пользователя по логину."""
+        row = conn.execute(
+            "SELECT u.user_id FROM users_data u"
+            " JOIN attr_login v ON v.id = u.login_attr_id"
+            " WHERE v.value_text = ? AND u.valid_to IS NULL",
+            ((login or "").strip().lower(),),
+        ).fetchone()
+        if row is None:
+            raise ValidationError("user_login", f"Пользователь «{login}» не найден")
+        return int(row[0])
+
+    def _device_id(
+        self, conn: sqlite3.Connection, equipment_type: str, number: str
+    ) -> int:
+        """Номер устройства по типу и инвентарному номеру."""
+        row = conn.execute(
+            "SELECT d.device_id FROM devices_data d"
+            " JOIN attr_inv_no v ON v.id = d.inventory_no_attr_id"
+            " WHERE v.value_text = ? AND d.device_type = ?"
+            " AND d.valid_to IS NULL",
+            ((number or "").strip().upper(), equipment_type),
+        ).fetchone()
+        if row is None:
+            raise ValidationError(
+                "equipment_no", f"Устройство «{number}» не найдено"
+            )
+        return int(row[0])
 
     # ------------------------------------------------------------------ #
     #  Чтение
@@ -191,12 +225,14 @@ class UserEquipmentRepository:
             validators.validate_user_exists(conn, login)
             validators.validate_equipment_exists(conn, equipment_type, number)
             validators.validate_assignment_pair(conn, login, equipment_type, number)
+            user_id = self._user_id(conn, login)
+            device_id = self._device_id(conn, equipment_type, number)
 
             cursor = conn.execute(
-                "INSERT INTO user_equipment(user_login, equipment_type, equipment_no,"
+                "INSERT INTO user_equipment_data(user_id, device_id,"
                 " relation, valid_from, valid_to, comment, created_by)"
-                " VALUES (?,?,?,?,?,NULL,?,?)",
-                (login, equipment_type, number, link_kind, moment, note, user),
+                " VALUES (?,?,?,?,NULL,?,?)",
+                (user_id, device_id, link_kind, moment, note, user),
             )
             row_id = int(cursor.lastrowid)
             AuditRepository.write(
@@ -262,7 +298,7 @@ class UserEquipmentRepository:
         """Закрывает интервал выдачи и пишет запись в журнал."""
         moment = next_after(str(row["valid_from"]))
         conn.execute(
-            "UPDATE user_equipment SET valid_to = ?"
+            "UPDATE user_equipment_data SET valid_to = ?"
             " WHERE row_id = ? AND valid_to IS NULL",
             (moment, int(row["row_id"])),
         )

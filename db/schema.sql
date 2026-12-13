@@ -1,4 +1,10 @@
--- Схема БД CMDB версии 2: SCD Type 2 для всех сущностей.
+-- Схема БД CMDB. SCD Type 2 для всех сущностей.
+--
+-- Таблицы записи хранят номера: вид техники — device_type, текст реквизита —
+-- номер значения в attr-таблице, связи — номера записей (device_id, user_id,
+-- workplace_id). Представления с привычными именами (devices, users,
+-- workplaces, workplace_equipment…) собирают из номеров текст; см.
+-- db/schema_views.sql.
 -- Каждая строка версионной таблицы — версия, действовавшая в интервале
 -- [valid_from, valid_to). valid_to IS NULL — актуальная версия.
 -- Частичные UNIQUE-индексы гарантируют ровно одну актуальную версию
@@ -9,11 +15,14 @@
 -- несколько устройств одного типа на одном рабочем месте.
 
 -- 1. Рабочие места ---------------------------------------------------------
-CREATE TABLE IF NOT EXISTS workplaces (
+-- Реквизиты хранятся номерами значений в attr-таблицах. Стабильный номер
+-- записи — workplace_id: он один для всех версий РМ.
+CREATE TABLE IF NOT EXISTS workplaces_data (
     row_id        INTEGER PRIMARY KEY AUTOINCREMENT,
-    code          TEXT NOT NULL,
-    location      TEXT,
-    user_login    TEXT,
+    workplace_id  INTEGER NOT NULL,
+    code_attr_id  INTEGER,
+    location_attr_id INTEGER,
+    user_id       INTEGER,
     status        TEXT NOT NULL DEFAULT 'active',
     comment       TEXT,
     valid_from    TEXT NOT NULL,
@@ -21,25 +30,28 @@ CREATE TABLE IF NOT EXISTS workplaces (
     created_by    TEXT NOT NULL,
     CHECK (valid_to IS NULL OR valid_to > valid_from)
 );
-CREATE UNIQUE INDEX IF NOT EXISTS ux_workplaces_current
-    ON workplaces(code) WHERE valid_to IS NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS ux_workplaces_code_current
+    ON workplaces_data(code_attr_id) WHERE valid_to IS NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS ux_workplaces_entity_current
+    ON workplaces_data(workplace_id) WHERE valid_to IS NULL;
 CREATE INDEX IF NOT EXISTS ix_workplaces_history
-    ON workplaces(code, valid_from DESC);
+    ON workplaces_data(code_attr_id, valid_from DESC);
 CREATE INDEX IF NOT EXISTS ix_workplaces_valid_to
-    ON workplaces(code, valid_to);
+    ON workplaces_data(code_attr_id, valid_to);
 
 -- 2. Пользователи (справочник) --------------------------------------------
-CREATE TABLE IF NOT EXISTS users (
+CREATE TABLE IF NOT EXISTS users_data (
     row_id        INTEGER PRIMARY KEY AUTOINCREMENT,
-    login         TEXT NOT NULL,
-    fio           TEXT,
-    position      TEXT,
-    department    TEXT,
-    phone         TEXT,
-    email         TEXT,
-    cabinet       TEXT,
-    ke            TEXT,
-    profile_url   TEXT,
+    user_id       INTEGER NOT NULL,
+    login_attr_id INTEGER,
+    fio_attr_id   INTEGER,
+    position_attr_id INTEGER,
+    department_attr_id INTEGER,
+    phone_attr_id INTEGER,
+    email_attr_id INTEGER,
+    cabinet_attr_id INTEGER,
+    ke_attr_id    INTEGER,
+    profile_url_attr_id INTEGER,
     status        TEXT NOT NULL DEFAULT 'active',
     comment       TEXT,
     valid_from    TEXT NOT NULL,
@@ -47,47 +59,50 @@ CREATE TABLE IF NOT EXISTS users (
     created_by    TEXT NOT NULL,
     CHECK (valid_to IS NULL OR valid_to > valid_from)
 );
-CREATE UNIQUE INDEX IF NOT EXISTS ux_users_current
-    ON users(login) WHERE valid_to IS NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS ux_users_login_current
+    ON users_data(login_attr_id) WHERE valid_to IS NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS ux_users_entity_current
+    ON users_data(user_id) WHERE valid_to IS NULL;
 CREATE INDEX IF NOT EXISTS ix_users_history
-    ON users(login, valid_from DESC);
+    ON users_data(login_attr_id, valid_from DESC);
 CREATE INDEX IF NOT EXISTS ix_users_valid_to
-    ON users(login, valid_to);
+    ON users_data(login_attr_id, valid_to);
 
 -- 3. Техника: компьютеры, ноутбуки, принтеры, мониторы и телефоны --------
 -- Одна таблица для всех устройств. Вид устройства — колонка device_type.
--- Реквизиты, которых нет у вида, остаются пустыми (NULL).
-CREATE TABLE IF NOT EXISTS devices (
+-- Текстовые реквизиты — номера значений attr-таблиц, числа и даты — колонки.
+CREATE TABLE IF NOT EXISTS devices_data (
     row_id        INTEGER PRIMARY KEY AUTOINCREMENT,
+    device_id     INTEGER NOT NULL,
     device_type   TEXT NOT NULL
                   CHECK (device_type IN ('pc','laptop','printer','monitor','phone')),
-    inventory_no  TEXT NOT NULL,
-    name          TEXT,
-    model         TEXT,
-    cpu           TEXT,
+    inventory_no_attr_id INTEGER,
+    name_attr_id  INTEGER,
+    model_attr_id INTEGER,
+    cpu_attr_id   INTEGER,
     ram_gb        INTEGER,
     disk_gb       INTEGER,
-    os            TEXT,
-    ip            TEXT,
-    serial_no     TEXT,
-    owner         TEXT,
-    cabinet       TEXT,
-    profile_url   TEXT,
-    host_name     TEXT,
+    os_attr_id    INTEGER,
+    ip_attr_id    INTEGER,
+    serial_no_attr_id INTEGER,
+    owner_attr_id INTEGER,
+    cabinet_attr_id INTEGER,
+    profile_url_attr_id INTEGER,
+    host_name_attr_id INTEGER,
     manufacture_date TEXT,
     inventory_date   TEXT,
-    ke            TEXT,
+    ke_attr_id    INTEGER,
     decommissioned_on TEXT,
-    location      TEXT,
-    web_url       TEXT,
+    location_attr_id INTEGER,
+    web_url_attr_id INTEGER,
     page_count    INTEGER,
-    cartridge_model TEXT,
+    cartridge_model_attr_id INTEGER,
     diagonal      REAL,
-    phone_number  TEXT,
-    imei          TEXT,
+    phone_number_attr_id INTEGER,
+    imei_attr_id  INTEGER,
     warranty_until TEXT,
-    storage_place  TEXT,
-    reserved_for   TEXT,
+    storage_place_attr_id INTEGER,
+    reserved_for_id INTEGER,
     status        TEXT NOT NULL DEFAULT 'active',
     comment       TEXT,
     valid_from    TEXT NOT NULL,
@@ -99,49 +114,43 @@ CREATE TABLE IF NOT EXISTS devices (
     CHECK (diagonal IS NULL OR diagonal > 0),
     CHECK (page_count IS NULL OR page_count >= 0)
 );
-CREATE UNIQUE INDEX IF NOT EXISTS ux_devices_current
-    ON devices(inventory_no) WHERE valid_to IS NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS ux_devices_inv_current
+    ON devices_data(inventory_no_attr_id) WHERE valid_to IS NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS ux_devices_entity_current
+    ON devices_data(device_id) WHERE valid_to IS NULL;
 CREATE INDEX IF NOT EXISTS ix_devices_history
-    ON devices(inventory_no, valid_from DESC);
+    ON devices_data(inventory_no_attr_id, valid_from DESC);
 CREATE INDEX IF NOT EXISTS ix_devices_valid_to
-    ON devices(inventory_no, valid_to);
+    ON devices_data(inventory_no_attr_id, valid_to);
 CREATE INDEX IF NOT EXISTS ix_devices_type
-    ON devices(device_type, valid_to);
+    ON devices_data(device_type, valid_to);
 
 -- 8. Размещение техники на РМ (версионная связь) --------------------------
-CREATE TABLE IF NOT EXISTS workplace_equipment (
+-- Связь хранит номера записей: РМ и устройство.
+CREATE TABLE IF NOT EXISTS workplace_equipment_data (
     row_id          INTEGER PRIMARY KEY AUTOINCREMENT,
-    workplace_code  TEXT NOT NULL,
-    equipment_type  TEXT NOT NULL
-                    CHECK (equipment_type IN ('pc','laptop','printer','monitor','phone')),
-    equipment_no    TEXT NOT NULL,
+    workplace_id    INTEGER NOT NULL,
+    device_id       INTEGER NOT NULL,
     valid_from      TEXT NOT NULL,
     valid_to        TEXT,
     comment         TEXT,
     created_by      TEXT NOT NULL,
     CHECK (valid_to IS NULL OR valid_to > valid_from)
 );
--- Одна и та же пара «РМ — устройство» не дублируется; устройств одного типа
--- на РМ может быть несколько (два монитора, принтер и МФУ и т.п.).
 CREATE UNIQUE INDEX IF NOT EXISTS ux_wp_equipment_pair
-    ON workplace_equipment(workplace_code, equipment_type, equipment_no)
-    WHERE valid_to IS NULL;
--- Устройство стоит на одном рабочем месте (сетевой принтер обслуживает
--- нескольких пользователей — это отдельная связь в user_equipment).
+    ON workplace_equipment_data(workplace_id, device_id) WHERE valid_to IS NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS ux_equipment_active_owner
-    ON workplace_equipment(equipment_type, equipment_no) WHERE valid_to IS NULL;
+    ON workplace_equipment_data(device_id) WHERE valid_to IS NULL;
 CREATE INDEX IF NOT EXISTS ix_wp_equipment_history
-    ON workplace_equipment(workplace_code, equipment_type, valid_from DESC);
+    ON workplace_equipment_data(workplace_id, valid_from DESC);
 CREATE INDEX IF NOT EXISTS ix_wp_equipment_device
-    ON workplace_equipment(equipment_type, equipment_no, valid_from DESC);
+    ON workplace_equipment_data(device_id, valid_from DESC);
 
 -- 9. Выдача техники пользователям (версионная связь, много-ко-многим) ------
-CREATE TABLE IF NOT EXISTS user_equipment (
+CREATE TABLE IF NOT EXISTS user_equipment_data (
     row_id          INTEGER PRIMARY KEY AUTOINCREMENT,
-    user_login      TEXT NOT NULL,
-    equipment_type  TEXT NOT NULL
-                    CHECK (equipment_type IN ('pc','laptop','printer','monitor','phone')),
-    equipment_no    TEXT NOT NULL,
+    user_id         INTEGER NOT NULL,
+    device_id       INTEGER NOT NULL,
     relation        TEXT NOT NULL DEFAULT 'owner',  -- owner | shared | responsible
     valid_from      TEXT NOT NULL,
     valid_to        TEXT,
@@ -149,16 +158,12 @@ CREATE TABLE IF NOT EXISTS user_equipment (
     created_by      TEXT NOT NULL,
     CHECK (valid_to IS NULL OR valid_to > valid_from)
 );
--- Повторная выдача той же техники тому же пользователю запрещена.
 CREATE UNIQUE INDEX IF NOT EXISTS ux_user_equipment_pair
-    ON user_equipment(user_login, equipment_type, equipment_no)
-    WHERE valid_to IS NULL;
--- У устройства может быть несколько пользователей (сетевой принтер),
--- поэтому уникальности по устройству здесь нет — только индекс.
+    ON user_equipment_data(user_id, device_id) WHERE valid_to IS NULL;
 CREATE INDEX IF NOT EXISTS ix_user_equipment_device
-    ON user_equipment(equipment_type, equipment_no) WHERE valid_to IS NULL;
+    ON user_equipment_data(device_id) WHERE valid_to IS NULL;
 CREATE INDEX IF NOT EXISTS ix_user_equipment_history
-    ON user_equipment(user_login, equipment_type, valid_from DESC);
+    ON user_equipment_data(user_id, valid_from DESC);
 
 -- 10. Журнал действий (не источник истории) -------------------------------
 CREATE TABLE IF NOT EXISTS audit_log (
@@ -212,14 +217,10 @@ INSERT OR IGNORE INTO statuses(code, label, applies_to, sort_order) VALUES
 -- 13. Комплект техники ------------------------------------------------
 -- Аксессуар закреплён за системным блоком или ноутбуком: монитор, принтер,
 -- телефон. Аксессуар входит в один комплект; у устройства много аксессуаров.
-CREATE TABLE IF NOT EXISTS equipment_kit (
+CREATE TABLE IF NOT EXISTS equipment_kit_data (
     row_id        INTEGER PRIMARY KEY AUTOINCREMENT,
-    device_type   TEXT NOT NULL
-                  CHECK (device_type IN ('pc','laptop','printer','monitor','phone')),
-    device_no     TEXT NOT NULL,
-    part_type     TEXT NOT NULL
-                  CHECK (part_type IN ('pc','laptop','printer','monitor','phone')),
-    part_no       TEXT NOT NULL,
+    device_id     INTEGER NOT NULL,
+    part_id       INTEGER NOT NULL,
     comment       TEXT,
     valid_from    TEXT NOT NULL,
     valid_to      TEXT,
@@ -227,21 +228,18 @@ CREATE TABLE IF NOT EXISTS equipment_kit (
     CHECK (valid_to IS NULL OR valid_to > valid_from)
 );
 CREATE UNIQUE INDEX IF NOT EXISTS ux_kit_part
-    ON equipment_kit(part_type, part_no) WHERE valid_to IS NULL;
+    ON equipment_kit_data(part_id) WHERE valid_to IS NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS ux_kit_pair
-    ON equipment_kit(device_type, device_no, part_type, part_no)
-    WHERE valid_to IS NULL;
+    ON equipment_kit_data(device_id, part_id) WHERE valid_to IS NULL;
 CREATE INDEX IF NOT EXISTS ix_kit_device
-    ON equipment_kit(device_type, device_no, valid_from DESC);
+    ON equipment_kit_data(device_id, valid_from DESC);
 
 -- 14. Журнал обслуживания техники ---------------------------------------
 -- Ремонт, замена расходников, проверка: что сделали, когда, кем и за сколько.
 -- Это не версионная таблица: записи журнала не переписываются.
-CREATE TABLE IF NOT EXISTS service_jobs (
+CREATE TABLE IF NOT EXISTS service_jobs_data (
     job_id        INTEGER PRIMARY KEY AUTOINCREMENT,
-    device_type   TEXT NOT NULL
-                  CHECK (device_type IN ('pc','laptop','printer','monitor','phone')),
-    device_no     TEXT NOT NULL,
+    device_id     INTEGER NOT NULL,
     job_date      TEXT NOT NULL,
     kind          TEXT NOT NULL DEFAULT 'repair',
     description   TEXT,
@@ -251,7 +249,7 @@ CREATE TABLE IF NOT EXISTS service_jobs (
     created_by    TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS ix_service_jobs_device
-    ON service_jobs(device_type, device_no, job_date DESC);
+    ON service_jobs_data(device_id, job_date DESC);
 
 -- 15. Инвентаризация -----------------------------------------------------
 -- Сессия — одна проверка (кабинет, кабинет и этаж или вся база). Отметка
@@ -266,13 +264,11 @@ CREATE TABLE IF NOT EXISTS inventory_sessions (
     created_by    TEXT NOT NULL DEFAULT ''
 );
 
-CREATE TABLE IF NOT EXISTS inventory_checks (
+CREATE TABLE IF NOT EXISTS inventory_checks_data (
     check_id       INTEGER PRIMARY KEY AUTOINCREMENT,
     session_id     INTEGER NOT NULL,
-    equipment_type TEXT NOT NULL
-                   CHECK (equipment_type IN ('pc','laptop','printer','monitor','phone')),
-    equipment_no   TEXT NOT NULL,
-    workplace_code TEXT,
+    device_id      INTEGER NOT NULL,
+    workplace_id   INTEGER,
     result         TEXT NOT NULL DEFAULT 'ok'
                    CHECK (result IN ('ok','missing','extra')),
     checked_at     TEXT NOT NULL,
@@ -280,9 +276,9 @@ CREATE TABLE IF NOT EXISTS inventory_checks (
     comment        TEXT
 );
 CREATE UNIQUE INDEX IF NOT EXISTS ux_inventory_check
-    ON inventory_checks(session_id, equipment_type, equipment_no);
+    ON inventory_checks_data(session_id, device_id);
 CREATE INDEX IF NOT EXISTS ix_inventory_checks_session
-    ON inventory_checks(session_id, result);
+    ON inventory_checks_data(session_id, result);
 
 -- 16. Кто сейчас работает с базой (сетевой режим) ------------------------
 CREATE TABLE IF NOT EXISTS app_sessions (
@@ -575,46 +571,3 @@ CREATE TABLE IF NOT EXISTS attr_registry (
     sort_order   INTEGER NOT NULL DEFAULT 100,
     PRIMARY KEY (attr_table, entity_type)
 );
-
-INSERT OR IGNORE INTO attr_registry(attr_table, entity_type, column_name, title, data_type, is_required, validator, sort_order) VALUES
-    ('attr_inv_no',        'pc',        'inv_no_attr_id',   'Инв. номер',   'text',  1, 'inv_no',  10),
-    ('attr_serial',        'pc',        'serial_attr_id',   'Серийный',     'text',  1, 'serial',  20),
-    ('attr_model',         'pc',        'model_attr_id',    'Модель',       'text',  1, NULL,      30),
-    ('attr_barcode',       'pc',        'barcode_attr_id',  'Штрихкод',     'text',  0, NULL,      40),
-    ('attr_ip',            'pc',        'ip_attr_id',       'IP',           'ip',    0, 'ip',      50),
-    ('attr_mac',           'pc',        'mac_attr_id',      'MAC',          'mac',   0, 'mac',     60),
-    ('attr_hostname',      'pc',        'hostname_attr_id', 'Hostname',     'text',  0, NULL,      70),
-
-    ('attr_inv_no',        'laptop',    'inv_no_attr_id',   'Инв. номер',   'text',  1, 'inv_no',  10),
-    ('attr_serial',        'laptop',    'serial_attr_id',   'Серийный',     'text',  1, 'serial',  20),
-    ('attr_model',         'laptop',    'model_attr_id',    'Модель',       'text',  1, NULL,      30),
-    ('attr_barcode',       'laptop',    'barcode_attr_id',  'Штрихкод',     'text',  0, NULL,      40),
-    ('attr_ip',            'laptop',    'ip_attr_id',       'IP',           'ip',    0, 'ip',      50),
-    ('attr_mac',           'laptop',    'mac_attr_id',      'MAC',          'mac',   0, 'mac',     60),
-    ('attr_hostname',      'laptop',    'hostname_attr_id', 'Hostname',     'text',  0, NULL,      70),
-
-    ('attr_inv_no',        'printer',   'inv_no_attr_id',   'Инв. номер',   'text',  1, 'inv_no',  10),
-    ('attr_serial',        'printer',   'serial_attr_id',   'Серийный',     'text',  1, 'serial',  20),
-    ('attr_model',         'printer',   'model_attr_id',    'Модель',       'text',  1, NULL,      30),
-    ('attr_barcode',       'printer',   'barcode_attr_id',  'Штрихкод',     'text',  0, NULL,      40),
-    ('attr_ip',            'printer',   'ip_attr_id',       'IP',           'ip',    0, 'ip',      50),
-    ('attr_mac',           'printer',   'mac_attr_id',      'MAC',          'mac',   0, 'mac',     60),
-
-    ('attr_inv_no',        'monitor',   'inv_no_attr_id',   'Инв. номер',   'text',  1, 'inv_no',  10),
-    ('attr_serial',        'monitor',   'serial_attr_id',   'Серийный',     'text',  1, 'serial',  20),
-    ('attr_model',         'monitor',   'model_attr_id',    'Модель',       'text',  1, NULL,      30),
-    ('attr_barcode',       'monitor',   'barcode_attr_id',  'Штрихкод',     'text',  0, NULL,      40),
-
-    ('attr_serial',        'phone',     'serial_attr_id',   'Серийный',     'text',  0, 'serial',  10),
-    ('attr_model',         'phone',     'model_attr_id',    'Модель',       'text',  1, NULL,      20),
-    ('attr_imei',          'phone',     'imei_attr_id',     'IMEI',         'imei',  1, 'imei',    30),
-    ('attr_phone_number',  'phone',     'phone_attr_id',    'Номер',        'phone', 0, 'phone',   40),
-
-    ('attr_login',         'user',      'login_attr_id',    'Логин',        'text',  1, 'login',   10),
-    ('attr_fio',           'user',      'fio_attr_id',      'ФИО',          'text',  1, NULL,      20),
-    ('attr_email',         'user',      'email_attr_id',    'Email',        'email', 0, 'email',   30),
-    ('attr_phone_number',  'user',      'phone_attr_id',    'Телефон',      'phone', 0, 'phone',   40),
-
-    ('attr_workplace_code','workplace', 'code_attr_id',     'Код',          'text',  1, 'wp_code', 10),
-    ('attr_workplace_name','workplace', 'name_attr_id',     'Наименование', 'text',  1, NULL,      20),
-    ('attr_room',          'workplace', 'room_attr_id',     'Помещение',    'text',  0, NULL,      30);

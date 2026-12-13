@@ -63,7 +63,8 @@ def test_scope_narrowing_reports_records(services):
     services.users.create({"login": "ivanov", "status": "active"}, "tester")
     # Старые данные: статус техники стоит у сотрудника до проверки областей.
     services.database.execute(
-        "UPDATE users SET status = 'storage' WHERE login = 'ivanov'"
+        "UPDATE users_data SET status = 'storage' WHERE user_id ="
+        " (SELECT user_id FROM users WHERE login = 'ivanov')"
     )
     item = next(
         row for row in services.statuses.list_items() if row["code"] == "storage"

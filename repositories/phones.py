@@ -9,6 +9,8 @@ class PhoneRepository(VersionedRepository):
 
     entity = "phones"
     table = "devices"
+    write_table = "devices_data"
+    entity_id_column = "device_id"
     type_field = "device_type"
     type_value = "phone"
     key_field = "inventory_no"

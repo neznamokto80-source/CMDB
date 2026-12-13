@@ -11,6 +11,7 @@ import logging
 import sqlite3
 
 from db.connection import Database
+from db.keys import device_id as key_device_id
 from repositories.audit import AuditRepository
 from utils import validators
 from utils.errors import ConflictError, NotFoundError, ValidationError
@@ -97,20 +98,22 @@ class KitRepository:
             validators.validate_equipment_exists(conn, device_type, device)
             validators.validate_equipment_exists(conn, part_type, part)
             used = conn.execute(
-                "SELECT device_no FROM equipment_kit WHERE part_type = ?"
-                " AND part_no = ? AND valid_to IS NULL",
+                "SELECT k.device_id FROM equipment_kit k"
+                " WHERE k.part_type = ? AND k.part_no = ? AND k.valid_to IS NULL",
                 (part_type, part),
             ).fetchone()
             if used is not None:
                 raise ConflictError(
                     f"«{part}» уже входит в комплект {used[0]}"
                 )
+            owner_id = key_device_id(conn, device_type, device)
+            part_id = key_device_id(conn, part_type, part)
             try:
                 cursor = conn.execute(
-                    "INSERT INTO equipment_kit(device_type, device_no, part_type,"
-                    " part_no, comment, valid_from, valid_to, created_by)"
-                    " VALUES (?,?,?,?,?,?,NULL,?)",
-                    (device_type, device, part_type, part, note, moment, user),
+                    "INSERT INTO equipment_kit_data(device_id, part_id,"
+                    " comment, valid_from, valid_to, created_by)"
+                    " VALUES (?,?,?,?,NULL,?)",
+                    (owner_id, part_id, note, moment, user),
                 )
             except sqlite3.IntegrityError as exc:
                 raise ConflictError(
@@ -139,7 +142,8 @@ class KitRepository:
                 raise NotFoundError("Связь комплекта не найдена")
             moment = next_after(str(row["valid_from"]))
             conn.execute(
-                "UPDATE equipment_kit SET valid_to = ? WHERE row_id = ? AND valid_to IS NULL",
+                "UPDATE equipment_kit_data SET valid_to = ?"
+                " WHERE row_id = ? AND valid_to IS NULL",
                 (moment, int(row_id)),
             )
             AuditRepository.write(
@@ -171,7 +175,7 @@ class KitRepository:
                 stamp = next_after(str(row["valid_from"]))
                 moment = max(moment, stamp)
                 conn.execute(
-                    "UPDATE equipment_kit SET valid_to = ?"
+                    "UPDATE equipment_kit_data SET valid_to = ?"
                     " WHERE row_id = ? AND valid_to IS NULL",
                     (stamp, int(row["row_id"])),
                 )

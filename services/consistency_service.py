@@ -17,10 +17,17 @@ logger = logging.getLogger(__name__)
 PLACEMENT_CHECKS: tuple[tuple[str, str], ...] = (
     (
         "Размещение ссылается на отсутствующее РМ",
-        "SELECT e.workplace_code || ' / ' || e.equipment_type || ' / ' || e.equipment_no"
-        " FROM workplace_equipment e WHERE e.valid_to IS NULL AND NOT EXISTS ("
-        "  SELECT 1 FROM workplaces w WHERE w.code = e.workplace_code"
+        "SELECT e.workplace_id || ' / ' || e.device_id"
+        " FROM workplace_equipment_data e WHERE e.valid_to IS NULL AND NOT EXISTS ("
+        "  SELECT 1 FROM workplaces_data w WHERE w.workplace_id = e.workplace_id"
         "  AND w.valid_to IS NULL)",
+    ),
+    (
+        "Размещение ссылается на отсутствующее устройство",
+        "SELECT e.workplace_id || ' / ' || e.device_id"
+        " FROM workplace_equipment_data e WHERE e.valid_to IS NULL AND NOT EXISTS ("
+        "  SELECT 1 FROM devices_data d WHERE d.device_id = e.device_id"
+        "  AND d.valid_to IS NULL)",
     ),
 )
 
@@ -28,20 +35,19 @@ PLACEMENT_CHECKS: tuple[tuple[str, str], ...] = (
 ASSIGNMENT_CHECKS: tuple[tuple[str, str], ...] = (
     (
         "Выдача ссылается на отсутствующего пользователя",
-        "SELECT ue.user_login || ' / ' || ue.equipment_type || ' / ' || ue.equipment_no"
-        " FROM user_equipment ue WHERE ue.valid_to IS NULL AND NOT EXISTS ("
-        "  SELECT 1 FROM users u WHERE u.login = ue.user_login AND u.valid_to IS NULL)",
+        "SELECT e.user_id || ' / ' || e.device_id"
+        " FROM user_equipment_data e WHERE e.valid_to IS NULL AND NOT EXISTS ("
+        "  SELECT 1 FROM users_data u WHERE u.user_id = e.user_id"
+        "  AND u.valid_to IS NULL)",
+    ),
+    (
+        "Выдача ссылается на отсутствующее устройство",
+        "SELECT e.user_id || ' / ' || e.device_id"
+        " FROM user_equipment_data e WHERE e.valid_to IS NULL AND NOT EXISTS ("
+        "  SELECT 1 FROM devices_data d WHERE d.device_id = e.device_id"
+        "  AND d.valid_to IS NULL)",
     ),
 )
-
-# Пары «тип техники — таблица» для проверок ссылок.
-DEVICE_TABLES = {
-    "pc": "computers",
-    "laptop": "laptops",
-    "printer": "printers",
-    "monitor": "monitors",
-    "phone": "phones",
-}
 
 # Проверка SCD2: у каждой актуальной записи ровно одна версия.
 DUPLICATE_CHECKS: tuple[tuple[str, tuple[str, ...]], ...] = (
@@ -64,28 +70,6 @@ class ConsistencyService:
     def _checks(self) -> list[tuple[str, str]]:
         """Собирает SQL-проверки под текущий перечень таблиц."""
         checks: list[tuple[str, str]] = list(PLACEMENT_CHECKS) + list(ASSIGNMENT_CHECKS)
-
-        for equipment_type, table in DEVICE_TABLES.items():
-            label = {
-                "pc": "ПК", "laptop": "ноутбук", "printer": "принтер",
-                "monitor": "монитор", "phone": "телефон",
-            }[equipment_type]
-            checks.append((
-                f"Размещение ссылается на отсутствующий {label}",
-                "SELECT e.workplace_code || ' / ' || e.equipment_no"
-                " FROM workplace_equipment e WHERE e.valid_to IS NULL"
-                f" AND e.equipment_type = '{equipment_type}' AND NOT EXISTS ("
-                f"  SELECT 1 FROM {table} t WHERE t.inventory_no = e.equipment_no"
-                "  AND t.valid_to IS NULL)",
-            ))
-            checks.append((
-                f"Выдача ссылается на отсутствующий {label}",
-                "SELECT ue.user_login || ' / ' || ue.equipment_no"
-                " FROM user_equipment ue WHERE ue.valid_to IS NULL"
-                f" AND ue.equipment_type = '{equipment_type}' AND NOT EXISTS ("
-                f"  SELECT 1 FROM {table} t WHERE t.inventory_no = ue.equipment_no"
-                "  AND t.valid_to IS NULL)",
-            ))
 
         for table, keys in DUPLICATE_CHECKS:
             key_expr = " || ' / ' || ".join(keys)

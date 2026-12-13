@@ -234,18 +234,17 @@ def main() -> int:
     print("Инвентаризация: отмечено", found["equipment_no"])
 
     services.maintenance.add(
-        "pc", number if number.startswith("PC") else "PC-0001",
-        "12.12.2026", "repair", "Смоук-ремонт", 150, "demo",
+        "pc", number, "12.12.2026", "repair", "Смоук-ремонт", 150, "demo",
     )
-    jobs = services.maintenance.jobs(
-        "pc", number if number.startswith("PC") else "PC-0001"
-    )
+    jobs = services.maintenance.jobs("pc", number)
     assert jobs, "журнал обслуживания должен содержать запись"
     print("Обслуживание: записей", len(jobs), "| гарантия:", len(services.maintenance.warranty_due(30)))
 
     # Справочники: одна общая таблица на атрибут, без привязки к типу.
     names = [item["table_name"] for item in services.values_dict.repo.registry()]
-    assert len(names) == len(set(names)) and len(names) == 15
+    from db.attrs import ATTRS  # noqa: E402
+
+    assert len(names) == len(set(names)) and len(names) == len(ATTRS)
     assert all(name.startswith("attr_") for name in names)
     assert not services.database.query(
         "SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'dict\\_%'"

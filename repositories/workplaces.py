@@ -10,6 +10,8 @@ class WorkplaceRepository(VersionedRepository):
 
     entity = "workplaces"
     table = "workplaces"
+    write_table = "workplaces_data"
+    entity_id_column = "workplace_id"
     key_field = "code"
     label = "Рабочее место"
     key_prefix = "РМ"

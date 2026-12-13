@@ -24,13 +24,50 @@ logger = logging.getLogger(__name__)
 
 
 class LinkRepository:
-    """Размещение техники на рабочих местах."""
+    """Размещение техники на рабочих местах.
+
+    Чтение идёт из представления workplace_equipment: там текстовые номера.
+    Запись — в таблицу workplace_equipment_data, где хранятся номера РМ
+    и устройства.
+    """
 
     table = "workplace_equipment"
+    data_table = "workplace_equipment_data"
     equipment_tables = dict(validators.EQUIPMENT_TABLES)
 
     def __init__(self, database: Database):
         self.db = database
+
+    def _workplace_id(self, conn: sqlite3.Connection, code: str) -> int:
+        """Номер РМ по коду."""
+        row = conn.execute(
+            "SELECT w.workplace_id FROM workplaces_data w"
+            " JOIN attr_workplace_code v ON v.id = w.code_attr_id"
+            " WHERE v.value_text = ? AND w.valid_to IS NULL",
+            ((code or "").strip().upper(),),
+        ).fetchone()
+        if row is None:
+            raise ValidationError(
+                "workplace_code", f"Рабочее место «{code}» не найдено"
+            )
+        return int(row[0])
+
+    def _device_id(
+        self, conn: sqlite3.Connection, equipment_type: str, number: str
+    ) -> int:
+        """Номер устройства по типу и инвентарному номеру."""
+        row = conn.execute(
+            "SELECT d.device_id FROM devices_data d"
+            " JOIN attr_inv_no v ON v.id = d.inventory_no_attr_id"
+            " WHERE v.value_text = ? AND d.device_type = ?"
+            " AND d.valid_to IS NULL",
+            ((number or "").strip().upper(), equipment_type),
+        ).fetchone()
+        if row is None:
+            raise ValidationError(
+                "equipment_no", f"Устройство «{number}» не найдено"
+            )
+        return int(row[0])
 
     # ------------------------------------------------------------------ #
     #  Чтение
@@ -169,12 +206,14 @@ class LinkRepository:
             validators.validate_equipment_exists(conn, equipment_type, number)
             validators.validate_placement_pair(conn, code, equipment_type, number)
             validators.validate_equipment_free(conn, equipment_type, number)
+            workplace_id = self._workplace_id(conn, code)
+            device_id = self._device_id(conn, equipment_type, number)
 
             cursor = conn.execute(
-                "INSERT INTO workplace_equipment(workplace_code, equipment_type,"
-                " equipment_no, valid_from, valid_to, comment, created_by)"
-                " VALUES (?,?,?,?,NULL,?,?)",
-                (code, equipment_type, number, moment, note, user),
+                "INSERT INTO workplace_equipment_data(workplace_id, device_id,"
+                " valid_from, valid_to, comment, created_by)"
+                " VALUES (?,?,?,NULL,?,?)",
+                (workplace_id, device_id, moment, note, user),
             )
             row_id = int(cursor.lastrowid)
             AuditRepository.write(
@@ -265,7 +304,7 @@ class LinkRepository:
         """Закрывает интервал связи и пишет запись в журнал."""
         moment = next_after(str(row["valid_from"]))
         conn.execute(
-            "UPDATE workplace_equipment SET valid_to = ?"
+            "UPDATE workplace_equipment_data SET valid_to = ?"
             " WHERE row_id = ? AND valid_to IS NULL",
             (moment, int(row["row_id"])),
         )

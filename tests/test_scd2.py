@@ -100,13 +100,24 @@ def test_duplicate_current_version_is_rejected(services):
 def test_database_index_blocks_second_current_row(database):
     """Частичный UNIQUE-индекс защищает и от прямых вставок в SQL."""
     database.execute(
-        "INSERT INTO workplaces(code, status, valid_from, valid_to, created_by)"
-        " VALUES ('РМ-0009', 'active', '2026-01-01T00:00:00.000000Z', NULL, 'tester')"
+        "INSERT INTO attr_workplace_code(value_text, valid_from)"
+        " VALUES ('РМ-0009', '2026-01-01T00:00:00.000000Z')"
+    )
+    code_id = database.scalar(
+        "SELECT id FROM attr_workplace_code WHERE value_text = 'РМ-0009'"
+    )
+    database.execute(
+        "INSERT INTO workplaces_data(workplace_id, code_attr_id, status,"
+        " valid_from, valid_to, created_by) VALUES (99,?, 'active',"
+        " '2026-01-01T00:00:00.000000Z', NULL, 'tester')",
+        (code_id,),
     )
     with pytest.raises(sqlite3.IntegrityError):
         database.execute(
-            "INSERT INTO workplaces(code, status, valid_from, valid_to, created_by)"
-            " VALUES ('РМ-0009', 'active', '2026-02-01T00:00:00.000000Z', NULL, 'tester')"
+            "INSERT INTO workplaces_data(workplace_id, code_attr_id, status,"
+            " valid_from, valid_to, created_by) VALUES (100,?, 'active',"
+            " '2026-02-01T00:00:00.000000Z', NULL, 'tester')",
+            (code_id,),
         )
 
 

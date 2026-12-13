@@ -13,15 +13,15 @@ def _tables(database) -> set[str]:
 def test_devices_is_one_table(database):
     """Все виды техники лежат в одной таблице, отдельных таблиц нет."""
     tables = _tables(database)
-    assert "devices" in tables
+    assert "devices_data" in tables
     for name in ("computers", "laptops", "printers", "monitors", "phones"):
         assert name not in tables, f"таблица {name} больше не нужна"
     columns = {
         str(row[1])
-        for row in database.query("PRAGMA table_info(devices)")
+        for row in database.query("PRAGMA table_info(devices_data)")
     }
     assert "device_type" in columns
-    for column in ("inventory_no", "model", "ip", "diagonal", "imei"):
+    for column in ("device_id", "inventory_no_attr_id", "model_attr_id", "diagonal", "imei_attr_id"):
         assert column in columns
 
 
@@ -72,3 +72,40 @@ def test_history_and_delete_work_by_type(services):
     services.computers.soft_delete("INV-PC-9003", "tester")
     assert services.computers.get_current("INV-PC-9003") is None
     assert services.printers.get_current("INV-PR-9003") is not None
+
+
+def test_records_and_links_store_ids(services, database):
+    """Текст реквизита и связь хранятся номерами, а не строками."""
+    services.users.create({"login": "petrov", "fio": "Петров Пётр"}, "tester")
+    services.workplaces.create(
+        {"code": "РМ-9001", "user_login": "petrov"}, "tester"
+    )
+    services.computers.create(
+        {"inventory_no": "INV-PC-9100", "model": "Dell 7010"}, "tester"
+    )
+    services.links.attach("РМ-9001", "pc", "INV-PC-9100", "", "tester")
+
+    columns = {
+        str(row[1])
+        for row in database.query("PRAGMA table_info(devices_data)")
+    }
+    # Текстовых колонок-реквизитов в таблице записи нет.
+    assert "model" not in columns
+    assert "inventory_no" not in columns
+    assert "model_attr_id" in columns
+
+    device = database.query_one(
+        "SELECT device_id, model_attr_id FROM devices_data WHERE valid_to IS NULL"
+    )
+    assert int(device["model_attr_id"]) > 0
+    model = database.scalar(
+        "SELECT value_text FROM attr_model WHERE id = ?",
+        (int(device["model_attr_id"]),),
+    )
+    assert model == "Dell 7010"
+
+    link = database.query_one(
+        "SELECT workplace_id, device_id FROM workplace_equipment_data"
+    )
+    assert int(link["device_id"]) == int(device["device_id"])
+    assert int(link["workplace_id"]) > 0
