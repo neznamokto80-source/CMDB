@@ -35,6 +35,7 @@ from ui.dialogs.import_dialog import ImportDialog
 from ui.dialogs.state_at_date_dialog import StateAtDateDialog
 from ui.dialogs.transfer_dialog import TransferDialog
 from ui.models.base import DictTableModel
+from ui.widgets.field_options import field_values
 from ui.widgets.filter_panel import FilterPanel
 from utils.documents import build_record_document, write_document
 from utils.errors import CmdbError
@@ -251,6 +252,11 @@ class EntityTab(QWidget):
                 # Нет подходящих записей — показываем весь справочник статусов,
                 # иначе из пустого списка нельзя вернуться назад.
                 return options or status_options(entity_status_scope(self.ENTITY))
+            if field.source:
+                return [
+                    (value, value)
+                    for value in field_values(self.services, self.ENTITY, field)
+                ]
             items = repo.known_values(field.name, 500, others)
         except Exception:  # noqa: BLE001 - поиск не должен ломать раздел
             return []

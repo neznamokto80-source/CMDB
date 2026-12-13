@@ -40,6 +40,7 @@ from PyQt5.QtWidgets import (
 from services import AppServices
 from ui import style
 from ui.dialogs.values_dialog import ValuesDialog
+from ui.widgets.field_options import field_values
 from utils.errors import CmdbError, ValidationError
 from utils.fields import (
     ENTITY_EQUIPMENT_TYPE,
@@ -322,17 +323,15 @@ class EntityDialog(QDialog):
             widget = self.widgets[field.name]
             if not isinstance(widget, QComboBox):
                 continue
-            try:
-                items = self.service.repo.known_values(field.name)
-            except Exception:  # noqa: BLE001 - список не должен ломать форму
-                continue
-            if not items:
-                continue
+            values = field_values(self.services, self.ENTITY, field)
             text = widget.currentText()
             widget.blockSignals(True)
             widget.clear()
-            for item in items:
-                widget.addItem(item["value"], item["value"])
+            for value in values:
+                widget.addItem(value, value)
+            # Текущее значение остаётся в списке, даже если его нет в справочнике.
+            if text and text not in values:
+                widget.insertItem(0, text, text)
             widget.setEditText(text)
             widget.blockSignals(False)
 
@@ -363,6 +362,12 @@ class EntityDialog(QDialog):
                     "total": None,
                 }
                 for user in self.services.users.list_current("", "", 1000)
+            ]
+
+        if field.source:
+            return [
+                {"value": value, "title": value, "total": None}
+                for value in field_values(self.services, self.ENTITY, field, limit=1000)
             ]
 
         return [

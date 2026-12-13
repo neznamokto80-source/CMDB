@@ -17,6 +17,7 @@ from PyQt5.QtWidgets import (
 )
 
 from utils.fields import ENTITY_KEYS, Field, entity_status_scope, status_options
+from ui.widgets.field_options import field_values
 
 
 class BulkEditDialog(QDialog):
@@ -88,13 +89,10 @@ class BulkEditDialog(QDialog):
         elif field.kind == "reference" and field.reference == "users":
             options = list(self.services.users.choices())
         else:
-            try:
-                items = self.services.entity_service(self.entity).repo.known_values(
-                    field.name, 200
-                )
-            except Exception:  # noqa: BLE001 - подсказки не должны ломать форму
-                items = []
-            options = [(item["value"], item["value"]) for item in items]
+            options = [
+                (value, value)
+                for value in field_values(self.services, self.entity, field, limit=200)
+            ]
 
         for value, label in options:
             self.value_combo.addItem(label, value)

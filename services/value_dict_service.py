@@ -9,7 +9,13 @@ from __future__ import annotations
 
 import logging
 
-from db.attrs import ATTRS, ENTITY_TYPE, FIELD_ATTRS, attr_table, entities_for
+from db.attrs import (
+    ATTRS,
+    FIELD_ATTRS,
+    attr_table,
+    current_values,
+    entities_for,
+)
 from repositories.attributes import AttributeValueRepository
 from utils.fields import ENTITY_LABELS, ENTITY_LABELS_PLURAL, FIELDS, field_map
 
@@ -60,6 +66,14 @@ class ValueDictService:
             "workplace": "Рабочие места",
         }
         return ", ".join(labels.get(code, code) for code in types)
+
+    def values(self, code: str) -> list[str]:
+        """Все актуальные значения атрибута: для выпадающих списков.
+
+        Фильтра по типу сущности нет: кабинет один для ПК и для РМ.
+        """
+        conn = self.services.database.connection()
+        return [value for _attr_id, value in current_values(conn, code)]
 
     def items(self) -> list[dict]:
         """Значения всех атрибутов с числом записей и применимостью."""
