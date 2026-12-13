@@ -177,13 +177,13 @@ FIELD_ATTRS: dict[str, dict[str, str]] = {
 }
 
 #: Поля-ссылки: поле → (таблица, ключ, колонка номера записи).
-REF_FIELDS: dict[str, dict[str, tuple[str, str, str]]] = {
-    "workplaces": {"user_login": ("users_data", "login", "user_id")},
-    "computers": {"reserved_for": ("users_data", "login", "reserved_for_id")},
-    "laptops": {"reserved_for": ("users_data", "login", "reserved_for_id")},
-    "printers": {"reserved_for": ("users_data", "login", "reserved_for_id")},
-    "monitors": {"reserved_for": ("users_data", "login", "reserved_for_id")},
-    "phones": {"reserved_for": ("users_data", "login", "reserved_for_id")},
+REF_FIELDS: dict[str, dict[str, str]] = {
+    "workplaces": {"user_login": "user_id"},
+    "computers": {"reserved_for": "reserved_for_id"},
+    "laptops": {"reserved_for": "reserved_for_id"},
+    "printers": {"reserved_for": "reserved_for_id"},
+    "monitors": {"reserved_for": "reserved_for_id"},
+    "phones": {"reserved_for": "reserved_for_id"},
 }
 
 

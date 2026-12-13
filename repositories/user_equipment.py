@@ -14,6 +14,7 @@ from __future__ import annotations
 import logging
 import sqlite3
 
+from db import keys as db_keys
 from db.connection import Database
 from repositories.audit import AuditRepository
 from utils import validators
@@ -36,35 +37,6 @@ class UserEquipmentRepository:
 
     def __init__(self, database: Database):
         self.db = database
-
-    def _user_id(self, conn: sqlite3.Connection, login: str) -> int:
-        """Номер пользователя по логину."""
-        row = conn.execute(
-            "SELECT u.user_id FROM users_data u"
-            " JOIN attr_login v ON v.id = u.login_attr_id"
-            " WHERE v.value_text = ? AND u.valid_to IS NULL",
-            ((login or "").strip().lower(),),
-        ).fetchone()
-        if row is None:
-            raise ValidationError("user_login", f"Пользователь «{login}» не найден")
-        return int(row[0])
-
-    def _device_id(
-        self, conn: sqlite3.Connection, equipment_type: str, number: str
-    ) -> int:
-        """Номер устройства по типу и инвентарному номеру."""
-        row = conn.execute(
-            "SELECT d.device_id FROM devices_data d"
-            " JOIN attr_inv_no v ON v.id = d.inventory_no_attr_id"
-            " WHERE v.value_text = ? AND d.device_type = ?"
-            " AND d.valid_to IS NULL",
-            ((number or "").strip().upper(), equipment_type),
-        ).fetchone()
-        if row is None:
-            raise ValidationError(
-                "equipment_no", f"Устройство «{number}» не найдено"
-            )
-        return int(row[0])
 
     # ------------------------------------------------------------------ #
     #  Чтение
@@ -225,8 +197,8 @@ class UserEquipmentRepository:
             validators.validate_user_exists(conn, login)
             validators.validate_equipment_exists(conn, equipment_type, number)
             validators.validate_assignment_pair(conn, login, equipment_type, number)
-            user_id = self._user_id(conn, login)
-            device_id = self._device_id(conn, equipment_type, number)
+            user_id = db_keys.user_id(conn, login)
+            device_id = db_keys.device_id(conn, equipment_type, number)
 
             cursor = conn.execute(
                 "INSERT INTO user_equipment_data(user_id, device_id,"

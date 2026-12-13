@@ -14,6 +14,7 @@ from __future__ import annotations
 import logging
 import sqlite3
 
+from db import keys as db_keys
 from db.connection import Database
 from repositories.audit import AuditRepository
 from utils import validators
@@ -37,37 +38,6 @@ class LinkRepository:
 
     def __init__(self, database: Database):
         self.db = database
-
-    def _workplace_id(self, conn: sqlite3.Connection, code: str) -> int:
-        """Номер РМ по коду."""
-        row = conn.execute(
-            "SELECT w.workplace_id FROM workplaces_data w"
-            " JOIN attr_workplace_code v ON v.id = w.code_attr_id"
-            " WHERE v.value_text = ? AND w.valid_to IS NULL",
-            ((code or "").strip().upper(),),
-        ).fetchone()
-        if row is None:
-            raise ValidationError(
-                "workplace_code", f"Рабочее место «{code}» не найдено"
-            )
-        return int(row[0])
-
-    def _device_id(
-        self, conn: sqlite3.Connection, equipment_type: str, number: str
-    ) -> int:
-        """Номер устройства по типу и инвентарному номеру."""
-        row = conn.execute(
-            "SELECT d.device_id FROM devices_data d"
-            " JOIN attr_inv_no v ON v.id = d.inventory_no_attr_id"
-            " WHERE v.value_text = ? AND d.device_type = ?"
-            " AND d.valid_to IS NULL",
-            ((number or "").strip().upper(), equipment_type),
-        ).fetchone()
-        if row is None:
-            raise ValidationError(
-                "equipment_no", f"Устройство «{number}» не найдено"
-            )
-        return int(row[0])
 
     # ------------------------------------------------------------------ #
     #  Чтение
@@ -206,8 +176,8 @@ class LinkRepository:
             validators.validate_equipment_exists(conn, equipment_type, number)
             validators.validate_placement_pair(conn, code, equipment_type, number)
             validators.validate_equipment_free(conn, equipment_type, number)
-            workplace_id = self._workplace_id(conn, code)
-            device_id = self._device_id(conn, equipment_type, number)
+            workplace_id = db_keys.workplace_id(conn, code)
+            device_id = db_keys.device_id(conn, equipment_type, number)
 
             cursor = conn.execute(
                 "INSERT INTO workplace_equipment_data(workplace_id, device_id,"

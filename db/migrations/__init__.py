@@ -602,13 +602,18 @@ CREATE INDEX IF NOT EXISTS ix_devices_type
     ON devices(device_type, valid_to);
 """
 
+#: Код вида устройства → сущность с описанием полей (и имя старой таблицы).
+DEVICE_ENTITY_TABLES: dict[str, str] = {
+    "pc": "computers",
+    "laptop": "laptops",
+    "printer": "printers",
+    "monitor": "monitors",
+    "phone": "phones",
+}
+
 #: Старые таблицы техники → код вида устройства в devices.
 LEGACY_DEVICE_TABLES: dict[str, str] = {
-    "computers": "pc",
-    "laptops": "laptop",
-    "printers": "printer",
-    "monitors": "monitor",
-    "phones": "phone",
+    table: code for code, table in DEVICE_ENTITY_TABLES.items()
 }
 
 #: Колонки таблицы devices (без row_id и device_type).
@@ -625,30 +630,16 @@ DEVICE_COLUMNS: tuple[str, ...] = (
 def _migrate_v12(conn: sqlite3.Connection) -> None:
     """Сводит пять таблиц техники в одну таблицу devices.
 
-    Свежая база уже создана по новой схеме: старых таблиц нет, шаг пропускается.
-    """
-    legacy = [
-        name for name in LEGACY_DEVICE_TABLES if _table_exists(conn, name)
-    ]
-    if not legacy:
-        return
-    _do_migrate_v12(conn)
-
-
-def _do_migrate_v12(conn: sqlite3.Connection) -> None:
-    """Сводит пять таблиц техники в одну таблицу devices.
-
     Строки переносятся как есть: valid_from/valid_to сохраняются, история
-    не меняется. Номера row_id выдаются заново — на них никто не ссылается,
-    связи хранят инвентарный номер. Повторный запуск безопасен: уже
-    перенесённые таблицы отсутствуют.
+    не меняется. Связи хранят инвентарный номер, поэтому row_id выдаются
+    заново. Свежая база создана по новой схеме: старых таблиц нет, шаг
+    пропускается. Повторный запуск безопасен.
     """
+    if not any(_table_exists(conn, name) for name in LEGACY_DEVICE_TABLES):
+        return
     conn.executescript(_SCHEMA_V12_DEVICES)
     for table, device_type in LEGACY_DEVICE_TABLES.items():
-        row = conn.execute(
-            "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)
-        ).fetchone()
-        if row is None:
+        if not _table_exists(conn, table):
             continue
         present = {
             str(item[1])
@@ -665,102 +656,92 @@ def _do_migrate_v12(conn: sqlite3.Connection) -> None:
         logger.info("Миграция v12: %s перенесена в devices", table)
 
 
-#: Поля записи, которые в новой схеме хранятся номерами значений attr-таблиц.
-_TARGET_KEYS: dict[str, tuple[str, str]] = {
-    "users": ("users_data", "login"),
-    "workplaces": ("workplaces_data", "code"),
-}
-
-
-def _lookup_ref(
-    conn: sqlite3.Connection, table: str, key: str, column: str, text: str
-) -> int | None:
-    """Номер связанной записи по текстовому ключу (логин)."""
-    if not text:
-        return None
-    code = "login" if key == "login" else "workplace_code"
-    key_column = "login_attr_id" if key == "login" else "code_attr_id"
-    row = conn.execute(
-        f"SELECT d.{column} FROM {table} d"
-        f" JOIN attr_{code} v ON v.id = d.{key_column}"
-        " WHERE v.value_text = ? AND d.valid_to IS NULL",
-        (str(text).strip(),),
-    ).fetchone()
-    return int(row[0]) if row else None
-
-
-def _stable_ids(conn: sqlite3.Connection, table: str, key: str) -> dict[str, int]:
+def _ids_by_key(
+    conn: sqlite3.Connection, table: str, key: str,
+    where: str = "", params: tuple = (),
+) -> dict[str, int]:
     """Стабильный номер записи: минимальный row_id среди версий ключа."""
-    rows = conn.execute(
-        f"SELECT {key}, MIN(row_id) FROM {table}"
-        f" WHERE {key} IS NOT NULL GROUP BY {key}"
-    ).fetchall()
-    return {str(value): int(mid) for value, mid in rows}
+    sql = f"SELECT {key}, MIN(row_id) FROM {table} WHERE {key} IS NOT NULL"
+    if where:
+        sql += f" AND {where}"
+    sql += f" GROUP BY {key}"
+    return {str(value): int(mid) for value, mid in conn.execute(sql, params)}
 
 
-def _convert_entity(
-    conn: sqlite3.Connection, entity: str, old_table: str, new_table: str,
-    id_column: str, key_field: str, device_type: str = "",
+def _convert_rows(
+    conn: sqlite3.Connection,
+    entity: str,
+    old_table: str,
+    new_table: str,
+    id_column: str,
+    key_field: str,
+    device_type: str = "",
+    where: str = "",
+    params: tuple = (),
+    drop: bool = True,
 ) -> int:
-    """Переносит записи старой таблицы в новую: текст → номера значений."""
-    from db.attrs import ENTITY_TYPE, FIELD_ATTRS, REF_FIELDS, resolve_value
+    """Переносит строки старой таблицы в новую: текст → номера значений.
 
+    Правило одно для пользователей, РМ и всех видов техники: ключ записи
+    даёт постоянный номер, реквизит — номер значения attr-таблицы, ссылка
+    на пользователя — номер пользователя.
+    """
     if not _table_exists(conn, old_table):
         return 0
+    from db.attrs import ENTITY_TYPE, FIELD_ATTRS, REF_FIELDS, resolve_value
+    from db.keys import user_id
     from utils.fields import FIELDS
 
     attr_map = FIELD_ATTRS.get(entity, {})
     ref_map = REF_FIELDS.get(entity, {})
     type_code = ENTITY_TYPE.get(entity, "")
-    ids = _stable_ids(conn, old_table, key_field)
-    fields = [field.name for field in FIELDS[entity]]
-    rows = conn.execute(f"SELECT * FROM {old_table}").fetchall()
+    ids = _ids_by_key(conn, old_table, key_field, where, params)
+    sql = f"SELECT * FROM {old_table}" + (f" WHERE {where}" if where else "")
+    rows = conn.execute(sql, params).fetchall()
     copied = 0
     for row in rows:
         data = dict(row)
         key = str(data.get(key_field) or "")
-        if not key or key not in ids:
+        if key not in ids:
             continue
-        made = data.get("valid_from") or "2026-01-01T00:00:00Z"
+        made = str(data.get("valid_from") or "2026-01-01T00:00:00Z")
         author = str(data.get("created_by") or "")
         columns: list[str] = ["row_id", id_column]
-        params: list = [int(data["row_id"]), ids[key]]
-        for name in fields:
+        values: list = [int(data["row_id"]), ids[key]]
+        if device_type:
+            columns.append("device_type")
+            values.append(device_type)
+        for field in FIELDS[entity]:
+            name = field.name
             text = data.get(name)
             if name in ref_map:
-                table, ref_key, ref_column = ref_map[name]
-                ref_value = _lookup_ref(
-                    conn, table, ref_key, ref_column, str(text or "")
-                )
-                columns.append(ref_column)
-                params.append(ref_value)
+                columns.append(ref_map[name])
+                values.append(user_id(conn, str(text or ""), required=False))
             elif name in attr_map:
-                value = None
-                if text is not None and str(text).strip():
-                    value = resolve_value(
-                        conn, attr_map[name], str(text).strip(), type_code,
-                        author, str(made),
-                    )
+                note = str(text or "").strip()
                 columns.append(f"{name}_attr_id")
-                params.append(value)
+                values.append(
+                    resolve_value(conn, attr_map[name], note, type_code,
+                                  author, made)
+                    if note else None
+                )
             elif name in data:
                 columns.append(name)
-                params.append(data[name])
+                values.append(data[name])
+        # Служебные колонки, которых нет в описании полей.
         for name in ("status", "comment", "valid_from", "valid_to", "created_by"):
             if name in data and name not in columns:
                 columns.append(name)
-                params.append(data[name])
-        if device_type:
-            columns.append("device_type")
-            params.append(device_type)
+                values.append(data[name])
         marks = ", ".join("?" for _ in columns)
         conn.execute(
             f"INSERT INTO {new_table} ({', '.join(columns)}) VALUES ({marks})"
             " ON CONFLICT(row_id) DO NOTHING",
-            params,
+            values,
         )
         copied += 1
-    conn.execute(f"DROP TABLE {old_table}")
+    if drop:
+        conn.execute(f"DROP TABLE {old_table}")
     logger.info("Миграция v13: %s → %s, записей %s", old_table, new_table, copied)
     return copied
 
@@ -907,93 +888,20 @@ def _migrate_v13(conn: sqlite3.Connection) -> None:
     from db.attrs import ensure_attr_tables
 
     ensure_attr_tables(conn)
-    if _table_exists(conn, "users"):
-        _convert_entity(conn, "users", "users", "users_data", "user_id", "login")
-    if _table_exists(conn, "workplaces"):
-        _convert_entity(
-            conn, "workplaces", "workplaces", "workplaces_data",
-            "workplace_id", "code",
-        )
+    _convert_rows(conn, "users", "users", "users_data", "user_id", "login")
+    _convert_rows(
+        conn, "workplaces", "workplaces", "workplaces_data",
+        "workplace_id", "code",
+    )
     if _table_exists(conn, "devices"):
-        for device_type in ("pc", "laptop", "printer", "monitor", "phone"):
-            _convert_device_type(conn, device_type)
+        for device_type, entity in DEVICE_ENTITY_TABLES.items():
+            _convert_rows(
+                conn, entity, "devices", "devices_data", "device_id",
+                "inventory_no", device_type=device_type,
+                where="device_type = ?", params=(device_type,), drop=False,
+            )
         conn.execute("DROP TABLE devices")
     _convert_links(conn)
-
-
-def _convert_device_type(conn: sqlite3.Connection, device_type: str) -> int:
-    """Переносит строки одного вида устройств из devices в devices_data."""
-    from db.attrs import ENTITY_TYPE, FIELD_ATTRS, REF_FIELDS, resolve_value
-
-    entity = {
-        "pc": "computers",
-        "laptop": "laptops",
-        "printer": "printers",
-        "monitor": "monitors",
-        "phone": "phones",
-    }[device_type]
-    from utils.fields import FIELDS
-
-    def ids_map(table: str, key_column: str) -> dict[str, int]:
-        rows = conn.execute(
-            f"SELECT {key_column}, MIN(row_id) FROM {table}"
-            f" WHERE device_type = ? AND {key_column} IS NOT NULL"
-            " GROUP BY " + key_column,
-            (device_type,),
-        ).fetchall()
-        return {str(value): int(mid) for value, mid in rows}
-
-    device_ids = ids_map("devices", "inventory_no")
-    attr_map = FIELD_ATTRS.get(entity, {})
-    ref_map = REF_FIELDS.get(entity, {})
-    type_code = ENTITY_TYPE.get(entity, "")
-    rows = conn.execute(
-        "SELECT * FROM devices WHERE device_type = ?", (device_type,)
-    ).fetchall()
-    copied = 0
-    for row in rows:
-        data = dict(row)
-        key = str(data.get("inventory_no") or "")
-        if not key:
-            continue
-        made = str(data.get("valid_from") or "2026-01-01T00:00:00Z")
-        author = str(data.get("created_by") or "")
-        columns: list[str] = ["row_id", "device_id", "device_type"]
-        params: list = [int(data["row_id"]), device_ids[key], device_type]
-        for field in FIELDS[entity]:
-            name = field.name
-            text = data.get(name)
-            if name in ref_map:
-                table, ref_key, ref_column = ref_map[name]
-                ref_value = _lookup_ref(
-                    conn, table, ref_key, ref_column, str(text or "")
-                )
-                columns.append(ref_column)
-                params.append(ref_value)
-            elif name in attr_map:
-                value = None
-                if text is not None and str(text).strip():
-                    value = resolve_value(
-                        conn, attr_map[name], str(text).strip(), type_code,
-                        author, made,
-                    )
-                columns.append(f"{name}_attr_id")
-                params.append(value)
-            elif name in data:
-                columns.append(name)
-                params.append(data[name])
-        for name in ("status", "comment", "valid_from", "valid_to", "created_by"):
-            if name in data and name not in columns:
-                columns.append(name)
-                params.append(data[name])
-        marks = ", ".join("?" for _ in columns)
-        conn.execute(
-            f"INSERT INTO devices_data ({', '.join(columns)}) VALUES ({marks})",
-            params,
-        )
-        copied += 1
-    logger.info("Миграция v13: %s → devices_data, записей %s", device_type, copied)
-    return copied
 
 
 def _migrate_v14(conn: sqlite3.Connection) -> None:

@@ -26,6 +26,7 @@ from db.attrs import (
     resolve_value,
     store_record,
 )
+from db import keys as db_keys
 from db.connection import Database
 from repositories.attributes import AttributeValueRepository
 from repositories.audit import AuditRepository
@@ -491,22 +492,6 @@ class VersionedRepository:
         """Таблица для записи: у нормализованных сущностей она отдельная."""
         return self.write_table or self.table
 
-    def _ref_id(
-        self, conn: sqlite3.Connection, table: str, key: str, column: str, value: str
-    ) -> int | None:
-        """Номер связанной записи по её текстовому ключу."""
-        if not value:
-            return None
-        code = "login" if key == "login" else "workplace_code"
-        key_column = "login_attr_id" if key == "login" else "code_attr_id"
-        row = conn.execute(
-            f"SELECT d.{column} FROM {table} d"
-            f" JOIN attr_{code} v ON v.id = d.{key_column}"
-            " WHERE v.value_text = ? AND d.valid_to IS NULL",
-            (str(value).strip(),),
-        ).fetchone()
-        return int(row[0]) if row else None
-
     def _close_version(self, conn: sqlite3.Connection, row_id: int, moment: str) -> None:
         """Ставит valid_to текущей версии."""
         conn.execute(
@@ -553,10 +538,10 @@ class VersionedRepository:
         for name in self.columns:
             raw = values.get(name)
             if name in ref_map:
-                table, key, column = ref_map[name]
-                columns.append(column)
+                # Ссылка на пользователя: хранится номер пользователя.
+                columns.append(ref_map[name])
                 params.append(
-                    self._ref_id(conn, table, key, column, str(raw or ""))
+                    db_keys.user_id(conn, str(raw or ""), required=False)
                 )
             elif name in attr_map:
                 text = "" if raw is None else str(raw).strip()
