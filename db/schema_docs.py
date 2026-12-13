@@ -1,0 +1,395 @@
+"""
+Описания объектов схемы.
+
+У каждой таблицы, колонки и представления есть описание на русском языке.
+Оно пишется в таблицу `schema_docs` при создании базы и при каждом запуске,
+поэтому описание видно прямо в базе:
+
+    SELECT * FROM schema_docs WHERE object_name = 'devices_data';
+
+Список описаний — источник для этой таблицы. Тест проверяет, что ни одна
+таблица, колонка или представление не остались без описания.
+"""
+from __future__ import annotations
+
+import sqlite3
+
+from db.attrs import ATTRS, attr_table
+
+__all__ = ["COLUMNS", "TABLES", "VIEWS", "ensure_schema_docs"]
+
+#: Общие колонки версионных таблиц.
+VERSIONED = {
+    "valid_from": "Начало действия версии (UTC)",
+    "valid_to": "Конец действия версии; NULL — версия актуальна",
+    "created_by": "Кто создал версию",
+    "comment": "Свободный комментарий",
+}
+
+DEVICE = {
+    "row_id": "Номер версии записи",
+    "device_id": "Постоянный номер устройства: один для всех версий",
+    "device_type": "Вид техники: pc, laptop, printer, monitor, phone",
+    "inventory_no_attr_id": "Инвентарный номер: attr_inv_no.id",
+    "name_attr_id": "Название: attr_name.id",
+    "model_attr_id": "Модель: attr_model.id",
+    "cpu_attr_id": "Процессор: attr_cpu.id",
+    "ram_gb": "Объём ОЗУ, ГБ",
+    "disk_gb": "Объём диска, ГБ",
+    "os_attr_id": "Операционная система: attr_os.id",
+    "ip_attr_id": "IP-адрес: attr_ip.id",
+    "serial_no_attr_id": "Серийный номер: attr_serial.id",
+    "owner_attr_id": "Ответственное лицо: attr_fio.id",
+    "cabinet_attr_id": "Кабинет: attr_room.id",
+    "profile_url_attr_id": "Ссылка на профиль: attr_profile_url.id",
+    "host_name_attr_id": "Сетевое имя: attr_hostname.id",
+    "manufacture_date": "Дата производства",
+    "inventory_date": "Дата инвентаризации",
+    "ke_attr_id": "Номер КЕ: attr_ke.id",
+    "decommissioned_on": "Дата вывода из эксплуатации",
+    "location_attr_id": "Местоположение: attr_room.id",
+    "web_url_attr_id": "Веб-интерфейс: attr_web_url.id",
+    "page_count": "Пробег принтера, страниц",
+    "cartridge_model_attr_id": "Модель картриджа: attr_cartridge_model.id",
+    "diagonal": "Диагональ монитора, дюймы",
+    "phone_number_attr_id": "Номер телефона: attr_phone_number.id",
+    "imei_attr_id": "IMEI: attr_imei.id",
+    "warranty_until": "Гарантия действует до",
+    "storage_place_attr_id": "Место хранения: attr_storage_place.id",
+    "reserved_for_id": "Зарезервировано для: users_data.user_id",
+    "status": "Код статуса из справочника statuses",
+}
+
+DEVICE.update(VERSIONED)
+DEVICE["comment"] = "Свободный комментарий к записи"
+
+WORKPLACE = {
+    "row_id": "Номер версии записи",
+    "workplace_id": "Постоянный номер РМ: один для всех версий",
+    "code_attr_id": "Код РМ: attr_workplace_code.id",
+    "location_attr_id": "Расположение: attr_room.id",
+    "user_id": "Ответственный: users_data.user_id",
+    "status": "Код статуса из справочника statuses",
+}
+
+WORKPLACE.update(VERSIONED)
+WORKPLACE["comment"] = "Свободный комментарий к записи"
+
+USER = {
+    "row_id": "Номер версии записи",
+    "user_id": "Постоянный номер пользователя: один для всех версий",
+    "login_attr_id": "Логин: attr_login.id",
+    "fio_attr_id": "ФИО: attr_fio.id",
+    "position_attr_id": "Должность: attr_position.id",
+    "department_attr_id": "Подразделение: attr_department.id",
+    "phone_attr_id": "Телефон: attr_phone_number.id",
+    "email_attr_id": "Почта: attr_email.id",
+    "cabinet_attr_id": "Кабинет: attr_room.id",
+    "ke_attr_id": "Номер КЕ: attr_ke.id",
+    "profile_url_attr_id": "Ссылка на профиль: attr_profile_url.id",
+    "status": "Код статуса из справочника statuses",
+}
+
+USER.update(VERSIONED)
+USER["comment"] = "Свободный комментарий к записи"
+
+#: Колонки таблиц атрибутов — одинаковы у всех attr-таблиц.
+ATTR_COLUMNS = {
+    "id": "Номер значения: на него ссылаются записи",
+    "value_text": "Текст значения",
+    "valid_from": "Начало действия значения (UTC)",
+    "valid_to": "Конец действия значения; NULL — значение актуально",
+    "created_by": "Кто добавил значение",
+    "comment": "Примечание к значению",
+}
+
+#: Таблицы: имя → (описание, {колонка: описание}).
+TABLES: dict[str, tuple[str, dict[str, str]]] = {
+    "workplaces_data": (
+        "Рабочие места, версии SCD2. Стабильный номер — workplace_id.",
+        WORKPLACE,
+    ),
+    "users_data": (
+        "Пользователи, версии SCD2. Стабильный номер — user_id.",
+        USER,
+    ),
+    "devices_data": (
+        "Вся техника в одной таблице: вид в device_type. Версии SCD2.",
+        DEVICE,
+    ),
+    "workplace_equipment_data": (
+        "Размещение техники на рабочих местах, версии SCD2.",
+        {
+            "row_id": "Номер версии связи",
+            "workplace_id": "Рабочее место: workplaces_data.workplace_id",
+            "device_id": "Устройство: devices_data.device_id",
+            "valid_from": VERSIONED["valid_from"],
+            "valid_to": VERSIONED["valid_to"],
+            "comment": VERSIONED["comment"],
+            "created_by": VERSIONED["created_by"],
+        },
+    ),
+    "user_equipment_data": (
+        "Выдача техники пользователям, версии SCD2.",
+        {
+            "row_id": "Номер версии связи",
+            "user_id": "Пользователь: users_data.user_id",
+            "device_id": "Устройство: devices_data.device_id",
+            "relation": "Роль: owner, shared или responsible",
+            "valid_from": VERSIONED["valid_from"],
+            "valid_to": VERSIONED["valid_to"],
+            "comment": VERSIONED["comment"],
+            "created_by": VERSIONED["created_by"],
+        },
+    ),
+    "equipment_kit_data": (
+        "Комплект: аксессуар закреплён за основным устройством.",
+        {
+            "row_id": "Номер версии связи",
+            "device_id": "Основное устройство: devices_data.device_id",
+            "part_id": "Аксессуар: devices_data.device_id",
+            "comment": VERSIONED["comment"],
+            "valid_from": VERSIONED["valid_from"],
+            "valid_to": VERSIONED["valid_to"],
+            "created_by": VERSIONED["created_by"],
+        },
+    ),
+    "service_jobs_data": (
+        "Журнал обслуживания техники. Записи не переписываются.",
+        {
+            "job_id": "Номер записи журнала",
+            "device_id": "Устройство: devices_data.device_id",
+            "job_date": "Дата работ",
+            "kind": "Вид работ: repair, maintenance, consumables и другие",
+            "description": "Что сделали",
+            "cost": "Стоимость работ",
+            "performed_by": "Кто выполнил",
+            "created_at": "Когда создана запись (UTC)",
+            "created_by": "Кто создал запись",
+        },
+    ),
+    "inventory_sessions": (
+        "Сессии инвентаризации: одна проверка — одна сессия.",
+        {
+            "session_id": "Номер сессии",
+            "title": "Название проверки",
+            "scope": "Область: пусто, cabinet:<кабинет> или код РМ",
+            "started_at": "Когда начата (UTC)",
+            "closed_at": "Когда закрыта; NULL — идёт",
+            "created_by": "Кто начал",
+        },
+    ),
+    "inventory_checks_data": (
+        "Отметки инвентаризации: что нашли, что нет, что лишнее.",
+        {
+            "check_id": "Номер отметки",
+            "session_id": "Сессия: inventory_sessions.session_id",
+            "device_id": "Устройство: devices_data.device_id",
+            "workplace_id": "Рабочее место: workplaces_data.workplace_id",
+            "result": "Итог: ok, missing или extra",
+            "checked_at": "Когда отмечено (UTC)",
+            "checked_by": "Кто отметил",
+            "comment": "Примечание к отметке",
+        },
+    ),
+    "audit_log": (
+        "Журнал действий. Не источник истории: история — в версиях.",
+        {
+            "id": "Номер записи журнала",
+            "table_name": "Таблица или представление, где было действие",
+            "business_key": "Ключ записи: инвентарный номер, код, логин",
+            "action": "Действие: CREATE, UPDATE, DELETE, ATTACH или DETACH",
+            "changed_at": "Когда (UTC)",
+            "changed_by": "Кто изменил запись",
+            "details": "JSON с изменёнными полями: было и стало",
+        },
+    ),
+    "statuses": (
+        "Справочник статусов: значение поля status у записей.",
+        {
+            "status_id": "Номер статуса",
+            "code": "Код статуса: active, repair и другие",
+            "label": "Подпись в интерфейсе",
+            "applies_to": "Область: equipment, user, workplace или all",
+            "sort_order": "Порядок в списке",
+            "comment": "Примечание",
+            "is_system": "1 — служебный статус, в формах не выбирается",
+            "deleted": "1 — статус удалён и скрыт",
+            "created_by": "Кто добавил",
+        },
+    ),
+    "entity_types": (
+        "Типы сущностей: ПК, ноутбук, принтер, монитор, телефон, пользователь, РМ.",
+        {
+            "code": "Код типа",
+            "title": "Подпись",
+        },
+    ),
+    "status_applies": (
+        "К каким типам сущностей применим статус.",
+        {
+            "status_id": "Статус: statuses.status_id",
+            "entity_type": "Тип сущности: entity_types.code",
+        },
+    ),
+    "attr_applies": (
+        "К каким типам сущностей применимо значение атрибута.",
+        {
+            "attr_table": "Таблица атрибута: attr_model и другие",
+            "attr_id": "Номер значения в этой таблице",
+            "entity_type": "Тип сущности: entity_types.code",
+        },
+    ),
+    "attr_registry": (
+        "Реестр атрибутов: как поле показать и проверить.",
+        {
+            "attr_table": "Таблица атрибута",
+            "entity_type": "Тип сущности",
+            "column_name": "Колонка записи: model_attr_id",
+            "title": "Подпись поля",
+            "data_type": "Тип данных: text, int, real, date и другие",
+            "is_required": "1 — поле обязательно",
+            "validator": "Проверка значения: ip, mac, login и другие",
+            "sort_order": "Порядок поля в форме",
+        },
+    ),
+    "app_sessions": (
+        "Кто сейчас работает с базой: отметки для сетевого режима.",
+        {
+            "session_id": "Номер сеанса",
+            "user_login": "Логин пользователя",
+            "host_name": "Имя компьютера",
+            "started_at": "Начало сеанса (UTC)",
+            "heartbeat": "Последний отклик (UTC)",
+        },
+    ),
+    "schema_version": (
+        "Версия схемы: строка на каждую применённую миграцию.",
+        {
+            "version": "Номер версии схемы",
+        },
+    ),
+    "schema_docs": (
+        "Описания таблиц, колонок и представлений этой базы.",
+        {
+            "kind": "Вид объекта: table, column или view",
+            "object_name": "Имя таблицы или представления",
+            "column_name": "Имя колонки; пусто для таблицы и представления",
+            "description": "Описание на русском языке",
+        },
+    ),
+}
+
+#: Представления: имя → описание.
+VIEWS: dict[str, str] = {
+    "devices": "Вся техника с текстовыми реквизитами.",
+    "computers": "Только компьютеры из devices (только чтение).",
+    "laptops": "Только ноутбуки из devices (только чтение).",
+    "printers": "Только принтеры из devices (только чтение).",
+    "monitors": "Только мониторы из devices (только чтение).",
+    "phones": "Только телефоны из devices (только чтение).",
+    "users": "Пользователи с текстовыми реквизитами.",
+    "workplaces": "Рабочие места с кодом, местом и ответственным.",
+    "workplace_equipment": "Размещения с кодом РМ и инвентарным номером.",
+    "user_equipment": "Выдачи с логином и инвентарным номером.",
+    "equipment_kit": "Комплекты с номерами основного устройства и аксессуара.",
+    "service_jobs": "Журнал обслуживания с номером устройства.",
+    "inventory_checks": "Отметки инвентаризации с номерами устройства и РМ.",
+    "v_workplaces_current": "Актуальные версии рабочих мест.",
+    "v_users_current": "Актуальные версии пользователей.",
+    "v_computers_current": "Актуальные компьютеры.",
+    "v_laptops_current": "Актуальные ноутбуки.",
+    "v_printers_current": "Актуальные принтеры.",
+    "v_monitors_current": "Актуальные мониторы.",
+    "v_phones_current": "Актуальные телефоны.",
+    "v_workplace_devices": "Активные размещения с реквизитами рабочего места.",
+    "v_user_equipment_active": "Активные выдачи с ФИО и подразделением.",
+    "v_workplaces_history": "История РМ с признаком «актуально/архив».",
+    "v_users_history": "История пользователей.",
+    "v_computers_history": "История компьютеров.",
+    "v_laptops_history": "История ноутбуков.",
+    "v_printers_history": "История принтеров.",
+    "v_monitors_history": "История мониторов.",
+    "v_phones_history": "История телефонов.",
+    "v_workplace_equipment_history": "История размещений.",
+    "v_user_equipment_history": "История выдач.",
+}
+
+#: Короткие описания атрибутов для таблиц attr_<код>.
+_ATTR_DESCRIPTIONS = {
+    "model": "Модели техники: ПК, принтеры, мониторы, телефоны.",
+    "inv_no": "Инвентарные номера техники.",
+    "serial": "Серийные номера техники.",
+    "barcode": "Штрихкоды техники.",
+    "ip": "IP-адреса техники.",
+    "mac": "MAC-адреса техники.",
+    "hostname": "Сетевые имена устройств.",
+    "imei": "IMEI телефонов.",
+    "phone_number": "Номера телефонов: техники и пользователей.",
+    "login": "Логины пользователей.",
+    "fio": "ФИО: пользователей и ответственных.",
+    "email": "Адреса почты.",
+    "workplace_code": "Коды рабочих мест.",
+    "workplace_name": "Наименования рабочих мест.",
+    "room": "Помещения и кабинеты.",
+    "name": "Названия техники.",
+    "cpu": "Процессоры.",
+    "os": "Операционные системы.",
+    "position": "Должности.",
+    "department": "Подразделения.",
+    "ke": "Номера КЕ.",
+    "profile_url": "Ссылки на профили.",
+    "storage_place": "Места хранения техники.",
+    "web_url": "Веб-интерфейсы техники.",
+    "cartridge_model": "Модели картриджей.",
+}
+
+#: Плоский словарь колонок: (таблица, колонка) → описание.
+COLUMNS: dict[tuple[str, str], str] = {}
+for _table, (_title, _columns) in TABLES.items():
+    for _column, _text in _columns.items():
+        COLUMNS[(_table, _column)] = _text
+for _code, _title in ATTRS.items():
+    _table = attr_table(_code)
+    for _column, _text in ATTR_COLUMNS.items():
+        COLUMNS[(_table, _column)] = _text
+
+
+def _attr_table_description(code: str) -> str:
+    """Описание таблицы атрибута: «Значения: модели техники…»."""
+    return f"Значения атрибута «{ATTRS[code]}». " + _ATTR_DESCRIPTIONS.get(code, "")
+
+
+def ensure_schema_docs(conn: sqlite3.Connection) -> int:
+    """Создаёт и заполняет таблицу описаний. Безопасно повторять.
+
+    Каждый запуск описания перезаписываются: так они совпадают с кодом.
+    Возвращает число записанных строк.
+    """
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS schema_docs ("
+        " kind TEXT NOT NULL,"
+        " object_name TEXT NOT NULL,"
+        " column_name TEXT NOT NULL DEFAULT '',"
+        " description TEXT NOT NULL,"
+        " PRIMARY KEY (kind, object_name, column_name))"
+    )
+    rows: list[tuple[str, str, str, str]] = []
+    for table, (title, columns) in TABLES.items():
+        rows.append(("table", table, "", title))
+        for column, text in columns.items():
+            rows.append(("column", table, column, text))
+    for code in ATTRS:
+        table = attr_table(code)
+        rows.append(("table", table, "", _attr_table_description(code)))
+        for column, text in ATTR_COLUMNS.items():
+            rows.append(("column", table, column, text))
+    for view, text in VIEWS.items():
+        rows.append(("view", view, "", text))
+    conn.execute("DELETE FROM schema_docs")
+    conn.executemany(
+        "INSERT INTO schema_docs(kind, object_name, column_name, description)"
+        " VALUES (?,?,?,?)",
+        rows,
+    )
+    return len(rows)

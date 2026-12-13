@@ -32,7 +32,7 @@ from typing import Callable
 
 logger = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 13
+SCHEMA_VERSION = 14
 
 
 def current_version(conn: sqlite3.Connection) -> int:
@@ -996,6 +996,14 @@ def _convert_device_type(conn: sqlite3.Connection, device_type: str) -> int:
     return copied
 
 
+def _migrate_v14(conn: sqlite3.Connection) -> None:
+    """Описания всех таблиц, колонок и представлений — в таблицу schema_docs."""
+    from db.schema_docs import ensure_schema_docs
+
+    count = ensure_schema_docs(conn)
+    logger.info("Миграция v14: описаний схемы записано %s", count)
+
+
 MIGRATIONS: dict[int, str | Callable[[sqlite3.Connection], None]] = {
     2: _migrate_v2,
     3: _SCHEMA_V3_STATUSES,
@@ -1009,6 +1017,7 @@ MIGRATIONS: dict[int, str | Callable[[sqlite3.Connection], None]] = {
     11: _migrate_v11,
     12: _migrate_v12,
     13: _migrate_v13,
+    14: _migrate_v14,
 }
 
 

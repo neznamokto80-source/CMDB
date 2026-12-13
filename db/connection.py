@@ -29,6 +29,7 @@ from db.migrations import (
     ensure_version_record,
     repair_partial_migration,
 )
+from db.schema_docs import ensure_schema_docs
 from utils.errors import DatabaseError
 from utils.paths import resource_path
 
@@ -52,6 +53,7 @@ REQUIRED_TABLES = (
     "attr_applies",
     "status_applies",
     "attr_registry",
+    "schema_docs",
     "schema_version",
 )
 REQUIRED_VIEWS = (
@@ -255,6 +257,8 @@ def ensure_database(
             logger.info("Миграции схемы применены: %s", applied)
         # 2.0. Представления — после миграций: дальше их читает слой атрибутов.
         conn.executescript(schema_views_sql())
+        # 2.01. Описания таблиц, полей и представлений — в таблицу schema_docs.
+        ensure_schema_docs(conn)
         # 2.1. Слой атрибутов: дописываем значения из записей при каждом
         # запуске, чтобы справочники совпадали с базой.
         try:

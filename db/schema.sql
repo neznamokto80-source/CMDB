@@ -5,6 +5,9 @@
 -- workplace_id). Представления с привычными именами (devices, users,
 -- workplaces, workplace_equipment…) собирают из номеров текст; см.
 -- db/schema_views.sql.
+--
+-- Описание каждой таблицы, колонки и представления лежит в таблице
+-- schema_docs (см. db/schema_docs.py): SELECT * FROM schema_docs.
 -- Каждая строка версионной таблицы — версия, действовавшая в интервале
 -- [valid_from, valid_to). valid_to IS NULL — актуальная версия.
 -- Частичные UNIQUE-индексы гарантируют ровно одну актуальную версию
