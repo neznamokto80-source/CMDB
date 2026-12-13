@@ -1,10 +1,14 @@
 """
 Публикация EXE в GitHub Releases.
 
-Загрузка идёт только через `gh release upload`: утилита сама собирает
-правильный multipart-запрос. В релизе v2.2.0 файл загрузили вручную, и в него
-попали HTTP-заголовки multipart — файл начинался не с «MZ», и Windows
-отвечал «Не удалось запустить это приложение на вашем ПК».
+Два пути:
+  * `gh` — GitHub CLI, если он установлен: `gh release create/upload`;
+  * API GitHub — если `gh` нет: запросы к api.github.com с токеном из
+    `git credential fill`.
+
+Файл в обоих случаях загружается байтами, поэтому в него не попадают
+HTTP-заголовки: в релизе v2.2.0 файл загрузили вручную, и он начинался не с
+«MZ», а Windows отвечал «Не удалось запустить это приложение на вашем ПК».
 
 Что делает скрипт:
   1. находит dist/CMDB.exe и проверяет, что это настоящий EXE (MZ + PE);
@@ -21,16 +25,22 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import json
 import shutil
 import subprocess
 import sys
 import tempfile
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
 from build_exe import DIST_DIR, check_exe  # noqa: E402 - нужен путь проекта
+
+API = "https://api.github.com"
+UPLOAD_API = "https://uploads.github.com"
 
 
 def _sha256(path: Path) -> str:
@@ -63,45 +73,184 @@ def _run(args: list[str], check: bool = True) -> subprocess.CompletedProcess:
     return result
 
 
-def ensure_gh() -> None:
-    """Проверяет, что GitHub CLI установлен и авторизован."""
+# --------------------------------------------------------------------------
+#  GitHub API: работает без gh
+# --------------------------------------------------------------------------
+def _token() -> str:
+    """Токен GitHub из хранилища git (тот же, что у push)."""
+    result = subprocess.run(
+        ["git", "credential", "fill"],
+        input="protocol=https\nhost=github.com\n\n",
+        cwd=str(PROJECT_ROOT),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    for line in result.stdout.splitlines():
+        if line.startswith("password="):
+            return line.removeprefix("password=").strip()
+    raise SystemExit(
+        "Не найден токен GitHub. Выполните git push в этот репозиторий или"
+        " установите GitHub CLI (gh) и войдите через `gh auth login`."
+    )
+
+
+def _repo_slug() -> str:
+    """Репозиторий «владелец/имя» из адреса origin."""
+    result = _run(["git", "remote", "get-url", "origin"])
+    url = result.stdout.strip()
+    if url.endswith(".git"):
+        url = url[:-4]
+    parts = url.replace(":", "/").split("/")
+    if len(parts) < 2:
+        raise SystemExit(f"Не понял адрес репозитория: {url}")
+    return f"{parts[-2]}/{parts[-1]}"
+
+
+def _api(
+    method: str, path: str, token: str, payload: dict | None = None,
+    body: bytes | None = None, content_type: str = "application/json",
+) -> tuple[int, dict]:
+    """Запрос к API GitHub. Возвращает код ответа и разобранный JSON."""
+    data = body
+    if payload is not None:
+        data = json.dumps(payload).encode("utf-8")
+    request = urllib.request.Request(
+        path if path.startswith("http") else API + path,
+        data=data,
+        method=method,
+        headers={
+            "Authorization": f"Bearer {token}",
+            "Accept": "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2022-11-28",
+            "Content-Type": content_type,
+            "User-Agent": "CMDB-release",
+        },
+    )
+    try:
+        with urllib.request.urlopen(request) as answer:
+            raw = answer.read()
+            status = answer.status
+    except urllib.error.HTTPError as exc:
+        raw = exc.read()
+        status = exc.code
+    try:
+        return status, json.loads(raw.decode("utf-8")) if raw else {}
+    except json.JSONDecodeError:
+        return status, {}
+
+
+def _release_api(
+    slug: str, token: str, tag: str, notes: Path | None = None, create: bool = False
+) -> dict | None:
+    """Релиз по тегу: создаёт при create, иначе возвращает или None."""
+    status, data = _api("GET", f"/repos/{slug}/releases/tags/{tag}", token)
+    if status == 200:
+        return data
+    if not create:
+        return None
+    payload = {"tag_name": tag, "name": f"CMDB {tag}"}
+    if notes and notes.exists():
+        payload["body"] = notes.read_text(encoding="utf-8")
+    status, data = _api("POST", f"/repos/{slug}/releases", token, payload=payload)
+    if status not in (200, 201):
+        raise SystemExit(f"Не удалось создать релиз {tag}: {status} {data}")
+    return data
+
+
+def _upload_api(slug: str, token: str, release: dict, executable: Path) -> None:
+    """Загружает EXE в релиз; старый файл с тем же именем заменяется."""
+    for asset in release.get("assets", []):
+        if asset.get("name") == executable.name:
+            _api(
+                "DELETE",
+                f"/repos/{slug}/releases/assets/{asset['id']}",
+                token,
+            )
+    print(f"+ загрузка {executable.name} в {release['tag_name']}")
+    status, data = _api(
+        "POST",
+        f"{UPLOAD_API}/repos/{slug}/releases/{release['id']}/assets"
+        f"?name={executable.name}",
+        token,
+        body=executable.read_bytes(),
+        content_type="application/octet-stream",
+    )
+    if status not in (200, 201):
+        raise SystemExit(f"Не удалось загрузить файл: {status} {data}")
+    print(f"  размер в релизе: {data.get('size', 0)} байт")
+
+
+def _download_api(slug: str, token: str, tag: str, folder: Path) -> Path | None:
+    """Скачивает EXE из релиза для сверки."""
+    release = _release_api(slug, token, tag)
+    if release is None:
+        print("  [ошибка] релиз не найден")
+        return None
+    assets = release.get("assets", [])
+    if not assets:
+        print("  [ошибка] в релизе нет файлов")
+        return None
+    asset = assets[0]
+    request = urllib.request.Request(
+        asset["url"],
+        headers={
+            "Authorization": f"Bearer {token}",
+            "Accept": "application/octet-stream",
+            "User-Agent": "CMDB-release",
+        },
+    )
+    try:
+        with urllib.request.urlopen(request) as answer:
+            data = answer.read()
+    except urllib.error.HTTPError as exc:
+        print(f"  [ошибка] не удалось скачать файл: {exc.code}")
+        return None
+    target = folder / str(asset["name"])
+    target.write_bytes(data)
+    return target
+
+
+# --------------------------------------------------------------------------
+#  GitHub CLI
+# --------------------------------------------------------------------------
+def _ensure_gh() -> None:
+    """Проверяет, что GitHub CLI установлен."""
     if shutil.which("gh") is None:
-        raise SystemExit(
-            "Не найден GitHub CLI (gh). Установите его и выполните `gh auth login`.\n"
-            "Загружать файл вручную через браузер нельзя: так и появился битый\n"
-            "EXE в релизе v2.2.0."
-        )
+        raise SystemExit("Не найден GitHub CLI (gh).")
     _run(["gh", "auth", "status"], check=False)
 
 
-def release_exists(tag: str) -> bool:
-    """Есть ли релиз с таким тегом."""
-    return _run(["gh", "release", "view", tag], check=False).returncode == 0
+def _download_gh(tag: str, name: str, folder: Path) -> Path | None:
+    """Скачивает файл релиза через gh."""
+    result = _run(
+        ["gh", "release", "download", tag, "--pattern", name, "--dir", str(folder)],
+        check=False,
+    )
+    if result.returncode != 0:
+        print("  [ошибка] не удалось скачать файл из релиза")
+        return None
+    target = folder / name
+    return target if target.exists() else None
 
 
-def download_and_verify(tag: str, name: str, expected: Path) -> bool:
-    """Скачивает файл из релиза и сверяет его с локальным."""
-    with tempfile.TemporaryDirectory() as folder:
-        result = _run(
-            ["gh", "release", "download", tag, "--pattern", name, "--dir", folder],
-            check=False,
-        )
-        if result.returncode != 0:
-            print("  [ошибка] не удалось скачать файл из релиза")
-            return False
-        target = Path(folder) / name
-        if not target.exists():
-            print("  [ошибка] файл не найден после скачивания")
-            return False
-        fine, note = check_exe(target)
-        print(f"  проверка EXE: {'OK' if fine else 'ОШИБКА'} — {note}")
-        if not fine:
-            return False
-        remote_hash = _sha256(target)
-        local_hash = _sha256(expected)
-        print(f"  sha256 в релизе: {remote_hash}")
-        print(f"  sha256 локально: {local_hash}")
-        return remote_hash == local_hash
+# --------------------------------------------------------------------------
+#  Общая часть
+# --------------------------------------------------------------------------
+def _verify(tag: str, downloaded: Path | None, expected: Path) -> bool:
+    """Сверяет скачанный файл с локальным."""
+    if downloaded is None:
+        return False
+    fine, note = check_exe(downloaded)
+    print(f"  проверка EXE: {'OK' if fine else 'ОШИБКА'} — {note}")
+    if not fine:
+        return False
+    remote_hash = _sha256(downloaded)
+    local_hash = _sha256(expected)
+    print(f"  sha256 в релизе: {remote_hash}")
+    print(f"  sha256 локально: {local_hash}")
+    return remote_hash == local_hash
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -115,38 +264,62 @@ def main(argv: list[str] | None = None) -> int:
 
     executable = Path(args.file) if args.file else DIST_DIR / "CMDB.exe"
     tag = args.tag
+    use_gh = shutil.which("gh") is not None
+    notes = Path(args.notes) if args.notes else None
 
-    ensure_gh()
+    if use_gh:
+        _ensure_gh()
+        slug = ""
+        token = ""
+    else:
+        print("GitHub CLI не найден: публикую через API GitHub.")
+        slug = _repo_slug()
+        token = _token()
+
+    if not args.check:
+        if not executable.exists():
+            raise SystemExit(
+                f"Нет файла {executable}. Сначала выполните: python build_exe.py --gui"
+            )
+        fine, note = check_exe(executable)
+        print(f"Локальный файл: {note}")
+        if not fine:
+            raise SystemExit(f"{executable} не является EXE: {note}")
 
     if args.check:
+        name = executable.name
         print(f"\n=== Проверка релиза {tag} ===")
-        return 0 if download_and_verify(tag, executable.name, executable) else 1
+        with tempfile.TemporaryDirectory() as folder:
+            if use_gh:
+                found = _download_gh(tag, name, Path(folder))
+            else:
+                found = _download_api(slug, token, tag, Path(folder))
+            return 0 if _verify(tag, found, executable) else 1
 
-    if not executable.exists():
-        raise SystemExit(
-            f"Нет файла {executable}. Сначала выполните: python build_exe.py --gui"
-        )
-    fine, note = check_exe(executable)
-    print(f"Локальный файл: {note}")
-    if not fine:
-        raise SystemExit(f"{executable} не является EXE: {note}")
-
-    if release_exists(tag):
-        print(f"Релиз {tag} уже есть: файл будет заменён.")
-    else:
-        command = ["gh", "release", "create", tag, "--title", f"CMDB {tag}"]
-        if args.notes:
-            command += ["--notes-file", args.notes]
+    if use_gh:
+        if _run(["gh", "release", "view", tag], check=False).returncode == 0:
+            print(f"Релиз {tag} уже есть: файл будет заменён.")
         else:
-            command += ["--notes", f"CMDB {tag}"]
-        _run(command)
-
-    _run(["gh", "release", "upload", tag, str(executable), "--clobber"])
+            command = ["gh", "release", "create", tag, "--title", f"CMDB {tag}"]
+            if notes:
+                command += ["--notes-file", str(notes)]
+            else:
+                command += ["--notes", f"CMDB {tag}"]
+            _run(command)
+        _run(["gh", "release", "upload", tag, str(executable), "--clobber"])
+    else:
+        release = _release_api(slug, token, tag, notes, create=True)
+        _upload_api(slug, token, release, executable)
 
     print(f"\n=== Проверка загруженного файла ({tag}) ===")
-    if not download_and_verify(tag, executable.name, executable):
-        print("Проверка не прошла: в релизе лежит не тот файл.")
-        return 1
+    with tempfile.TemporaryDirectory() as folder:
+        if use_gh:
+            found = _download_gh(tag, executable.name, Path(folder))
+        else:
+            found = _download_api(slug, token, tag, Path(folder))
+        if not _verify(tag, found, executable):
+            print("Проверка не прошла: в релизе лежит не тот файл.")
+            return 1
     print(f"\nГотово: {executable.name} опубликован в {tag} и совпадает побайтно.")
     return 0
 
