@@ -18,7 +18,12 @@ def test_workplace_dialog_rejects_empty_code(qtbot, services, monkeypatch):
     dialog = WorkplaceDialog(services, None)
     qtbot.addWidget(dialog)
 
-    dialog.widgets["code"].setText("")
+    # Текстовые поля формы — выпадающие списки с вводом: чистим строку ввода.
+    code = dialog.widgets["code"]
+    if hasattr(code, "clearEditText"):
+        code.clearEditText()
+    else:
+        code.setText("")
     warnings: list[tuple] = []
     monkeypatch.setattr(
         QMessageBox, "warning", lambda *args, **kwargs: warnings.append(args)
