@@ -15,6 +15,7 @@ pytest.importorskip("httpx")
 from fastapi.testclient import TestClient  # noqa: E402
 
 from services import AppServices  # noqa: E402
+from utils.labels import label_url, render_labels  # noqa: E402
 from web.main import create_app  # noqa: E402
 from web.server import WebServerController, normalize_url  # noqa: E402
 
@@ -344,6 +345,140 @@ def _free_port() -> int:
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         return int(sock.getsockname()[1])
+
+
+# --------------------------------------------------------------------- #
+#  Инвентаризация с телефона
+# --------------------------------------------------------------------- #
+def test_inventory_needs_login(client):
+    """Раздел инвентаризации не показывается без входа."""
+    assert client.get("/inventory").status_code == 303
+    assert client.get("/i/INV-1").status_code == 303
+
+
+def test_inventory_menu_and_empty_page(client):
+    """Пункт меню есть, страница открывается без проверок."""
+    _admin(client)
+    page = client.get("/inventory")
+    assert page.status_code == 200
+    assert "Инвентаризация" in page.text
+    assert "Новая проверка" in page.text
+
+
+def test_inventory_start_and_scan(client, services):
+    """Проверка открывается, номер из сканера отмечается как найденный."""
+    services.computers.create({"inventory_no": "INV-SCAN-1", "model": "Dell"})
+    _admin(client)
+    response = client.post("/inventory/start",
+                           data={"title": "Кабинет 101", "scope": ""})
+    assert response.status_code == 303
+    session = services.inventory.current()
+    assert session is not None
+    assert session["title"] == "Кабинет 101"
+    session_id = int(session["session_id"])
+
+    page = client.get(f"/inventory?session={session_id}").text
+    assert "INV-SCAN-1" in page
+    assert "Сканер камерой" in page
+    assert "cmdb_inventory_queue" in page, "очередь без сети"
+
+    # Номер в нижнем регистре: сканер и наклейка дают разный регистр.
+    marked = client.post(f"/inventory/{session_id}/scan",
+                         data={"code": "inv-scan-1"})
+    assert marked.status_code == 303
+    totals = services.inventory.totals(session_id)
+    assert totals["ok"] == 1 and totals["total"] == 1
+    assert "Найдено" in client.get(
+        f"/inventory?session={session_id}"
+    ).text
+
+
+def test_inventory_unknown_number_is_reported(client, services):
+    """Неизвестный номер не отмечается: показывается ошибка."""
+    _admin(client)
+    client.post("/inventory/start", data={"title": "Проверка"})
+    session_id = int(services.inventory.current()["session_id"])
+    response = client.post(f"/inventory/{session_id}/scan",
+                           data={"code": "НЕТ-ТАКОГО"},)
+    assert response.status_code == 303
+    assert "error=" in response.headers["location"]
+    assert services.inventory.totals(session_id)["total"] == 0
+
+
+def test_phone_page_opens_check_and_marks(client, services):
+    """QR-страница /i/{код}: открыть проверку и отметить запись."""
+    services.computers.create({"inventory_no": "INV-PHONE-1",
+                               "model": "HP", "cabinet": "101"})
+    _admin(client)
+
+    # Проверки ещё нет: страница предлагает её открыть.
+    page = client.get("/i/INV-PHONE-1")
+    assert page.status_code == 200
+    assert "Инвентаризация не открыта" in page.text
+    assert "INV-PHONE-1" in page.text
+
+    assert client.post("/i/INV-PHONE-1/start",
+                       data={"title": "Телефон"}).status_code == 303
+    session_id = int(services.inventory.current()["session_id"])
+
+    page = client.get("/i/INV-PHONE-1").text
+    assert "Найдено" in page
+    assert "Не найдено" in page
+
+    assert client.post("/i/INV-PHONE-1/mark",
+                       data={"result": "ok"}).status_code == 303
+    assert services.inventory.totals(session_id)["ok"] == 1
+    page = client.get("/i/INV-PHONE-1").text
+    assert "Уже отмечено: Найдено" in page
+
+
+def test_phone_page_unknown_code(client):
+    """Неизвестный QR-код даёт понятный ответ, а не ошибку."""
+    _admin(client)
+    response = client.get("/i/НЕТ-ЗАПИСИ")
+    assert response.status_code == 404
+    assert "не найден" in response.text
+
+
+def test_inventory_protocol_shows_marks(client, services):
+    """Протокол печатает отметки проверки."""
+    services.computers.create({"inventory_no": "INV-PROT-1"})
+    _admin(client)
+    client.post("/inventory/start", data={"title": "Протокол"})
+    session_id = int(services.inventory.current()["session_id"])
+    client.post(f"/inventory/{session_id}/scan", data={"code": "INV-PROT-1"})
+    page = client.get(f"/inventory/{session_id}/protocol")
+    assert page.status_code == 200
+    assert "INV-PROT-1" in page.text
+
+
+def test_viewer_cannot_mark(client, app, services):
+    """Роль «просмотр» видит проверку, но не отмечает."""
+    services.computers.create({"inventory_no": "INV-VIEW-1"})
+    _admin(client)
+    client.post("/inventory/start", data={"title": "Чужая"})
+    session_id = int(services.inventory.current()["session_id"])
+    client.post("/logout")
+    app.state.auth.add("guest2", "secret9", "viewer")
+    _login(client, "guest2", "secret9")
+    assert client.get(f"/inventory?session={session_id}").status_code == 200
+    assert client.post(f"/inventory/{session_id}/mark",
+                       data={"equipment_type": "pc",
+                             "equipment_no": "INV-VIEW-1",
+                             "result": "ok"}).status_code == 403
+    assert client.post("/i/INV-VIEW-1/mark",
+                       data={"result": "ok"}).status_code == 403
+
+
+def test_label_qr_uses_public_url():
+    """QR-код на наклейке ведёт на страницу /i/{номер}."""
+    assert label_url("http://192.168.0.10:8000/", "PC-0001") == (
+        "http://192.168.0.10:8000/i/PC-0001"
+    )
+    assert label_url("", "PC-0001") == ""
+    page = render_labels([{"number": "PC-1",
+                           "url": "http://srv:8000/i/PC-1"}])
+    assert "PC-1" in page
 
 
 def test_controller_reads_server_state(tmp_path):

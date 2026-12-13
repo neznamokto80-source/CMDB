@@ -10,6 +10,18 @@ from __future__ import annotations
 import base64
 import html
 from pathlib import Path
+from urllib.parse import quote
+
+
+def label_url(public_url: str, number: str) -> str:
+    """Адрес отметки для QR: http://сервер:8000/i/номер.
+
+    Пустой public_url — пустая строка: в QR останется только номер.
+    """
+    base = str(public_url or "").strip().rstrip("/")
+    if not base or not str(number or "").strip():
+        return ""
+    return f"{base}/i/{quote(str(number).strip(), safe='')}"
 
 
 def _qr_data_uri(text: str) -> str:
@@ -33,7 +45,7 @@ def render_labels(rows: list[dict], title: str = "Наклейки") -> str:
         number = str(row.get("number") or "")
         name = html.escape(str(row.get("title") or ""))
         serial = html.escape(str(row.get("serial") or ""))
-        qr = _qr_data_uri(number)
+        qr = _qr_data_uri(str(row.get("url") or number))
         qr_html = f'<img class="qr" src="{qr}" alt="">' if qr else ""
         cards.append(
             '<div class="label">'
@@ -72,4 +84,4 @@ def write_labels(path: Path, rows: list[dict], title: str = "Наклейки") 
     return path
 
 
-__all__ = ["render_labels", "write_labels"]
+__all__ = ["label_url", "render_labels", "write_labels"]

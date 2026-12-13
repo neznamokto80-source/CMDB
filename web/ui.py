@@ -132,6 +132,27 @@ td.number, th.number {{ text-align: right; }}
 .login h1 {{ text-align: center; }}
 .login .hint {{ color: {HINT}; font-size: 12px; margin-top: 12px; }}
 .muted {{ color: {MUTED}; }}
+/* Телефон: одна колонка, крупные кнопки, меню сверху. */
+@media (max-width: 760px) {{
+  .shell {{ display: block; }}
+  .sidebar {{ width: auto; margin: 8px; position: static; }}
+  .sidebar a {{ display: inline-block; padding: 10px 12px; }}
+  .sidebar .group {{ display: none; }}
+  .content {{ padding: 6px 10px 20px; }}
+  .filters, .grid {{ grid-template-columns: 1fr; }}
+  .btn {{ padding: 12px 16px; font-size: 15px; }}
+  input, select {{ padding: 11px 12px; font-size: 16px; }}
+  table {{ display: block; overflow-x: auto; }}
+  h1 {{ font-size: 18px; }}
+}}
+/* Камера телефона: картинка и крупные кнопки отметки. */
+.scanner {{ display: none; margin: 8px 0; }}
+.scanner video {{ width: 100%; max-width: 480px; border-radius: 10px;
+                  border: 1px solid {BORDER}; background: #000; }}
+.mark-big {{ display: flex; gap: 10px; flex-wrap: wrap; }}
+.mark-big .btn {{ flex: 1; min-width: 140px; padding: 16px;
+                  font-size: 16px; }}
+.queue-note {{ color: {WARN}; font-weight: 600; }}
 """
 
 #: Свёрнутые фильтры остаются свёрнутыми при переходах: состояние в браузере.
@@ -231,6 +252,134 @@ FILTER_SCRIPT = """
 </script>
 """
 
+#: Инвентаризация с телефона: камера и очередь без сети.
+INVENTORY_SCRIPT = """
+<script>
+(function () {
+  var queueKey = 'cmdb_inventory_queue';
+
+  function readQueue() {
+    try { return JSON.parse(window.localStorage.getItem(queueKey) || '[]'); }
+    catch (error) { return []; }
+  }
+  function saveQueue(items) {
+    try { window.localStorage.setItem(queueKey, JSON.stringify(items)); }
+    catch (error) {}
+  }
+  function note(text) {
+    var box = document.getElementById('queue-note');
+    if (!box) return;
+    box.textContent = text;
+    box.hidden = !text;
+  }
+  function send(entry) {
+    var body = new FormData();
+    Object.keys(entry.data).forEach(function (key) {
+      body.append(key, entry.data[key]);
+    });
+    return fetch(entry.action, { method: 'POST', body: body,
+                                 credentials: 'same-origin' });
+  }
+  function flush() {
+    var items = readQueue();
+    if (!items.length) return;
+    var left = [];
+    var chain = Promise.resolve();
+    items.forEach(function (entry) {
+      chain = chain.then(function () {
+        return send(entry).then(function (answer) {
+          if (!answer.ok) left.push(entry);
+        }).catch(function () { left.push(entry); });
+      });
+    });
+    chain.then(function () {
+      saveQueue(left);
+      if (left.length) { note('Не отправлено: ' + left.length); return; }
+      note('');
+      window.location.reload();
+    });
+  }
+
+  window.addEventListener('online', flush);
+  if (navigator.onLine) { flush(); }
+  else { note('Нет сети: отметки сохранены в браузере и уйдут позже.'); }
+
+  document.querySelectorAll('form.offline-queue').forEach(function (form) {
+    form.addEventListener('submit', function (event) {
+      if (navigator.onLine) return;
+      event.preventDefault();
+      var data = {};
+      new FormData(form).forEach(function (value, key) { data[key] = value; });
+      var items = readQueue();
+      items.push({ action: form.action, data: data });
+      saveQueue(items);
+      note('Нет сети: отметка сохранена (в очереди ' + items.length + ').');
+    });
+  });
+
+  var open = document.getElementById('scan-open');
+  var box = document.getElementById('scanner');
+  var video = document.getElementById('scan-video');
+  var status = document.getElementById('scan-status');
+  var stopButton = document.getElementById('scan-stop');
+  if (!open || !box || !video) return;
+  var stream = null;
+
+  function codeFrom(text) {
+    var match = String(text || '').match(/\\/i\\/([^\\/?#]+)/);
+    return match ? decodeURIComponent(match[1]) : String(text || '').trim();
+  }
+  function stop() {
+    if (stream) {
+      stream.getTracks().forEach(function (track) { track.stop(); });
+      stream = null;
+    }
+    box.style.display = 'none';
+  }
+  function submitCode(code) {
+    var input = document.getElementById('scan-code');
+    var form = document.getElementById('scan-form');
+    if (input) input.value = code;
+    if (form) {
+      if (form.requestSubmit) form.requestSubmit(); else form.submit();
+    }
+  }
+  open.addEventListener('click', function () {
+    if (!('BarcodeDetector' in window)) {
+      status.textContent = 'Браузер не читает QR камерой. Наберите номер в поле.';
+      return;
+    }
+    navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } })
+      .then(function (media) {
+        stream = media;
+        video.srcObject = media;
+        video.play();
+        box.style.display = 'block';
+        status.textContent = 'Наведите камеру на QR-код наклейки.';
+        var detector = new window.BarcodeDetector(
+          { formats: ['qr_code', 'code_128', 'ean_13'] });
+        function tick() {
+          if (!stream) return;
+          detector.detect(video).then(function (codes) {
+            if (codes && codes.length) {
+              var code = codeFrom(codes[0].rawValue);
+              stop(); submitCode(code); return;
+            }
+            requestAnimationFrame(tick);
+          }).catch(function () { requestAnimationFrame(tick); });
+        }
+        requestAnimationFrame(tick);
+      })
+      .catch(function (error) {
+        status.textContent = 'Камера недоступна: ' + error.message +
+          '. Нужен https:// или localhost.';
+      });
+  });
+  if (stopButton) stopButton.addEventListener('click', stop);
+})();
+</script>
+"""
+
 #: Пункты бокового меню: ссылка, подпись, нужна ли роль администратора.
 SECTIONS: tuple[tuple[str, str, bool], ...] = (
     ("/search", "Поиск", False),
@@ -240,6 +389,7 @@ SECTIONS: tuple[tuple[str, str, bool], ...] = (
     ("/entity/printers", "Принтеры", False),
     ("/entity/monitors", "Мониторы", False),
     ("/entity/phones", "Телефоны", False),
+    ("/inventory", "Инвентаризация", False),
     ("/reports", "Отчёты", False),
 )
 #: Раздел «Справочники»: раскрывается в программе, здесь идёт подряд.
@@ -369,6 +519,7 @@ __all__ = [
     "REFERENCE_SECTIONS",
     "LAST_SECTIONS",
     "FILTER_SCRIPT",
+    "INVENTORY_SCRIPT",
     "Table",
     "card",
     "chip",

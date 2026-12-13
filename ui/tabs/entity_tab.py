@@ -54,7 +54,7 @@ from utils.fields import (
     entity_status_scope,
     status_options,
 )
-from utils.labels import write_labels
+from utils.labels import label_url, write_labels
 from utils.paths import app_dir
 from utils.timeutil import to_local_text
 from utils.validators import STATUS_LABELS
@@ -529,9 +529,14 @@ class EntityTab(QWidget):
         if not rows:
             QMessageBox.information(self, "Наклейки", "Нет строк для печати.")
             return
+        public_url = (
+            self.config.value("web", "public_url", "")
+            if self.config is not None else ""
+        )
         prepared = [
             {
                 "number": str(row.get(self.key_field, "")),
+                "url": label_url(public_url, str(row.get(self.key_field, ""))),
                 "title": str(row.get("name") or row.get("model") or ""),
                 "serial": f"S/N {row.get('serial_no')}" if row.get("serial_no") else "",
             }

@@ -218,28 +218,40 @@ class InventoryService:
             )
             return cursor.rowcount > 0
 
-    def mark_by_code(self, session_id: int, code: str,
-                     result: str = "ok") -> dict | None:
-        """Отмечает устройство по введённому или отсканированному номеру."""
+    def find_by_code(self, code: str) -> dict | None:
+        """Находит устройство по номеру (наклейка или QR): без отметки."""
         number = (code or "").strip().upper()
         if not number:
             return None
         for equipment_type, (table, label) in TABLES.items():
             row = self.db.query_one(
-                f"SELECT inventory_no, model FROM {table}"
+                f"SELECT inventory_no, model, cabinet, status FROM {table}"
                 " WHERE valid_to IS NULL AND UPPER(inventory_no) = ?",
                 (number,),
             )
             if row is None:
                 continue
-            self.mark(session_id, equipment_type, str(row["inventory_no"]), result)
             return {
                 "equipment_type": equipment_type,
                 "type_label": label,
                 "equipment_no": str(row["inventory_no"]),
                 "model": str(row["model"] or ""),
+                "cabinet": str(row["cabinet"] or ""),
+                "status": str(row["status"] or ""),
             }
         return None
+
+    def mark_by_code(self, session_id: int, code: str,
+                     result: str = "ok") -> dict | None:
+        """Отмечает устройство по введённому или отсканированному номеру."""
+        found = self.find_by_code(code)
+        if found is None:
+            return None
+        self.mark(
+            session_id, str(found["equipment_type"]),
+            str(found["equipment_no"]), result,
+        )
+        return found
 
     def totals(self, session_id: int) -> dict:
         """Итоги проверки: найдено, не найдено, лишнее."""

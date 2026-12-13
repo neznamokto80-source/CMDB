@@ -20,6 +20,7 @@ import threading
 import time
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 from fastapi import FastAPI, Request
 from fastapi.responses import (
@@ -32,13 +33,17 @@ from fastapi.responses import (
 from repositories.filter_state import FilterStateRepository
 from services import AppServices
 from services.auth_service import AuthService, check_password
+from services.inventory_service import RESULT_LABELS
 from services.report_service import REPORTS, REPORT_LABELS
+from utils.documents import inventory_protocol
 from utils.errors import CmdbError, StaleVersionError
+from utils.timeutil import to_local_text
 from utils.fields import FIELDS
 from utils.validators import STATUS_LABELS
 from web import forms
 from web.db import database_path, ensure_admin, open_database
 from web.ui import (
+    INVENTORY_SCRIPT,
     Table,
     card,
     chip,
@@ -296,25 +301,30 @@ def create_app(path: str | None = None) -> FastAPI:
     #  Вход
     # ------------------------------------------------------------------ #
     @application.get("/login", response_class=HTMLResponse)
-    def login_form(request: Request):
+    def login_form(request: Request, next: str = ""):
         if current_account(request) is not None:
             return RedirectResponse("/search", status_code=303)
-        return HTMLResponse(login_layout(_login_body()))
+        return HTMLResponse(login_layout(_login_body(next_url=next)))
 
     @application.post("/login")
     async def login(request: Request):
         form = await request.form()
         login_text = str(form.get("login") or "").strip().lower()
         password = str(form.get("password") or "")
+        next_url = str(form.get("next") or "")
         account = account_by_login(database, login_text)
         if account is None or not check_password(
             password, account["password_salt"], account["password_hash"]
         ):
             return HTMLResponse(
-                login_layout(_login_body("Неверный логин или пароль.")),
+                login_layout(_login_body("Неверный логин или пароль.",
+                                        next_url)),
                 status_code=401,
             )
-        response = RedirectResponse("/search", status_code=303)
+        response = RedirectResponse(
+            next_url if next_url.startswith("/") else "/search",
+            status_code=303,
+        )
         response.set_cookie(
             COOKIE_NAME, make_session(login_text), httponly=True,
             samesite="lax", max_age=SESSION_TTL,
@@ -746,6 +756,248 @@ def create_app(path: str | None = None) -> FastAPI:
                      "/reminders", "Гарантия, ТО и инвентаризация: сроки.")
 
     # ------------------------------------------------------------------ #
+    #  Инвентаризация
+    # ------------------------------------------------------------------ #
+    @application.get("/inventory", response_class=HTMLResponse)
+    def inventory_page(request: Request, session: int = 0, error: str = ""):
+        account = _login_or_none(request)
+        if account is None:
+            return _login_redirect()
+        service = services_for(request, account).inventory
+        sessions = service.sessions()
+        current = service.current()
+        session_id = int(session or 0)
+        if not session_id:
+            session_id = int(current["session_id"]) if current else (
+                int(sessions[0]["session_id"]) if sessions else 0
+            )
+        session_row = _session_row(database, session_id) if session_id else None
+        if session_row is None:
+            session_id = 0
+        items: list[dict] = []
+        totals = {"ok": 0, "missing": 0, "extra": 0, "total": 0}
+        checked: list[dict] = []
+        if session_id:
+            items = service.expected(session_id)
+            totals = service.totals(session_id)
+            checked = service.checked_rows(session_id)
+        body = (
+            _inventory_body(
+                session_row, sessions, items, totals, checked,
+                can_edit(account), error,
+            )
+            + INVENTORY_SCRIPT
+        )
+        return _page(
+            request, account, "Инвентаризация", body, "/inventory",
+            "Отметьте технику: найдите запись по номеру или QR-коду.",
+        )
+
+    @application.post("/inventory/start")
+    async def inventory_start(request: Request):
+        account = _login_or_none(request)
+        if account is None:
+            return _login_redirect()
+        if not can_edit(account):
+            return _denied(account)
+        form = await request.form()
+        title = str(form.get("title") or "Инвентаризация")
+        scope = str(form.get("scope") or "")
+        next_url = str(form.get("next") or "").strip()
+        try:
+            session_id = services_for(request, account).inventory.start(
+                title, scope
+            )
+        except CmdbError as exc:
+            return RedirectResponse(
+                f"/inventory?error={exc}", status_code=303
+            )
+        if next_url.startswith("/i/"):
+            return RedirectResponse(next_url, status_code=303)
+        return RedirectResponse(
+            f"/inventory?session={session_id}", status_code=303
+        )
+
+    @application.get("/inventory/{session_id}", response_class=HTMLResponse)
+    def inventory_session(request: Request, session_id: int):
+        return RedirectResponse(f"/inventory?session={session_id}",
+                                status_code=303)
+
+    @application.post("/inventory/{session_id}/close")
+    def inventory_close(request: Request, session_id: int):
+        account = _login_or_none(request)
+        if account is None:
+            return _login_redirect()
+        if not can_edit(account):
+            return _denied(account)
+        try:
+            services_for(request, account).inventory.close(int(session_id))
+        except CmdbError as exc:
+            return RedirectResponse(
+                f"/inventory?session={session_id}&error={exc}", status_code=303
+            )
+        return RedirectResponse(f"/inventory?session={session_id}",
+                                status_code=303)
+
+    @application.post("/inventory/{session_id}/mark")
+    async def inventory_mark(request: Request, session_id: int):
+        account = _login_or_none(request)
+        if account is None:
+            return _login_redirect()
+        if not can_edit(account):
+            return _denied(account)
+        form = await request.form()
+        service = services_for(request, account).inventory
+        try:
+            service.mark(
+                int(session_id),
+                str(form.get("equipment_type") or ""),
+                str(form.get("equipment_no") or ""),
+                str(form.get("result") or "ok"),
+            )
+        except CmdbError as exc:
+            return RedirectResponse(
+                f"/inventory?session={session_id}&error={exc}", status_code=303
+            )
+        return RedirectResponse(f"/inventory?session={session_id}",
+                                status_code=303)
+
+    @application.post("/inventory/{session_id}/scan")
+    async def inventory_scan(request: Request, session_id: int):
+        account = _login_or_none(request)
+        if account is None:
+            return _login_redirect()
+        if not can_edit(account):
+            return _denied(account)
+        form = await request.form()
+        code = str(form.get("code") or "")
+        service = services_for(request, account).inventory
+        found = service.mark_by_code(int(session_id), code)
+        if found is None:
+            message = f"Номер «{code}» не найден. Отметьте его как лишнее."
+            return RedirectResponse(
+                f"/inventory?session={session_id}&error={message}",
+                status_code=303,
+            )
+        return RedirectResponse(f"/inventory?session={session_id}",
+                                status_code=303)
+
+    @application.post("/inventory/{session_id}/unmark")
+    async def inventory_unmark(request: Request, session_id: int):
+        account = _login_or_none(request)
+        if account is None:
+            return _login_redirect()
+        if not can_edit(account):
+            return _denied(account)
+        form = await request.form()
+        services_for(request, account).inventory.unmark(
+            int(session_id),
+            str(form.get("equipment_type") or ""),
+            str(form.get("equipment_no") or ""),
+        )
+        return RedirectResponse(f"/inventory?session={session_id}",
+                                status_code=303)
+
+    @application.get("/inventory/{session_id}/protocol",
+                     response_class=HTMLResponse)
+    def inventory_protocol_page(request: Request, session_id: int):
+        account = _login_or_none(request)
+        if account is None:
+            return _login_redirect()
+        session_row = _session_row(database, int(session_id))
+        if session_row is None:
+            return HTMLResponse("Проверка не найдена", status_code=404)
+        service = services_for(request, account).inventory
+        return HTMLResponse(inventory_protocol(
+            str(session_row["title"]),
+            to_local_text(str(session_row["started_at"] or "")),
+            service.checked_rows(int(session_id)),
+            service.totals(int(session_id)),
+        ))
+
+    @application.get("/i/{code}", response_class=HTMLResponse)
+    def item_page(request: Request, code: str, done: str = "",
+                  error: str = ""):
+        account = _login_or_none(request)
+        if account is None:
+            return RedirectResponse(
+                f"/login?next=/i/{code}", status_code=303
+            )
+        service = services_for(request, account).inventory
+        found = service.find_by_code(code)
+        if found is None:
+            return HTMLResponse(
+                layout(
+                    "Номер не найден", account,
+                    error_block(f"Номер «{code}» не найден среди техники.")
+                    + "<p class='actions'><a class='btn btn-ghost' "
+                    "href='/inventory'>К инвентаризации</a></p>",
+                ),
+                status_code=404,
+            )
+        current = service.current()
+        mark_label = ""
+        if current is not None:
+            mark = database.query_one(
+                "SELECT result, checked_at FROM inventory_checks"
+                " WHERE session_id = ? AND equipment_type = ?"
+                " AND equipment_no = ?",
+                (int(current["session_id"]), str(found["equipment_type"]),
+                 str(found["equipment_no"])),
+            )
+            if mark is not None:
+                mark_label = RESULT_LABELS.get(str(mark["result"]), "")
+        body = _item_body(
+            found, current, can_edit(account), done, error, mark_label,
+        ) + INVENTORY_SCRIPT
+        return _page(
+            request, account,
+            f"{found['type_label']} {found['equipment_no']}",
+            body, "/inventory", "Отметьте запись: найдено или не найдено.",
+        )
+
+    @application.post("/i/{code}/mark")
+    async def item_mark(request: Request, code: str):
+        account = _login_or_none(request)
+        if account is None:
+            return RedirectResponse(
+                f"/login?next=/i/{code}", status_code=303
+            )
+        if not can_edit(account):
+            return _denied(account)
+        form = await request.form()
+        result = str(form.get("result") or "ok")
+        service = services_for(request, account).inventory
+        current = service.current()
+        if current is None:
+            return RedirectResponse(
+                f"/i/{code}?error=Сначала откройте проверку", status_code=303
+            )
+        found = service.mark_by_code(
+            int(current["session_id"]), code, result
+        )
+        if found is None:
+            return RedirectResponse(f"/i/{code}?error=Номер не найден",
+                                    status_code=303)
+        return RedirectResponse(f"/i/{code}?done=1", status_code=303)
+
+    @application.post("/i/{code}/start")
+    async def item_start(request: Request, code: str):
+        account = _login_or_none(request)
+        if account is None:
+            return RedirectResponse(
+                f"/login?next=/i/{code}", status_code=303
+            )
+        if not can_edit(account):
+            return _denied(account)
+        form = await request.form()
+        services_for(request, account).inventory.start(
+            str(form.get("title") or f"Инвентаризация {code}"),
+            str(form.get("scope") or ""),
+        )
+        return RedirectResponse(f"/i/{code}", status_code=303)
+
+    # ------------------------------------------------------------------ #
     #  Программы и лицензии
     # ------------------------------------------------------------------ #
     @application.get("/software", response_class=HTMLResponse)
@@ -1091,12 +1343,14 @@ def create_app(path: str | None = None) -> FastAPI:
 # --------------------------------------------------------------------- #
 #  Данные страниц
 # --------------------------------------------------------------------- #
-def _login_body(error: str = "") -> str:
+def _login_body(error: str = "", next_url: str = "") -> str:
     return (
         "<div class='login'><h1>Вход в CMDB</h1>"
         + error_block(error)
         + "<form method='post' action='/login'>"
-        "<label>Логин</label><input name='login' autofocus>"
+        + (f"<input type='hidden' name='next' value='{esc(next_url)}'>"
+           if next_url else "")
+        + "<label>Логин</label><input name='login' autofocus>"
         "<label>Пароль</label><input name='password' type='password'>"
         "<div class='actions'><button class='btn btn-primary' "
         "style='width:100%'>Войти</button></div></form>"
@@ -1341,6 +1595,227 @@ def _size(value) -> str:
     if size < 1024 * 1024:
         return f"{size / 1024:.0f} КБ"
     return f"{size / (1024 * 1024):.1f} МБ"
+
+
+def _session_row(database, session_id: int) -> dict | None:
+    """Одна проверка по номеру."""
+    if not int(session_id or 0):
+        return None
+    row = database.query_one(
+        "SELECT session_id, title, scope, started_at, closed_at, created_by"
+        " FROM inventory_sessions WHERE session_id = ?",
+        (int(session_id),),
+    )
+    return dict(row) if row else None
+
+
+def _inventory_body(session_row, sessions: list[dict], items: list[dict],
+                    totals: dict, checked: list[dict], editable: bool,
+                    error: str = "") -> str:
+    """Раздел «Инвентаризация»: проверка, отметки и итоги."""
+    parts = [error_block(error)]
+    session_id = int(session_row["session_id"]) if session_row else 0
+    active = bool(session_row) and not session_row.get("closed_at")
+
+    if session_row is not None:
+        started = to_local_text(str(session_row.get("started_at") or ""))
+        state = chip("идёт", "ok") if active else chip("закрыта")
+        scope = str(session_row.get("scope") or "")
+        actions = (
+            f"<p class='actions'>"
+            f"<a class='btn btn-ghost' href='/inventory/{session_id}/protocol'"
+            " target='_blank'>Протокол</a>"
+        )
+        if active and editable:
+            actions += (
+                f"<form method='post' action='/inventory/{session_id}/close'"
+                " onsubmit=\"return confirm('Закрыть проверку? Отметки "
+                "сохранятся.')\">"
+                "<button class='btn btn-ghost'>Закрыть проверку</button></form>"
+            )
+        actions += "</p>"
+        parts.append(card(
+            f"Проверка #{session_id} {state}",
+            f"<p><b>{esc(session_row.get('title'))}</b></p>"
+            f"<p class='muted'>Начата: {esc(started)}"
+            + (f" · область: {esc(scope)}" if scope else "")
+            + f"</p>{actions}",
+        ))
+
+    if editable:
+        parts.append(
+            "<details class='panel' open><summary>"
+            "<span class='title'>Новая проверка</span>"
+            "<span class='toggle-hint'></span></summary>"
+            "<form method='post' action='/inventory/start'>"
+            "<div class='grid'>"
+            "<div><label>Название</label>"
+            "<input name='title' value='Инвентаризация'></div>"
+            "<div><label>Область: «cabinet:101» или код РМ. Пусто — вся "
+            "база</label><input name='scope'></div></div>"
+            "<div class='actions'><button class='btn btn-primary'>"
+            "Открыть проверку</button></div></form></details>"
+        )
+
+    if session_id and active and editable:
+        parts.append(
+            "<div class='panel'><div class='title'>Отметить по номеру или "
+            "QR-коду</div>"
+            f"<form id='scan-form' method='post' "
+            f"action='/inventory/{session_id}/scan' class='actions offline-queue'>"
+            "<input id='scan-code' name='code' autofocus "
+            "placeholder='Номер или QR-код' style='max-width:340px'>"
+            "<button class='btn btn-primary'>Найдено</button>"
+            "<button type='button' class='btn btn-ghost' id='scan-open'>"
+            "Сканер камерой</button></form>"
+            "<div id='scanner' class='scanner'>"
+            "<video id='scan-video' playsinline muted></video>"
+            "<p id='scan-status' class='muted'></p>"
+            "<button type='button' id='scan-stop' class='btn btn-ghost'>"
+            "Остановить камеру</button></div>"
+            "<p id='queue-note' class='queue-note' hidden></p>"
+            "<p class='muted'>Камера работает по https:// или на localhost. "
+            "Нет сети — отметки ждут в браузере.</p></div>"
+        )
+
+    if session_row is not None:
+        parts.append(card(
+            "Итоги",
+            f"<p>В списке: <b>{len(items)}</b> · Найдено: "
+            f"<b>{totals.get('ok', 0)}</b> · Не найдено: "
+            f"<b>{totals.get('missing', 0)}</b> · Лишнее: "
+            f"<b>{totals.get('extra', 0)}</b> · Отмечено: "
+            f"<b>{totals.get('total', 0)}</b></p>",
+        ))
+
+    if session_id and items:
+        rows = []
+        for item in items:
+            mark = str(item.get("result_label") or "—")
+            cells = [
+                esc(mark),
+                esc(item.get("type_label")),
+                f"<a href='/i/{quote(str(item.get('inventory_no')), safe='')}'>"
+                f"{esc(item.get('inventory_no'))}</a>",
+                esc(item.get("model")),
+                esc(item.get("cabinet")),
+                esc(item.get("workplace_code")),
+            ]
+            if active and editable:
+                base = (
+                    f"<form method='post' action='/inventory/{session_id}/mark'"
+                    " class='actions offline-queue'>"
+                    f"<input type='hidden' name='equipment_type' "
+                    f"value='{esc(item.get('equipment_type'))}'>"
+                    f"<input type='hidden' name='equipment_no' "
+                    f"value='{esc(item.get('inventory_no'))}'>"
+                )
+                cells.append(
+                    base + "<button class='btn btn-ghost' name='result' "
+                    "value='ok'>Найдено</button>"
+                    "<button class='btn btn-ghost' name='result' "
+                    "value='missing'>Нет</button>"
+                    "<button class='btn btn-ghost' name='result' "
+                    "value='extra'>Лишнее</button></form>"
+                )
+            rows.append(cells)
+        columns = ["Отметка", "Тип", "Номер", "Модель", "Кабинет", "РМ"]
+        if active and editable:
+            columns.append("")
+        parts.append(render_table(Table(
+            columns, rows, foot=f"Техника проверки: {len(items)}."
+        )))
+
+    if checked:
+        checked_rows = [
+            [
+                esc(item.get("result_label")),
+                esc(item.get("type_label")),
+                esc(item.get("equipment_no")),
+                esc(item.get("workplace_code")),
+                esc(to_local_text(str(item.get("checked_at") or ""))),
+                esc(item.get("checked_by")),
+            ]
+            for item in checked
+        ]
+        parts.append("<h2>Отметки</h2>"
+                     + render_table(Table(
+                         ["Отметка", "Тип", "Номер", "РМ", "Когда", "Кто"],
+                         checked_rows, foot=f"Отмечено: {len(checked)}.")))
+
+    if sessions:
+        session_rows = [
+            [
+                f"<a href='/inventory?session={item['session_id']}'>"
+                f"{esc(item['session_id'])}</a>",
+                esc(item.get("title")),
+                esc(to_local_text(str(item.get("started_at") or ""))),
+                esc(to_local_text(str(item.get("closed_at") or "")))
+                if item.get("closed_at") else chip("идёт", "ok"),
+                esc(item.get("checked")),
+            ]
+            for item in sessions
+        ]
+        parts.append("<h2>Проверки</h2>"
+                     + render_table(Table(
+                         ["№", "Название", "Начата", "Закрыта", "Отмечено"],
+                         session_rows, foot=f"Проверок: {len(sessions)}.")))
+    return "".join(parts)
+
+
+def _item_body(found: dict, current: dict | None, editable: bool,
+               done: str = "", error: str = "",
+               mark_label: str = "") -> str:
+    """Страница отметки одной единицы: /i/{code}."""
+    code = str(found.get("equipment_no") or "")
+    status = str(found.get("status") or "")
+    info = (
+        f"<p><b>{esc(found.get('type_label'))} {esc(code)}</b></p>"
+        f"<p>{esc(found.get('model'))}</p>"
+        f"<p class='muted'>Кабинет: {esc(found.get('cabinet') or '—')}"
+        f" · Статус: {esc(STATUS_LABELS.get(status, status) or '—')}</p>"
+    )
+    parts = [error_block(error)]
+    if done or mark_label:
+        text = f"Уже отмечено: {mark_label}" if mark_label else "Отметка сохранена"
+        parts.append(chip(text, "ok"))
+    parts.append(card("Запись", info))
+    if current is None:
+        parts.append(card(
+            "Инвентаризация не открыта",
+            "<p>Идёт ли инвентаризация? Откройте проверку и отметьте "
+            "запись.</p>"
+            + (f"<form method='post' action='/i/{quote(code, safe='')}/start'>"
+               "<div class='grid'><div><label>Название</label>"
+               "<input name='title' value='Инвентаризация'></div>"
+               "<div><label>Область: кабинет (cabinet:101) или код РМ. "
+               "Пусто — вся база</label><input name='scope'></div></div>"
+               "<div class='actions'><button class='btn btn-primary'>"
+               "Открыть проверку</button></div></form>"
+               if editable else
+               "<p class='muted'>Роль «просмотр» не может открыть проверку.</p>"),
+        ))
+    else:
+        session_id = int(current["session_id"])
+        parts.append(card(
+            f"Проверка #{session_id}: {current.get('title')}",
+            (f"<div class='mark-big'>"
+             f"<form method='post' class='offline-queue' "
+             f"action='/i/{quote(code, safe='')}/mark'>"
+             "<input type='hidden' name='result' value='ok'>"
+             "<button class='btn btn-primary'>Найдено</button></form>"
+             f"<form method='post' class='offline-queue' "
+             f"action='/i/{quote(code, safe='')}/mark'>"
+             "<input type='hidden' name='result' value='missing'>"
+             "<button class='btn btn-danger'>Не найдено</button></form>"
+             "</div>"
+             if editable else
+             "<p class='muted'>Роль «просмотр» только смотрит данные.</p>")
+            + f"<p class='actions'><a class='btn btn-ghost' "
+            f"href='/inventory?session={session_id}'>К проверке</a></p>"
+            + "<p id='queue-note' class='queue-note' hidden></p>",
+        ))
+    return "".join(parts)
 
 
 class _Server:

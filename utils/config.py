@@ -53,6 +53,11 @@ DEFAULTS: dict = {
         "table_limit": 500,
         "show_welcome": True,
     },
+    # Веб-версия: адрес для QR-кодов на наклейках. Пусто — писать только
+    # номер. Пример: http://192.168.1.10:8000
+    "web": {
+        "public_url": "",
+    },
     "export": {
         "dir": "exports",
         "csv_delimiter": ";",
