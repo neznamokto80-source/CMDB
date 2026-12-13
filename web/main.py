@@ -29,6 +29,7 @@ from fastapi.responses import (
     RedirectResponse,
 )
 
+from repositories.filter_state import FilterStateRepository
 from services import AppServices
 from services.auth_service import AuthService, check_password
 from services.report_service import REPORTS, REPORT_LABELS
@@ -266,14 +267,15 @@ def create_app(path: str | None = None) -> FastAPI:
 
     @application.post("/api/server/stop")
     async def server_stop(request: Request):
-        """Останавливает сервер: кнопкой из программы или запросом с ключом."""
-        account = current_account(request)
+        """Останавливает сервер: только программа, по ключу."""
         token = ""
         try:
             token = str(request.headers.get("x-cmdb-token") or "")
         except Exception:  # noqa: BLE001 - заголовка может не быть
             token = ""
-        allowed = (account is not None and account.get("role") == "admin") or (
+        # Останавливает сервер только программа: она присылает ключ.
+        # Из браузера остановка недоступна даже администратору.
+        allowed = bool(
             ADMIN_TOKEN and token and hmac.compare_digest(token, ADMIN_TOKEN)
         )
         if not allowed:
@@ -383,6 +385,17 @@ def create_app(path: str | None = None) -> FastAPI:
         if entity not in FIELDS:
             return HTMLResponse("Раздел не найден", status_code=404)
         values = forms.filter_values(request.query_params)
+        # Условия помнятся в базе: раздел плюс логин.
+        state = FilterStateRepository(database)
+        login = str(account.get("login") or "")
+        reset = str(request.query_params.get("reset") or "") in ("1", "true")
+        if reset:
+            state.clear(entity, login)
+            values = {}
+        elif values:
+            state.save(entity, login, values)
+        else:
+            values = state.get(entity, login)
         rows = _entity_rows(database, account, entity, values)
         return _page(
             request, account, forms.entity_label(entity) + "ы",
@@ -1047,12 +1060,11 @@ def create_app(path: str | None = None) -> FastAPI:
                  f"<p>Схема: v{esc(database.schema_version())}</p>"
                  f"<p class='muted'>{esc(counts)}</p>")
             + card("Запуск и остановка",
-                   "<p>Веб-версию запускает и останавливает программа: "
+                   "<p>Сервер запускает и останавливает только программа: "
                    "«Файл → Веб-сервер…». Там же запуск на другом "
                    "компьютере и кнопка «Открыть в браузере».</p>"
-                   "<form method='post' action='/api/server/stop'>"
-                   "<button class='btn btn-danger'>Остановить сервер</button>"
-                   "</form>")
+                   "<p class='muted'>Из браузера остановить сервер нельзя: "
+                   "все управление — из программы.</p>")
         )
         return _page(request, account, "Веб-сервер", body, "/server",
                      "Состояние сервера веб-версии.")
@@ -1202,7 +1214,7 @@ def _list_body(database, entity: str, rows: list[dict], values: dict,
                           forms.filter_fields(database, entity,
                                               department_scope(account),
                                               condition, tuple(params)),
-                          values)
+                          values, key=entity)
         + f"<p class='actions'>{actions}</p>"
         + render_table(Table(columns, table_rows,
                              foot=f"Строк: {len(rows)}. Фильтры ищут по "

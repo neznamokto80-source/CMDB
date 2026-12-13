@@ -120,7 +120,7 @@ def options_for(database, entity: str, item: Field,
     """
     if item.kind == "combo":
         return status_options(entity_status_scope(entity))
-    if item.kind == "date" or item.kind in ("int", "float"):
+    if item.kind == "date":
         return []
     if item.source == "users" or item.name in ("owner", "reserved_for"):
         return [(name, name) for name in _user_names(database, scope)]
@@ -194,19 +194,50 @@ def _datalist(choice: Choice) -> str:
     )
 
 
+def _combo(choice: Choice, text: str) -> str:
+    """Поле со списком значений и вводом, как фильтр в Excel.
+
+    Список раскрывается стрелкой; набранный текст сужает его по части
+    значения. Выбор пункта подставляет значение в поле.
+    """
+    pairs = list(choice.options)
+    shown = text
+    for value, label in pairs:
+        if value == text:
+            shown = label
+            break
+    items = "".join(
+        f"<div class='combo-item' role='option' data-value='{esc(value)}'"
+        f" data-label='{esc(label)}'>{esc(label)}</div>"
+        for value, label in pairs
+    )
+    if not items:
+        items = "<div class='combo-empty'>Нет значений</div>"
+    return (
+        "<div class='combo'>"
+        f"<input id='{_input_id(choice.name)}' name='f_{esc(choice.name)}'"
+        f" value='{esc(shown)}' autocomplete='off' spellcheck='false'>"
+        "<button type='button' class='combo-arrow' aria-label='Список значений'"
+        " title='Список значений'>▾</button>"
+        f"<div class='combo-list' role='listbox' hidden>{items}</div>"
+        "</div>"
+    )
+
+
 def filter_html(action: str, choices: list[Choice], values: dict,
-                hidden: dict | None = None) -> str:
-    """Карточка фильтров: поля со списками и кнопки."""
+                hidden: dict | None = None, key: str = "") -> str:
+    """Карточка фильтров: поля со списками и кнопки.
+
+    Панель сворачивается кликом по заголовку, как в программе. Состояние
+    хранится в браузере, поэтому свёрнутая панель остаётся свёрнутой.
+    """
     inputs = []
     for choice in choices:
         text = str(values.get(choice.name) or "")
         inputs.append(
             "<div>"
             f"<label for='{_input_id(choice.name)}'>{esc(choice.label)}</label>"
-            f"<input id='{_input_id(choice.name)}' name='f_{esc(choice.name)}'"
-            f" value='{esc(text)}' list='list_{esc(choice.name)}'"
-            " autocomplete='off'>"
-            f"{_datalist(choice)}"
+            f"{_combo(choice, text)}"
             "</div>"
         )
     extra = "".join(
@@ -214,13 +245,15 @@ def filter_html(action: str, choices: list[Choice], values: dict,
         for name, value in (hidden or {}).items()
     )
     return (
+        f"<details class='panel' data-key='{esc(key)}'>"
+        "<summary><span class='title'>Фильтры</span>"
+        "<span class='toggle-hint'>Свернуть</span></summary>"
         "<form method='get' action='" + esc(action) + "'>"
         + extra
-        + "<div class='panel'><div class='title'>Фильтры</div>"
-        "<div class='filters'>" + "".join(inputs) + "</div>"
+        + "<div class='filters'>" + "".join(inputs) + "</div>"
         "<div class='actions'><button class='btn btn-primary'>Показать</button>"
-        f"<a class='btn btn-ghost' href='{esc(action)}'>Сбросить</a></div>"
-        "</div></form>"
+        f"<a class='btn btn-ghost' href='{esc(action)}?reset=1'>Сбросить</a></div>"
+        "</form></details>"
     )
 
 

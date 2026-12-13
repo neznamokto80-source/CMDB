@@ -81,6 +81,8 @@ class EntityTab(QWidget):
         self.model: DictTableModel = self.create_model()
         self.proxy = QSortFilterProxyModel(self)
         self._build_ui()
+        # Условия прошлого поиска по этому разделу: они хранятся в базе.
+        self._restore_filters()
         self.refresh()
 
     # ------------------------------------------------------------------ #
@@ -98,6 +100,7 @@ class EntityTab(QWidget):
         # Поиск по полям: своё выпадающее поле на каждое поле раздела.
         self.filters = FilterPanel(self.fields, self._filter_options)
         self.filters.filtersChanged.connect(self.refresh)
+        self.filters.filtersChanged.connect(self._remember_filters)
         root.addWidget(self.filters)
 
         refresh_button = QPushButton("Обновить")
@@ -278,6 +281,30 @@ class EntityTab(QWidget):
     def focus_search(self) -> None:
         """Ctrl+F: фокус на первом поле фильтра."""
         self.filters.focus_first()
+
+    def _restore_filters(self) -> None:
+        """Возвращает условия прошлого поиска по этому разделу.
+
+        Условия лежат в таблице filter_state: раздел плюс логин. Поэтому их
+        видят и программа, и веб-версия.
+        """
+        try:
+            values = self.services.filter_state.get(
+                self.ENTITY, self.services.user
+            )
+        except Exception:  # noqa: BLE001 - память фильтров не ломает раздел
+            return
+        if values:
+            self.filters.set_values(values)
+
+    def _remember_filters(self) -> None:
+        """Запоминает условия поиска в базе."""
+        try:
+            self.services.filter_state.save(
+                self.ENTITY, self.services.user, self.filters.values()
+            )
+        except Exception:  # noqa: BLE001 - поиск работает и без памяти
+            pass
 
     def refresh(self) -> None:
         """Перечитывает таблицу с учётом фильтра по полям."""

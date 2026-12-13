@@ -19,6 +19,7 @@
 Версия 11 — старые справочники по сущностям (dict_<сущность>_<поле>,
 `dictionaries`, `attribute_values`) удаляются: значения живут в общих
 таблицах attr_<код> без привязки к типу устройства.
+Версия 16 — память фильтров: последние условия поиска по разделу и логину.
 
 Каждый шаг — либо SQL-текст, либо функция(conn). Функции нужны там, где
 решение зависит от состояния БД: добавить колонку только при её отсутствии,
@@ -32,7 +33,7 @@ from typing import Callable
 
 logger = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 15
+SCHEMA_VERSION = 16
 
 
 def current_version(conn: sqlite3.Connection) -> int:
@@ -995,6 +996,23 @@ def _migrate_v15(conn: sqlite3.Connection) -> None:
     logger.info("Миграция v15: таблицы учётных записей, вложений и лицензий")
 
 
+_SCHEMA_V16_FILTER_STATE = """
+CREATE TABLE IF NOT EXISTS filter_state (
+    entity      TEXT NOT NULL,
+    login       TEXT NOT NULL,
+    values_json TEXT NOT NULL DEFAULT '{}',
+    updated_at  TEXT NOT NULL,
+    PRIMARY KEY (entity, login)
+);
+"""
+
+
+def _migrate_v16(conn: sqlite3.Connection) -> None:
+    """Память фильтров: последние условия поиска по разделу и логину."""
+    conn.executescript(_SCHEMA_V16_FILTER_STATE)
+    logger.info("Миграция v16: таблица filter_state")
+
+
 MIGRATIONS: dict[int, str | Callable[[sqlite3.Connection], None]] = {
     2: _migrate_v2,
     3: _SCHEMA_V3_STATUSES,
@@ -1010,6 +1028,7 @@ MIGRATIONS: dict[int, str | Callable[[sqlite3.Connection], None]] = {
     13: _migrate_v13,
     14: _migrate_v14,
     15: _migrate_v15,
+    16: _migrate_v16,
 }
 
 

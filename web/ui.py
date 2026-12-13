@@ -55,6 +55,16 @@ h2 {{ font-size: 14px; font-weight: 600; color: {ACCENT}; margin: 18px 0 8px;
 .panel .title {{ color: {ACCENT}; font-weight: 600; font-size: 12px;
                  letter-spacing: 1px; text-transform: uppercase;
                  margin-bottom: 10px; }}
+/* Фильтры сворачиваются, как в программе. */
+details.panel > summary {{ list-style: none; display: flex; align-items: center;
+    cursor: pointer; margin-bottom: 10px; }}
+details.panel > summary::-webkit-details-marker {{ display: none; }}
+details.panel > summary .title {{ margin-bottom: 0; }}
+details.panel > summary .toggle-hint {{ margin-left: auto; color: {HINT};
+    font-size: 11px; }}
+details.panel > summary:hover .toggle-hint {{ color: {ACCENT}; }}
+details.panel[open] > summary {{ margin-bottom: 10px; }}
+details.panel:not([open]) {{ padding-bottom: 6px; }}
 .filters {{ display: grid; gap: 8px 12px;
             grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); }}
 .filters label {{ display: block; color: {HINT}; font-size: 11px;
@@ -66,6 +76,23 @@ input, select, textarea {{ background: {SURFACE}; color: {TEXT};
 input:focus, select:focus, textarea:focus {{ border-color: {ACCENT};
     outline: none; }}
 input[type=checkbox] {{ width: auto; }}
+/* Поле со списком: ввод сужает список, как фильтр в Excel. */
+.combo {{ position: relative; }}
+.combo input {{ padding-right: 34px; }}
+.combo-arrow {{ position: absolute; right: 1px; top: 1px; bottom: 1px;
+    width: 30px; padding: 0; border: 0; border-left: 1px solid {BORDER};
+    border-radius: 0 6px 6px 0; background: {BG_DEEP};
+    color: {HINT}; cursor: pointer; font-size: 11px; }}
+.combo-arrow:hover {{ color: {ACCENT}; }}
+.combo-list {{ position: absolute; z-index: 30; left: 0; right: 0;
+    top: calc(100% + 2px); max-height: 250px; overflow-y: auto;
+    background: {BG_DEEP}; border: 1px solid {BORDER}; border-radius: 6px;
+    box-shadow: 0 8px 18px rgba(0,0,0,.45); }}
+.combo-item {{ padding: 7px 10px; cursor: pointer; color: {TEXT};
+    font-size: 13px; }}
+.combo-item:hover, .combo-item.active {{ background: {SURFACE};
+    color: {ACCENT}; }}
+.combo-empty {{ padding: 7px 10px; color: {MUTED}; font-size: 12px; }}
 .btn {{ display: inline-block; border: 0; border-radius: 6px;
         padding: 8px 14px; font-size: 13px; font-family: inherit;
         background: {SURFACE}; color: {TEXT}; cursor: pointer;
@@ -105,6 +132,103 @@ td.number, th.number {{ text-align: right; }}
 .login h1 {{ text-align: center; }}
 .login .hint {{ color: {HINT}; font-size: 12px; margin-top: 12px; }}
 .muted {{ color: {MUTED}; }}
+"""
+
+#: Свёрнутые фильтры остаются свёрнутыми при переходах: состояние в браузере.
+FILTER_SCRIPT = """
+<script>
+(function () {
+  document.querySelectorAll('details.panel[data-key]').forEach(function (box) {
+    var key = 'cmdb_filters_' + box.dataset.key;
+    var hint = box.querySelector('.toggle-hint');
+    function label() {
+      if (hint) hint.textContent = box.open ? 'Свернуть' : 'Развернуть';
+    }
+    // По умолчанию фильтры скрыты; открытыми их оставил сам пользователь.
+    try {
+      box.open = window.localStorage.getItem(key) === 'open';
+    } catch (error) {
+      box.open = false;
+    }
+    label();
+    box.addEventListener('toggle', function () {
+      label();
+      try {
+        window.localStorage.setItem(key, box.open ? 'open' : 'closed');
+      } catch (error) {}
+    });
+  });
+
+  // Поле со списком: набрали часть текста — в списке остались подходящие.
+  document.querySelectorAll('.combo').forEach(function (wrap) {
+    var input = wrap.querySelector('input');
+    var arrow = wrap.querySelector('.combo-arrow');
+    var list = wrap.querySelector('.combo-list');
+    if (!input || !arrow || !list) return;
+    var items = Array.prototype.slice.call(list.querySelectorAll('.combo-item'));
+    var empty = list.querySelector('.combo-empty');
+
+    function visibleItems() {
+      return items.filter(function (item) { return !item.hidden; });
+    }
+
+    function applyFilter() {
+      var query = input.value.trim().toLowerCase();
+      var shown = 0;
+      items.forEach(function (item) {
+        var text = (item.dataset.label || item.textContent).toLowerCase();
+        var match = !query || text.indexOf(query) >= 0;
+        item.hidden = !match;
+        if (match) shown += 1;
+      });
+      if (empty) empty.hidden = shown > 0;
+    }
+
+    function open() {
+      document.querySelectorAll('.combo-list').forEach(function (other) {
+        if (other !== list) other.hidden = true;
+      });
+      applyFilter();
+      list.hidden = false;
+    }
+
+    function close() {
+      list.hidden = true;
+      items.forEach(function (item) { item.classList.remove('active'); });
+    }
+
+    arrow.addEventListener('click', function (event) {
+      event.preventDefault();
+      if (list.hidden) { open(); } else { close(); }
+      input.focus();
+    });
+
+    input.addEventListener('input', function () { open(); });
+    input.addEventListener('focus', function () { open(); });
+    input.addEventListener('keydown', function (event) {
+      if (event.key === 'Escape') { close(); return; }
+      if (event.key === 'ArrowDown') {
+        event.preventDefault(); open();
+        var first = visibleItems()[0];
+        if (first) first.classList.add('active');
+      }
+    });
+
+    items.forEach(function (item) {
+      item.addEventListener('mousedown', function (event) {
+        event.preventDefault();
+        input.value = item.dataset.value || item.textContent.trim();
+        close();
+        input.dispatchEvent(new Event('change', { bubbles: true }));
+      });
+    });
+
+    document.addEventListener('click', function (event) {
+      if (!wrap.contains(event.target)) close();
+    });
+  });
+})();
+</script>
 """
 
 #: Пункты бокового меню: ссылка, подпись, нужна ли роль администратора.
@@ -164,8 +288,6 @@ def layout(title: str, account: dict | None, body: str, active: str = "",
         scope = f" · {account.get('department')}" if account.get("department") else ""
         topbar = (
             "<div class='topbar'><span class='brand'>CMDB</span>"
-            f"<span class='muted'>база приложения: {esc(account.get('db_label', 'SQLite'))}"
-            "</span>"
             f"<span class='who'>{esc(account.get('login'))} "
             f"({esc(account.get('role'))}{esc(scope)})</span>"
             "<form method='post' action='/logout'>"
@@ -178,7 +300,7 @@ def layout(title: str, account: dict | None, body: str, active: str = "",
         f"<div class='shell'>{sidebar}<div class='content'>"
         f"{topbar}<h1>{esc(title)}</h1>"
         + (f"<p class='subtitle'>{subtitle}</p>" if subtitle else "")
-        + f"{body}</div></div></body></html>"
+        + f"{body}</div></div>{FILTER_SCRIPT}</body></html>"
     )
 
 
@@ -246,6 +368,7 @@ __all__ = [
     "SECTIONS",
     "REFERENCE_SECTIONS",
     "LAST_SECTIONS",
+    "FILTER_SCRIPT",
     "Table",
     "card",
     "chip",

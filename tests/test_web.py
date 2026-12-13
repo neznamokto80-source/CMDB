@@ -93,13 +93,67 @@ def test_filters_have_value_lists(client, services):
                            "department": "Бухгалтерия"})
     services.users.create({"login": "user002", "fio": "Петров Пётр",
                            "department": "ИТ"})
-    services.computers.create({"inventory_no": "INV-1", "owner": "Иванов Иван"})
+    services.computers.create({"inventory_no": "INV-1", "owner": "Иванов Иван",
+                               "ram_gb": 16, "os": "Windows 11"})
     _admin(client)
     page = client.get("/entity/computers").text
-    assert "list_status" in page, "список статусов"
-    assert "list_owner" in page, "список ФИО"
+    assert "combo-arrow" in page, "выпадающий список у полей фильтра"
+    assert "combo-list" in page and "combo-item" in page
+    assert "data-value='active'" in page, "значения статусов в списке"
     assert "Иванов Иван" in page and "Петров Пётр" in page
-    assert "list_model" in page and "list_cabinet" in page
+    # Числовые поля тоже со списком: ОЗУ и ОС.
+    assert "data-value='16'" in page and "Windows 11" in page
+    # Поле заполнено кодом статуса, а человеку показывается подпись.
+    page = client.get("/entity/computers?f_status=active").text
+    assert "value='Активен'" in page
+
+
+def test_filters_are_collapsed_by_default(client, services):
+    """Фильтры по умолчанию скрыты, как в программе."""
+    _admin(client)
+    page = client.get("/entity/computers").text
+    assert "<details class='panel' data-key='computers'>" in page
+    assert "data-key='computers' open" not in page
+    assert "toggle-hint" in page and "Свернуть" in page
+    assert "cmdb_filters_" in page, "состояние панели запоминается"
+
+
+def test_filters_are_remembered_in_database(client, app, services):
+    """Условия поиска хранятся в таблице базы и возвращаются сами."""
+    services.computers.create({"inventory_no": "INV-R1", "status": "active"})
+    services.computers.create({"inventory_no": "INV-R2", "status": "repair"})
+    _admin(client)
+    client.get("/entity/computers?f_status=active")
+    saved = app.state.database.query(
+        "SELECT values_json FROM filter_state"
+        " WHERE entity = 'computers' AND login = 'admin'"
+    )
+    assert saved and "active" in str(saved[0][0])
+
+    page = client.get("/entity/computers").text
+    assert "value='Активен'" in page, "условие вернулось в поле"
+    assert ">INV-R1</a>" in page and ">INV-R2</a>" not in page
+
+
+def test_reset_clears_remembered_filters(client, app, services):
+    """«Сбросить» стирает сохранённые условия."""
+    services.computers.create({"inventory_no": "INV-R3", "status": "active"})
+    _admin(client)
+    client.get("/entity/computers?f_status=active")
+    page = client.get("/entity/computers?reset=1").text
+    assert "value='Активен'" not in page
+    left = app.state.database.query("SELECT COUNT(*) FROM filter_state")
+    assert int(left[0][0]) == 0
+
+
+def test_server_cannot_be_stopped_from_browser(client, services):
+    """Остановка веб-версии — только из программы, не из браузера."""
+    _admin(client)
+    page = client.get("/server").text
+    assert "Остановить сервер" not in page
+    assert "/api/server/stop" not in page
+    response = client.post("/api/server/stop")
+    assert response.status_code == 403
 
 
 def test_filter_matches_part_of_text(client, services):

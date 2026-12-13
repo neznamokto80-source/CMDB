@@ -1,17 +1,22 @@
 """
 Поиск по полям раздела.
 
-Для каждого поля сущности — выпадающий список. В текстовых полях можно и
-выбрать значение, и напечатать своё. Условия складываются: выбрали модель,
-затем процессор — в таблице остаются только записи, где совпало и то, и
-другое. Значения в списках зависят друг от друга: после выбора модели в
-остальных полях остаются только её значения. Пустое поле ничего не
-ограничивает.
+Для каждого поля сущности — выпадающий список со значениями из базы: статусы,
+ФИО, операционная система, ОЗУ и так далее. Список открывается стрелкой, а
+ввод сужает его по части текста, как фильтр в Excel: набрали «Ак» — в списке
+остались только подходящие значения.
 
-Список пересчитывается после паузы ввода и сразу после очистки поля, так что
-удаление значения возвращает записи. Панель свёрнута по умолчанию и
-разворачивается флажком; место отдаётся таблице — как у журнала в BO_API.
-Сквозной поиск по всем разделам — отдельный пункт меню слева «Поиск».
+Выбрать можно и значение из списка, и напечатать своё. Условия складываются:
+выбрали модель, затем процессор — в таблице остаются только записи, где
+совпало и то, и другое. Значения в списках зависят друг от друга: после
+выбора модели в остальных полях остаются только её значения. Пустое поле
+ничего не ограничивает.
+
+Список пересчитывается, когда поле покинули или выбрали значение, — во время
+ввода его не перестраиваем, иначе подсказки закрывались бы на каждой букве.
+Панель свёрнута по умолчанию и разворачивается флажком; место отдаётся
+таблице — как у журнала в BO_API. Сквозной поиск по всем разделам — отдельный
+пункт меню слева «Поиск».
 """
 from __future__ import annotations
 
@@ -21,6 +26,7 @@ from PyQt5.QtCore import QTimer, Qt, pyqtSignal
 from PyQt5.QtWidgets import (
     QCheckBox,
     QComboBox,
+    QCompleter,
     QGridLayout,
     QGroupBox,
     QHBoxLayout,
@@ -40,8 +46,25 @@ TYPING_DELAY = 400
 _UNLIMITED_HEIGHT = 16777215
 
 
+def setup_narrowing(combo: QComboBox) -> None:
+    """Включает сужение списка по части текста, как в Excel.
+
+    Completer ищет подстроку в любом месте подписи и показывает все
+    подходящие значения, а не только первые буквы.
+    """
+    completer = combo.completer()
+    if completer is None:
+        completer = QCompleter(combo.model(), combo)
+        combo.setCompleter(completer)
+    completer.setCaseSensitivity(Qt.CaseInsensitive)
+    # MatchContains — подстрока в любом месте подписи; PopupCompletion —
+    # показывать только подходящие значения. Unfiltered показал бы все.
+    completer.setFilterMode(Qt.MatchContains)
+    completer.setCompletionMode(QCompleter.PopupCompletion)
+
+
 class FilterPanel(QGroupBox):
-    """Поиск по полям сущности: одно выпадающее поле на каждое поле."""
+    """Поиск по полям сущности: выпадающее поле с вводом на каждое поле."""
 
     filtersChanged = pyqtSignal()
 
@@ -60,7 +83,7 @@ class FilterPanel(QGroupBox):
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
         self._timer.setInterval(TYPING_DELAY)
-        self._timer.timeout.connect(self._on_typing_stopped)
+        self._timer.timeout.connect(self._emit_changed)
 
         self._build_ui()
         self.reload_values()
@@ -106,19 +129,20 @@ class FilterPanel(QGroupBox):
             label = QLabel(field.label)
             combo = QComboBox(self)
             combo.setMinimumWidth(150)
-            if field.kind in ("combo", "reference"):
-                # Значения строгие: выбрать можно только из списка.
-                combo.setEditable(False)
-                combo.activated.connect(lambda _index: self._emit_changed())
-            else:
-                combo.setEditable(True)
-                combo.setInsertPolicy(QComboBox.NoInsert)
-                edit = combo.lineEdit()
-                edit.setPlaceholderText("любой")
-                edit.setClearButtonEnabled(True)
-                # Ввод и очистка кнопкой «×» пересчитывают список после паузы.
-                edit.textChanged.connect(lambda _text: self._timer.start())
-                edit.editingFinished.connect(self._on_typing_stopped)
+            # Все поля с вводом: можно выбрать значение или набрать своё.
+            combo.setEditable(True)
+            combo.setInsertPolicy(QComboBox.NoInsert)
+            setup_narrowing(combo)
+            edit = combo.lineEdit()
+            edit.setPlaceholderText("любой")
+            edit.setClearButtonEnabled(True)
+            edit.setToolTip(
+                "Начните вводить текст — список сузится. Пустое поле "
+                "ничего не ограничивает."
+            )
+            edit.textChanged.connect(lambda _text: self._timer.start())
+            edit.editingFinished.connect(self._on_field_left)
+            combo.activated.connect(lambda _index: self._on_choice())
             self.combos[field.name] = combo
             grid.addWidget(label, row, pair * 2)
             grid.addWidget(combo, row, pair * 2 + 1)
@@ -182,7 +206,6 @@ class FilterPanel(QGroupBox):
         for field in self.fields:
             combo = self.combos[field.name]
             text = combo.currentText()
-            data = combo.currentData()
             others = {name: value for name, value in chosen.items()
                       if name != field.name}
             options = list(self.options_provider(field, others))
@@ -191,34 +214,44 @@ class FilterPanel(QGroupBox):
             if edit is not None:
                 edit.blockSignals(True)
             combo.clear()
-            if combo.isEditable():
-                for value, _label in options:
-                    combo.addItem(value, value)
-                combo.setEditText(text)
-            else:
-                combo.addItem("— любой —", "")
-                for value, label in options:
-                    combo.addItem(label, value)
-                index = combo.findData(data)
-                combo.setCurrentIndex(index if index >= 0 else 0)
+            for value, label in options:
+                combo.addItem(label, value)
+            combo.setEditText(text)
             if edit is not None:
                 edit.blockSignals(False)
             combo.blockSignals(False)
         self._last = self.values()
+
+    def _resolve(self, field: Field, text: str) -> str:
+        """Значение поля из введённого текста.
+
+        Подпись статуса показывается человеку, а в базу идёт код: «Активен» →
+        active. Если текст — часть подписи и подходит ровно одно значение,
+        берётся оно: так работает фильтр по мере ввода.
+        """
+        if not text:
+            return ""
+        combo = self.combos[field.name]
+        low = text.casefold()
+        pairs = [(combo.itemText(index), combo.itemData(index))
+                 for index in range(combo.count())]
+        for label, data in pairs:
+            if str(label).casefold() == low or str(data or "").casefold() == low:
+                return str(data or "")
+        partial = [data for label, data in pairs
+                   if low in str(label).casefold()]
+        if len(partial) == 1:
+            return str(partial[0] or "")
+        return text
 
     def values(self) -> dict[str, str]:
         """Выбранные значения по полям: {поле: значение}."""
         result: dict[str, str] = {}
         for field in self.fields:
             combo = self.combos[field.name]
-            if combo.isEditable():
-                text = combo.currentText().strip()
-                if text:
-                    result[field.name] = text
-            else:
-                data = str(combo.currentData() or "")
-                if data:
-                    result[field.name] = data
+            value = self._resolve(field, combo.currentText().strip())
+            if value:
+                result[field.name] = value
         return result
 
     def reset(self) -> None:
@@ -230,10 +263,7 @@ class FilterPanel(QGroupBox):
             combo.blockSignals(True)
             if edit is not None:
                 edit.blockSignals(True)
-            if combo.isEditable():
-                combo.setEditText("")
-            else:
-                combo.setCurrentIndex(0)
+            combo.setEditText("")
             if edit is not None:
                 edit.blockSignals(False)
             combo.blockSignals(False)
@@ -250,11 +280,12 @@ class FilterPanel(QGroupBox):
             combo.blockSignals(True)
             if edit is not None:
                 edit.blockSignals(True)
-            if combo.isEditable():
-                combo.setEditText(value)
-            else:
-                index = combo.findData(value)
-                combo.setCurrentIndex(index if index >= 0 else 0)
+            label = value
+            for index in range(combo.count()):
+                if str(combo.itemData(index) or "") == value:
+                    label = combo.itemText(index)
+                    break
+            combo.setEditText(label if value else "")
             if edit is not None:
                 edit.blockSignals(False)
             combo.blockSignals(False)
@@ -275,11 +306,19 @@ class FilterPanel(QGroupBox):
     # ------------------------------------------------------------------ #
     #  Сигналы
     # ------------------------------------------------------------------ #
-    def _on_typing_stopped(self) -> None:
-        """Enter, уход из поля, очистка или пауза ввода: применяем условия."""
+    def _on_field_left(self) -> None:
+        """Поле покинули: пересчитываем списки и применяем условия."""
         self._timer.stop()
-        if self.values() != self._last:
+        before = self._last
+        self.reload_values()
+        if self.values() != before:
             self._emit_changed()
+
+    def _on_choice(self) -> None:
+        """Значение выбрали из списка: сужаем остальные списки."""
+        self._timer.stop()
+        self.reload_values()
+        self._emit_changed()
 
     def _emit_changed(self) -> None:
         self._last = self.values()
@@ -293,4 +332,4 @@ class FilterPanel(QGroupBox):
         self.filtersChanged.emit()
 
 
-__all__ = ["FilterPanel"]
+__all__ = ["FilterPanel", "setup_narrowing"]

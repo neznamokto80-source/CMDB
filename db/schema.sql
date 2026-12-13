@@ -297,6 +297,16 @@ CREATE INDEX IF NOT EXISTS ix_app_sessions_heartbeat
 -- 17. Версия схемы --------------------------------------------------------
 CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL);
 
+-- 17a. Память фильтров ---------------------------------------------------
+-- Последние условия поиска: раздел плюс логин. Кнопка «Сбросить» стирает.
+CREATE TABLE IF NOT EXISTS filter_state (
+    entity      TEXT NOT NULL,
+    login       TEXT NOT NULL,
+    values_json TEXT NOT NULL DEFAULT '{}',
+    updated_at  TEXT NOT NULL,
+    PRIMARY KEY (entity, login)
+);
+
 -- ============================================================
 -- 18. Нормализованный слой атрибутов
 --     Одна таблица на атрибут, общая для всех типов сущностей.
