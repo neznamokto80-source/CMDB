@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import logging
 import sys
+import threading
 import traceback
 
 from PyQt5.QtCore import QTimer
@@ -24,15 +25,41 @@ from ui.dialogs.login_dialog import LoginDialog, force_password_change
 from ui.main_window import MainWindow
 from utils.config import load_config
 from utils.demo import seed_demo
+from utils.folders import check_folders
 from utils.logging import (
     enable_crash_log,
     log_environment,
     log_file_path,
     setup_logging,
 )
+from utils.paths import app_dir
 from utils.startup import open_log, prepare_database
 
 logger = logging.getLogger(__name__)
+
+
+def run_daily_tasks(services) -> None:
+    """Копия базы с вложениями и выгрузка журнала: раз в сутки.
+
+    Ошибка не мешает работе: причина пишется в журнал.
+    """
+    def make_backup() -> None:
+        try:
+            if services.backup.is_due():
+                result = services.backup.create("daily")
+                logger.info("Копия создана: %s", result.get("path"))
+        except Exception as exc:  # noqa: BLE001 - копия не должна мешать
+            logger.warning("Копия не создана: %s", exc, exc_info=True)
+
+    # Архив базы и вложений — в отдельном потоке: окно не ждёт.
+    threading.Thread(target=make_backup, name="cmdb-backup",
+                     daemon=True).start()
+    try:
+        result = services.audit_export.maybe_daily()
+        if result.get("exported"):
+            logger.info("Журнал выгружен: %s строк", result["exported"])
+    except Exception as exc:  # noqa: BLE001 - выгрузка не должна мешать
+        logger.warning("Журнал не выгружен: %s", exc, exc_info=True)
 
 
 def parse_args(argv: list[str]) -> argparse.Namespace:
@@ -172,6 +199,20 @@ def main(argv: list[str] | None = None) -> int:
         style.set_app_icon(app)
         style.apply_theme(app, config.theme)
 
+        # Права папок: без записи в папку базы работа невозможна.
+        folders = check_folders(
+            app_dir(), config.db_path,
+            require_readonly_app=bool(
+                config.value("security", "require_readonly_app_dir", False)
+            ),
+        )
+        if not folders["ok"]:
+            logger.error("Права папок не подходят: %s", folders["problems"])
+            QMessageBox.critical(
+                None, "Права папок", "\n".join(folders["problems"])
+            )
+            return 1
+
         logger.info("Проверяю базу данных")
         database = prepare_database(config)
         if database is None:
@@ -221,6 +262,8 @@ def main(argv: list[str] | None = None) -> int:
         # Напоминания о сроках — после открытия окна: диалог не задерживает
         # запуск и не мешает, если сроков нет.
         QTimer.singleShot(900, window.show_reminders)
+        # Копия базы с вложениями и выгрузка журнала: раз в сутки.
+        QTimer.singleShot(2500, lambda: run_daily_tasks(services))
 
         exit_code = app.exec_()
         database.close()

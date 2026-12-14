@@ -360,6 +360,9 @@ TABLES: dict[str, tuple[str, dict[str, str]]] = {
             "size": "Размер файла, байт",
             "created_at": "Когда добавлено (UTC)",
             "created_by": "Кто добавил",
+            "av_status": "Проверка антивирусом: pending, clean, infected",
+            "av_checked_at": "Когда проверено (UTC)",
+            "av_details": "Подробности проверки",
         },
     ),
     "software": (

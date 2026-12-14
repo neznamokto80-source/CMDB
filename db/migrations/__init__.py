@@ -23,6 +23,7 @@
 Версия 17 — безопасность: сеансы веб-версии, ограничение подбора пароля,
 журнал входов и событий учётных записей, история паролей, обязательная
 смена пароля и параметры хеша в записи.
+Версия 18 — статус антивирусной проверки вложений.
 
 Каждый шаг — либо SQL-текст, либо функция(conn). Функции нужны там, где
 решение зависит от состояния БД: добавить колонку только при её отсутствии,
@@ -36,7 +37,7 @@ from typing import Callable
 
 logger = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 17
+SCHEMA_VERSION = 18
 
 
 def current_version(conn: sqlite3.Connection) -> int:
@@ -1101,6 +1102,23 @@ def _migrate_v17(conn: sqlite3.Connection) -> None:
     logger.info("Миграция v17: сеансы, журнал входов, история паролей")
 
 
+#: Версия 18: статус антивирусной проверки вложений.
+_V18_ATTACHMENT_COLUMNS: tuple[tuple[str, str], ...] = (
+    ("av_status", "TEXT NOT NULL DEFAULT 'pending'"),
+    ("av_checked_at", "TEXT"),
+    ("av_details", "TEXT"),
+)
+
+
+def _migrate_v18(conn: sqlite3.Connection) -> None:
+    """Антивирусная проверка вложений: статус, время и подробности."""
+    existing = _columns(conn, "attachments")
+    for name, definition in _V18_ATTACHMENT_COLUMNS:
+        if name not in existing:
+            conn.execute(f"ALTER TABLE attachments ADD COLUMN {name} {definition}")
+    logger.info("Миграция v18: статус проверки вложений")
+
+
 MIGRATIONS: dict[int, str | Callable[[sqlite3.Connection], None]] = {
     2: _migrate_v2,
     3: _SCHEMA_V3_STATUSES,
@@ -1118,6 +1136,7 @@ MIGRATIONS: dict[int, str | Callable[[sqlite3.Connection], None]] = {
     15: _migrate_v15,
     16: _migrate_v16,
     17: _migrate_v17,
+    18: _migrate_v18,
 }
 
 

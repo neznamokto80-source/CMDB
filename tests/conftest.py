@@ -19,6 +19,15 @@ from db.connection import Database, ensure_database  # noqa: E402
 from services import AppServices  # noqa: E402
 
 
+@pytest.fixture(autouse=True)
+def _no_real_antivirus(monkeypatch):
+    """Тесты не запускают настоящий антивирус: долго и зависит от машины."""
+    from services import antivirus
+
+    # Антивируса нет: проверка сразу даёт статус «не проверен».
+    monkeypatch.setattr(antivirus, "find_scanner", lambda: None)
+
+
 @pytest.fixture()
 def database(tmp_path):
     """Новая БД в временном каталоге со полной схемой."""

@@ -56,7 +56,7 @@ def test_migration_from_v16_keeps_data(tmp_path):
 
     database = Database(path)
     try:
-        assert SCHEMA_VERSION == 17
+        assert SCHEMA_VERSION == 18
         assert database.schema_version() == SCHEMA_VERSION
         tables = {
             str(row[0]) for row in database.query(
@@ -76,10 +76,16 @@ def test_migration_from_v16_keeps_data(tmp_path):
         assert row["password_changed_at"], "срок пароля отсчитывается"
         assert int(row["failed_count"]) == 0
         assert row["password_algo"] == "pbkdf2_sha256"
+        # Версия 18: статус антивирусной проверки вложений.
+        attach_columns = {str(item[1]) for item in database.query(
+            "PRAGMA table_info(attachments)"
+        )}
+        for name in ("av_status", "av_checked_at", "av_details"):
+            assert name in attach_columns, name
     finally:
         database.close()
 
-    copies = list((tmp_path / "backup").glob("cmdb_before_v17_*.db"))
+    copies = list((tmp_path / "backup").glob("cmdb_before_v18_*.db"))
     assert copies, "копия базы перед миграцией обязательна"
 
 
@@ -107,8 +113,8 @@ def test_five_backups_are_kept(tmp_path):
     conn = sqlite3.connect(path)
     try:
         for _ in range(6):
-            backup_before_migration(conn, path, 16, 17, keep=5)
+            backup_before_migration(conn, path, 17, 18, keep=5)
     finally:
         conn.close()
-    copies = list((tmp_path / "backup").glob("cmdb_before_v17_*.db"))
+    copies = list((tmp_path / "backup").glob("cmdb_before_v18_*.db"))
     assert len(copies) == 5

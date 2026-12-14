@@ -40,6 +40,14 @@
   "user": {
     "current_user": ""
   },
+  "security": {
+    "attachments_quota_mb": 2048,
+    "backup_keep_daily": 30,
+    "backup_keep_update": 5,
+    "backup_encrypt": true,
+    "audit_export_hours": 24,
+    "require_readonly_app_dir": false
+  },
   "web": {
     "public_url": "",
     "secret": "",

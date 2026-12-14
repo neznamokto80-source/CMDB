@@ -11,7 +11,9 @@ from repositories.audit import AuditRepository
 from repositories.filter_state import FilterStateRepository
 from services.assignment_service import AssignmentService
 from services.attachment_service import AttachmentService
+from services.audit_export import AuditExportService
 from services.auth_service import AuthService
+from services.backup_service import BackupService
 from services.bulk_service import BulkService
 from services.computer_service import ComputerService
 from services.consistency_service import ConsistencyService
@@ -58,8 +60,16 @@ class AppServices:
 
         # Учётные записи: вход, пароли и роли.
         self.auth = AuthService(database)
-        # Вложения записей: файлы рядом с базой.
-        self.attachments = AttachmentService(database, self.user)
+        # Вложения записей: файлы рядом с базой, с квотой папки.
+        quota_mb = 0
+        if config is not None:
+            try:
+                quota_mb = int(
+                    config.value("security", "attachments_quota_mb", 0) or 0
+                )
+            except (TypeError, ValueError):
+                quota_mb = 0
+        self.attachments = AttachmentService(database, self.user, quota_mb)
         # Групповые операции по связям: РМ, выдача, статус.
         self.bulk = BulkService(self)
         # Программы и лицензии: отдельный учёт.
@@ -89,6 +99,23 @@ class AppServices:
         self.reminders = ReminderService(database, self.maintenance)
         # Отметки работы с общей базой: кто ещё открыл приложение сейчас.
         self.sessions = SessionService(database, self.user)
+        # Копии базы с вложениями и выгрузка журнала: раз в сутки.
+        self.backup = BackupService(
+            database,
+            folder=(config.backup_dir / "archives") if config else None,
+            keep_daily=int(config.value("security", "backup_keep_daily", 30)
+                           or 30) if config else 30,
+            keep_update=int(config.value("security", "backup_keep_update", 5)
+                            or 5) if config else 5,
+            encrypt=bool(config.value("security", "backup_encrypt", True))
+            if config else True,
+        )
+        self.audit_export = AuditExportService(
+            database,
+            folder=(config.export_dir / "audit") if config else None,
+            hours=int(config.value("security", "audit_export_hours", 24)
+                      or 24) if config else 24,
+        )
         # Передача дел сотрудника: техника, РМ и статус за одну операцию.
         self.transfer = TransferService(self)
         # Справочник статусов читается до первого сохранения: кэш подписей
@@ -159,8 +186,10 @@ __all__ = [
     "AppServices",
     "AssignmentService",
     "AttachmentService",
+    "AuditExportService",
     "AuditRepository",
     "AuthService",
+    "BackupService",
     "BulkService",
     "ComputerService",
     "ConsistencyService",

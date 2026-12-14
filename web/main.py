@@ -36,8 +36,15 @@ from fastapi.responses import (
 from repositories.auth_events import EVENT_LABELS, EVENT_REQUEST_BLOCKED
 from repositories.filter_state import FilterStateRepository
 from services import AppServices
-from services.attachment_service import MAX_FILE_BYTES, media_type
+from services import antivirus
+from services.attachment_service import (
+    MAX_FILE_BYTES,
+    AttachmentService,
+    media_type,
+)
+from services.audit_export import AuditExportService
 from services.auth_service import AuthService
+from services.backup_service import BackupService
 from services.inventory_service import RESULT_LABELS
 from services.web_sessions import WebSessionService
 from services.report_service import REPORTS, REPORT_LABELS
@@ -365,6 +372,14 @@ def create_app(path: str | None = None,
     )
     auth.ensure_bootstrap()
     application.state.auth = auth
+    # Вложения с квотой, копии и выгрузка журнала: для /health и /server.
+    application.state.attachments = AttachmentService(
+        database, "web", settings.attachments_quota_mb
+    )
+    application.state.backup = BackupService(
+        database, encrypt=settings.backup_encrypt
+    )
+    application.state.audit_export = AuditExportService(database)
 
     @application.middleware("http")
     async def security_middleware(request: Request, call_next):
@@ -413,12 +428,32 @@ def create_app(path: str | None = None,
     # ------------------------------------------------------------------ #
     @application.get("/health")
     def health() -> JSONResponse:
+        """Состояние службы: схема, место, вложения, копия, антивирус."""
+        usage = application.state.attachments.usage()
+        folder = application.state.attachments.folder
+        try:
+            free = shutil.disk_usage(application.state.db_path.parent).free
+        except OSError:  # pragma: no cover - диск недоступен
+            free = 0
         return JSONResponse(
             {
                 "ok": True,
                 "database": str(application.state.db_path),
                 "schema_version": database.schema_version(),
                 "counts": database.stats(),
+                "disk_free_mb": free // (1024 * 1024),
+                "attachments": {
+                    "path": str(folder),
+                    "exists": folder.is_dir(),
+                    "writable": os.access(folder, os.W_OK),
+                    "files": usage["files"],
+                    "bytes": usage["bytes"],
+                    "quota_mb": usage["quota_mb"],
+                    "percent": usage["percent"],
+                },
+                "last_backup": application.state.backup.last(),
+                "antivirus": {"available": antivirus.available()},
+                "audit_export": application.state.audit_export.last(),
             }
         )
 
@@ -1633,12 +1668,38 @@ def create_app(path: str | None = None,
         counts = " · ".join(
             f"{key}: {value}" for key, value in sorted(stats.items())
         )
+        usage = application.state.attachments.usage()
+        last_backup = application.state.backup.last()
+        last_export = application.state.audit_export.last()
+        backup_text = (
+            f"{esc(to_local_text(str(last_backup['created_at'])))}, "
+            f"{esc(last_backup['name'])}"
+            if last_backup else "копий ещё нет"
+        )
+        export_text = (
+            esc(to_local_text(str(last_export.get("exported_at") or "")))
+            if last_export.get("exported_at") else "выгрузки ещё нет"
+        )
         body = (
             card("Сервер работает",
                  f"<p>Адрес: <b>{esc(request.base_url)}</b></p>"
                  f"<p>База: <code>{esc(application.state.db_path)}</code></p>"
                  f"<p>Схема: v{esc(database.schema_version())}</p>"
                  f"<p class='muted'>{esc(counts)}</p>")
+            + card("Вложения",
+                   f"<p>Файлов: <b>{usage['files']}</b>, "
+                   f"занято {_size(usage['bytes'])} из "
+                   f"{usage['quota_mb']} МБ ({usage['percent']}%)</p>"
+                   + (chip("папка заполнена", "danger") if usage["full"]
+                      else chip("близко к пределу", "warn")
+                      if usage["warning"] else ""))
+            + card("Копии и журнал",
+                   f"<p>Последняя копия: {backup_text}</p>"
+                   f"<p>Выгрузка журнала: {export_text}</p>"
+                   f"<p>Антивирус: "
+                   + (chip("доступен", "ok") if antivirus.available()
+                      else chip("не найден", "warn"))
+                   + "</p>")
             + card("Запуск и остановка",
                    "<p>Сервер запускает и останавливает только программа: "
                    "«Файл → Веб-сервер…». Там же запуск на другом "
@@ -1920,6 +1981,11 @@ def _card_body(request: Request, account: dict, entity: str,
             esc(_size(item.get("size"))),
             esc(item.get("created_by")),
             esc(item.get("created_at")),
+            chip(antivirus.STATUS_LABELS.get(str(item.get("av_status")),
+                                             "не проверен"),
+                 "ok" if item.get("av_status") == antivirus.STATUS_CLEAN
+                 else "danger" if item.get("av_status") == antivirus.STATUS_INFECTED
+                 else "warn"),
         ]
         for item in attachments
     ]
@@ -1935,7 +2001,8 @@ def _card_body(request: Request, account: dict, entity: str,
     parts.append(
         "<h2>Вложения</h2>"
         + render_table(Table(["Файл", "Подпись", "Размер", "Кто",
-                              "Когда"], attach_rows, empty="Вложений нет."))
+                              "Когда", "Проверка"], attach_rows,
+                             empty="Вложений нет."))
         + upload
     )
     parts.append(

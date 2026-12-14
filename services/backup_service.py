@@ -1,0 +1,238 @@
+"""
+Копии базы и вложений одним архивом.
+
+Копия файла базы без папки вложений неполная: документы останутся без
+записей. Поэтому архив содержит и базу, и файлы вложений, и опись.
+
+Что делает сервис:
+  * снимает копию базы средствами SQLite (без остановки работы);
+  * складывает в zip базу, вложения и `manifest.json`;
+  * считает SHA-256 архива и пишет его рядом;
+  * шифрует архив ключом Windows (DPAPI), если шифрование включено;
+  * хранит 30 ежедневных копий и 5 копий перед обновлением.
+
+Расшифровать архив может тот же пользователь Windows на том же компьютере.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import shutil
+import sqlite3
+import tempfile
+import zipfile
+from datetime import datetime, timezone
+from pathlib import Path
+
+from db.connection import Database
+from utils import dpapi
+from utils.timeutil import now_utc
+
+logger = logging.getLogger(__name__)
+
+#: Сколько хранить ежедневных копий.
+KEEP_DAILY = 30
+#: Сколько хранить копий перед обновлением.
+KEEP_UPDATE = 5
+#: Виды копий.
+KINDS = ("daily", "update")
+
+
+def _stamp() -> str:
+    return datetime.now().strftime("%Y%m%d_%H%M%S")
+
+
+def sha256_of(path: Path) -> str:
+    """Контрольная сумма файла."""
+    digest = hashlib.sha256()
+    with Path(path).open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+class BackupService:
+    """Архивные копии: база, вложения, опись, сумма и шифрование."""
+
+    def __init__(self, database: Database, folder: Path | None = None,
+                 keep_daily: int = KEEP_DAILY, keep_update: int = KEEP_UPDATE,
+                 encrypt: bool = True):
+        self.db = database
+        self.folder = Path(folder) if folder else (
+            database.path.parent / "backup" / "archives"
+        )
+        self.keep_daily = max(1, int(keep_daily or KEEP_DAILY))
+        self.keep_update = max(1, int(keep_update or KEEP_UPDATE))
+        self.encrypt = bool(encrypt)
+
+    # ------------------------------------------------------------------ #
+    #  Создание
+    # ------------------------------------------------------------------ #
+    def create(self, kind: str = "daily") -> dict:
+        """Создаёт архив и возвращает сведения о нём."""
+        kind = kind if kind in KINDS else "daily"
+        self.folder.mkdir(parents=True, exist_ok=True)
+        work = Path(tempfile.mkdtemp(prefix="cmdb_backup_"))
+        try:
+            db_copy = work / "cmdb.db"
+            # Отдельное соединение: копию можно снимать из другого потока,
+            # не занимая интерфейс на время архива.
+            source = sqlite3.connect(str(self.db.path), timeout=10)
+            target = sqlite3.connect(str(db_copy))
+            try:
+                source.backup(target)
+                try:
+                    version = int(
+                        source.execute(
+                            "SELECT MAX(version) FROM schema_version"
+                        ).fetchone()[0] or 0
+                    )
+                except (sqlite3.Error, TypeError):
+                    version = 0
+            finally:
+                target.close()
+                source.close()
+
+            attachments = self.db.path.parent / "attachments"
+            files = 0
+            size = 0
+            if attachments.is_dir():
+                for item in attachments.iterdir():
+                    if item.is_file():
+                        files += 1
+                        size += item.stat().st_size
+
+            manifest = {
+                "created_at": now_utc(),
+                "kind": kind,
+                "schema_version": version,
+                "database": self.db.path.name,
+                "attachments": {"files": files, "bytes": size},
+            }
+            name = f"cmdb_{_stamp()}_{kind}"
+            # Две копии в одну секунду не должны затереть друг друга.
+            counter = 1
+            while ((self.folder / f"{name}.zip").exists()
+                   or (self.folder / f"{name}.zip.enc").exists()):
+                name = f"cmdb_{_stamp()}_{kind}_{counter}"
+                counter += 1
+            archive = work / f"{name}.zip"
+            with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as box:
+                box.write(db_copy, "cmdb.db")
+                box.writestr(
+                    "manifest.json",
+                    json.dumps(manifest, ensure_ascii=False, indent=2),
+                )
+                if attachments.is_dir():
+                    for item in sorted(attachments.iterdir()):
+                        if item.is_file():
+                            box.write(item, f"attachments/{item.name}")
+
+            result = {
+                "kind": kind,
+                "created_at": manifest["created_at"],
+                "files": files,
+                "bytes": size,
+                "encrypted": False,
+            }
+            if self.encrypt:
+                if dpapi.available():
+                    data = dpapi.protect(archive.read_bytes())
+                    final = self.folder / f"{name}.zip.enc"
+                    final.write_bytes(data)
+                    archive.unlink()
+                    result["encrypted"] = True
+                else:
+                    logger.warning(
+                        "Шифрование копий недоступно: архив сохранён без "
+                        "шифрования"
+                    )
+                    final = self.folder / archive.name
+                    shutil.move(str(archive), str(final))
+            else:
+                final = self.folder / archive.name
+                shutil.move(str(archive), str(final))
+
+            checksum = sha256_of(final)
+            (self.folder / f"{final.name}.sha256").write_text(
+                f"{checksum}  {final.name}\n", encoding="utf-8"
+            )
+            result.update({
+                "path": str(final),
+                "size": final.stat().st_size,
+                "sha256": checksum,
+            })
+            self.rotate()
+            logger.info("Копия создана: %s (%s байт)", final, result["size"])
+            return result
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+
+    # ------------------------------------------------------------------ #
+    #  Хранение
+    # ------------------------------------------------------------------ #
+    def archives(self, kind: str = "") -> list[Path]:
+        """Архивы, свежие сверху."""
+        if not self.folder.is_dir():
+            return []
+        items = [
+            item for item in self.folder.iterdir()
+            if item.is_file() and (item.suffix in (".zip", ".enc"))
+        ]
+        if kind:
+            items = [item for item in items if f"_{kind}" in item.name]
+        return sorted(items, key=lambda item: item.stat().st_mtime, reverse=True)
+
+    def rotate(self) -> list[str]:
+        """Удаляет старые копии: 30 ежедневных и 5 перед обновлением."""
+        removed: list[str] = []
+        for kind, keep in (("daily", self.keep_daily),
+                           ("update", self.keep_update)):
+            for old in self.archives(kind)[keep:]:
+                for path in (old, old.with_name(f"{old.name}.sha256")):
+                    try:
+                        path.unlink()
+                        removed.append(path.name)
+                    except OSError:  # pragma: no cover - занятый файл
+                        logger.warning("Старая копия не удалена: %s", path)
+        return removed
+
+    def last(self) -> dict | None:
+        """Сведения о последней копии."""
+        items = self.archives()
+        if not items:
+            return None
+        newest = items[0]
+        moment = datetime.fromtimestamp(
+            newest.stat().st_mtime, tz=timezone.utc
+        ).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+        return {
+            "path": str(newest),
+            "name": newest.name,
+            "created_at": moment,
+            "size": newest.stat().st_size,
+            "encrypted": newest.suffix == ".enc",
+        }
+
+    def is_due(self, hours: int = 24) -> bool:
+        """Пора ли делать ежедневную копию."""
+        last = self.last()
+        if last is None:
+            return True
+        try:
+            from utils.timeutil import parse_iso
+
+            moment = parse_iso(str(last["created_at"]))
+        except (ValueError, TypeError):
+            return True
+        return (datetime.now(timezone.utc) - moment).total_seconds() >= hours * 3600
+
+
+__all__ = [
+    "BackupService",
+    "KEEP_DAILY",
+    "KEEP_UPDATE",
+    "KINDS",
+    "sha256_of",
+]

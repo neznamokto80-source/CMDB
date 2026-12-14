@@ -16,6 +16,7 @@ import uuid
 from pathlib import Path
 
 from db.connection import Database
+from services import antivirus
 from utils.errors import NotFoundError, ValidationError
 from utils.timeutil import now_utc
 
@@ -122,9 +123,11 @@ def media_type(suffix: str) -> str:
 class AttachmentService:
     """Вложения к записям любой сущности."""
 
-    def __init__(self, database: Database, user: str = ""):
+    def __init__(self, database: Database, user: str = "", quota_mb: int = 0):
         self.db = database
         self.user = user or "system"
+        #: Предел размера папки вложений, МБ. 0 — без предела.
+        self.quota_mb = max(0, int(quota_mb or 0))
 
     @property
     def folder(self) -> Path:
@@ -137,12 +140,66 @@ class AttachmentService:
         """Вложения записи, свежие сверху."""
         rows = self.db.query(
             "SELECT attachment_id, entity, entity_key, file_name, stored_name,"
-            " caption, size, created_at, created_by FROM attachments"
+            " caption, size, created_at, created_by, av_status, av_checked_at,"
+            " av_details FROM attachments"
             " WHERE entity = ? AND entity_key = ?"
             " ORDER BY created_at DESC, attachment_id DESC",
             (str(entity), str(key).strip().upper()),
         )
         return [dict(row) for row in rows]
+
+    # ------------------------------------------------------------------ #
+    #  Квота папки
+    # ------------------------------------------------------------------ #
+    def folder_bytes(self) -> int:
+        """Сколько занято файлами вложений, байт."""
+        total = 0
+        try:
+            for item in self.folder.iterdir():
+                if item.is_file():
+                    total += item.stat().st_size
+        except OSError:  # pragma: no cover - каталог недоступен
+            return total
+        return total
+
+    def usage(self) -> dict:
+        """Занятое место, предел и доля: для предупреждения в интерфейсе."""
+        used = self.folder_bytes()
+        quota = self.quota_mb * 1024 * 1024
+        percent = (used * 100 / quota) if quota else 0.0
+        files = 0
+        try:
+            files = sum(1 for item in self.folder.iterdir() if item.is_file())
+        except OSError:  # pragma: no cover
+            files = 0
+        return {
+            "files": files,
+            "bytes": used,
+            "quota_bytes": quota,
+            "quota_mb": self.quota_mb,
+            "percent": round(percent, 1),
+            "warning": bool(quota) and percent >= 80,
+            "full": bool(quota) and percent >= 100,
+        }
+
+    def _check_quota(self, size: int) -> None:
+        """Запрещает загрузку, если папка заполнена."""
+        quota = self.quota_mb * 1024 * 1024
+        if not quota:
+            return
+        used = self.folder_bytes()
+        if used + int(size) > quota:
+            raise ValidationError(
+                "file",
+                f"Папка вложений заполнена: {used // (1024 * 1024)} из "
+                f"{self.quota_mb} МБ. Удалите старые файлы или поднимите "
+                "предел в настройках.",
+            )
+        if (used + int(size)) * 100 / quota >= 80:
+            logger.warning(
+                "Папка вложений заполнена на %s%%",
+                int((used + int(size)) * 100 / quota),
+            )
 
     def count(self, entity: str, key: str) -> int:
         return len(self.list(entity, key))
@@ -172,6 +229,7 @@ class AttachmentService:
             raise ValidationError("file", "Пустой файл приложить нельзя")
         # Содержимое важнее расширения: подмена *.exe на *.jpg не пройдёт.
         check_content(source, source.suffix.lower())
+        self._check_quota(size)
 
         stored = f"{uuid.uuid4().hex}{source.suffix.lower()}"
         target = self.folder / stored
@@ -180,13 +238,26 @@ class AttachmentService:
         except OSError as exc:
             raise ValidationError("file", f"Не удалось скопировать файл: {exc}") from exc
 
+        # Проверка антивирусом: заражённый файл не хранится.
+        result = antivirus.scan(target)
+        if result.infected:
+            try:
+                target.unlink()
+            except OSError:  # pragma: no cover
+                pass
+            raise ValidationError(
+                "file",
+                "Антивирус нашёл угрозу в файле. Файл не сохранён.",
+            )
+
         author = user or self.user
         try:
             with self.db.transaction() as conn:
                 cursor = conn.execute(
                     "INSERT INTO attachments(entity, entity_key, file_name,"
-                    " stored_name, caption, size, created_at, created_by)"
-                    " VALUES (?,?,?,?,?,?,?,?)",
+                    " stored_name, caption, size, created_at, created_by,"
+                    " av_status, av_checked_at, av_details)"
+                    " VALUES (?,?,?,?,?,?,?,?,?,?,?)",
                     (
                         str(entity),
                         text_key,
@@ -196,6 +267,9 @@ class AttachmentService:
                         int(size),
                         now_utc(),
                         author,
+                        result.status,
+                        now_utc(),
+                        result.details[:500] or None,
                     ),
                 )
                 attachment_id = int(cursor.lastrowid)
@@ -225,6 +299,35 @@ class AttachmentService:
                 f"{self.folder}"
             )
         return path
+
+    def rescan(self) -> dict:
+        """Повторно проверяет файлы со статусом «не проверен».
+
+        Нужно после включения антивируса: старые вложения получают статус.
+        """
+        rows = self.db.query(
+            "SELECT attachment_id, stored_name FROM attachments"
+            " WHERE av_status = ?", (antivirus.STATUS_PENDING,),
+        )
+        checked = 0
+        infected = 0
+        for row in rows:
+            path = self.folder / str(row["stored_name"])
+            if not path.is_file():
+                continue
+            result = antivirus.scan(path)
+            if result.status == antivirus.STATUS_PENDING:
+                continue
+            checked += 1
+            if result.infected:
+                infected += 1
+            self.db.execute(
+                "UPDATE attachments SET av_status = ?, av_checked_at = ?,"
+                " av_details = ? WHERE attachment_id = ?",
+                (result.status, now_utc(), result.details[:500] or None,
+                 int(row["attachment_id"])),
+            )
+        return {"checked": checked, "infected": infected}
 
     def remove(self, attachment_id: int) -> None:
         """Удаляет вложение: строку в базе и файл."""

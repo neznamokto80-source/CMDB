@@ -91,3 +91,8 @@ python build_exe.py --clean   # очистка
 * `tests/test_attachments_security.py` — содержимое, размер, скачивание.
 * `tests/test_access_matrix.py` — роль × объект × действие.
 * `tests/test_no_sql_concat.py` — SQL не собирается из данных.
+* `tests/test_backup_service.py` — архив копий, сумма, шифрование, хранение.
+* `tests/test_audit_export.py` — JSON Lines и цепочка хешей.
+* `tests/test_antivirus.py` — проверка вложений антивирусом.
+* `tests/test_attachments_quota.py` — квота папки и `/health`.
+* `tests/test_folder_permissions.py` — права папок при старте.

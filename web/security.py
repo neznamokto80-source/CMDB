@@ -52,6 +52,8 @@ class WebSettings:
     public_url: str = ""
     ssl_certfile: str = ""
     ssl_keyfile: str = ""
+    attachments_quota_mb: int = 2048
+    backup_encrypt: bool = True
 
     @property
     def hsts(self) -> bool:
@@ -84,9 +86,11 @@ def load_settings(config=None, environ: dict | None = None) -> WebSettings:
 
     env = os.environ if environ is None else environ
     data: dict = {}
+    security: dict = {}
     if config is not None:
         try:
             data = dict(config.section("web") or {})
+            security = dict(config.section("security") or {})
         except Exception:  # noqa: BLE001 - конфиг без раздела web
             data = {}
     secret = str(env.get("CMDB_WEB_SECRET") or data.get("secret") or "").strip()
@@ -121,6 +125,10 @@ def load_settings(config=None, environ: dict | None = None) -> WebSettings:
         public_url=str(data.get("public_url") or ""),
         ssl_certfile=str(data.get("ssl_certfile") or ""),
         ssl_keyfile=str(data.get("ssl_keyfile") or ""),
+        attachments_quota_mb=_as_int(
+            security.get("attachments_quota_mb"), 2048
+        ),
+        backup_encrypt=_as_bool(security.get("backup_encrypt"), True),
     )
 
 

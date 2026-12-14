@@ -93,6 +93,15 @@ DEFAULTS: dict = {
     "user": {
         "current_user": "",
     },
+    # Безопасность: квота вложений, копии, выгрузка журнала, права папок.
+    "security": {
+        "attachments_quota_mb": 2048,
+        "backup_keep_daily": 30,
+        "backup_keep_update": 5,
+        "backup_encrypt": True,
+        "audit_export_hours": 24,
+        "require_readonly_app_dir": False,
+    },
     # Роль задаёт, какие кнопки доступны: admin — всё, editor — записи,
     # viewer — только чтение и печатные документы.
     "access": {

@@ -23,6 +23,7 @@ from PyQt5.QtWidgets import (
     QVBoxLayout,
 )
 
+from services import antivirus
 from utils.errors import CmdbError
 from utils.fields import ENTITY_LABELS
 from ui.tablefit import fit_columns
@@ -34,6 +35,7 @@ COLUMNS: tuple[tuple[str, str], ...] = (
     ("size_text", "Размер"),
     ("created_by", "Кто"),
     ("created_text", "Когда"),
+    ("av_label", "Проверка"),
 )
 
 
@@ -116,6 +118,9 @@ class AttachmentsDialog(QDialog):
             )
             values["created_text"] = str(values.get("created_at") or "")[:16].replace(
                 "T", " "
+            )
+            values["av_label"] = antivirus.STATUS_LABELS.get(
+                str(values.get("av_status") or ""), "не проверен"
             )
             for column, (name, _label) in enumerate(COLUMNS):
                 self.table.setItem(
