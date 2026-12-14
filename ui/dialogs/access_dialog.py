@@ -34,6 +34,7 @@ COLUMNS: tuple[tuple[str, str], ...] = (
     ("department", "Подразделение"),
     ("role_label", "Роль"),
     ("active_label", "Вход"),
+    ("state_label", "Состояние"),
     ("last_login", "Последний вход"),
 )
 
@@ -92,6 +93,9 @@ class AccessDialog(QDialog):
         self.active_button = QPushButton("Включить / отключить")
         self.active_button.setObjectName("secondary")
         self.active_button.clicked.connect(self.toggle_active)
+        self.lock_button = QPushButton("Блокировка…")
+        self.lock_button.setObjectName("secondary")
+        self.lock_button.clicked.connect(self.toggle_lock)
         self.own_button = QPushButton("Свой пароль…")
         self.own_button.setObjectName("secondary")
         self.own_button.clicked.connect(self.change_own_password)
@@ -103,6 +107,7 @@ class AccessDialog(QDialog):
         buttons.addWidget(self.password_button)
         buttons.addWidget(self.role_button)
         buttons.addWidget(self.active_button)
+        buttons.addWidget(self.lock_button)
         buttons.addWidget(self.own_button)
         buttons.addStretch(1)
         buttons.addWidget(close_button)
@@ -110,7 +115,8 @@ class AccessDialog(QDialog):
 
         if not self.services.can_admin:
             for button in (self.add_button, self.password_button,
-                           self.role_button, self.active_button):
+                           self.role_button, self.active_button,
+                           self.lock_button):
                 button.setEnabled(False)
             self.add_button.setToolTip("Доступно только администратору")
 
@@ -130,6 +136,12 @@ class AccessDialog(QDialog):
             values = dict(item)
             values["role_label"] = ROLE_LABELS.get(str(item["role"]), str(item["role"]))
             values["active_label"] = "разрешён" if item["is_active"] else "закрыт"
+            if item.get("is_locked"):
+                values["state_label"] = "заблокирована"
+            elif int(item.get("must_change_password") or 0):
+                values["state_label"] = "нужна смена пароля"
+            else:
+                values["state_label"] = ""
             values["last_login"] = str(item.get("last_login") or "")[:16].replace(
                 "T", " "
             )
@@ -211,11 +223,17 @@ class AccessDialog(QDialog):
         if password is None:
             return
         try:
-            self.auth.set_password(int(item["id"]), password)
+            # Сброс администратором: при входе потребуется своя смена.
+            self.auth.reset_password(int(item["id"]), password,
+                                     actor=str(self.services.user))
         except CmdbError as exc:
             QMessageBox.warning(self, "Не удалось сменить пароль", str(exc))
             return
-        QMessageBox.information(self, "Пароль", "Пароль изменён.")
+        QMessageBox.information(
+            self, "Пароль",
+            "Пароль сброшен. При входе пользователь задаст свой пароль.",
+        )
+        self.refresh()
 
     def change_role(self) -> None:
         """Меняет роль выбранного пользователя."""
@@ -248,6 +266,24 @@ class AccessDialog(QDialog):
             self.auth.set_active(int(item["id"]), active)
         except CmdbError as exc:
             QMessageBox.warning(self, "Не удалось изменить", str(exc))
+            return
+        self.refresh()
+
+    def toggle_lock(self) -> None:
+        """Блокирует или разблокирует выбранную учётную запись."""
+        item = self._selected()
+        if item is None:
+            return
+        try:
+            if item.get("is_locked"):
+                self.auth.unlock(int(item["id"]), actor=str(self.services.user))
+            else:
+                own = self.auth.row_of(str(self.services.user)) or {}
+                self.auth.lock(int(item["id"]),
+                               actor_id=int(own.get("id") or 0),
+                               actor=str(self.services.user))
+        except CmdbError as exc:
+            QMessageBox.warning(self, "Блокировка", str(exc))
             return
         self.refresh()
 

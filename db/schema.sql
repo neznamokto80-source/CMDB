@@ -313,6 +313,65 @@ CREATE TABLE IF NOT EXISTS filter_state (
 --     SCD Type 2: valid_to IS NULL => актуальная версия.
 -- ============================================================
 
+-- 17b. Безопасность: сеансы веб-версии, журнал входов и событий -------
+-- Сеанс хранится на сервере: его можно отозвать, он истекает по
+-- бездействию и по абсолютному сроку. Cookie содержит только номер.
+CREATE TABLE IF NOT EXISTS web_sessions (
+    session_id  TEXT PRIMARY KEY,
+    login       TEXT NOT NULL,
+    created_at  TEXT NOT NULL,
+    last_seen   TEXT NOT NULL,
+    expires_at  TEXT NOT NULL,
+    address     TEXT,
+    user_agent  TEXT,
+    csrf_token  TEXT NOT NULL DEFAULT '',
+    revoked     INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS ix_web_sessions_login
+    ON web_sessions(login);
+CREATE INDEX IF NOT EXISTS ix_web_sessions_expires
+    ON web_sessions(expires_at);
+
+-- Попытки входа: перебор виден и ограничивается по времени.
+CREATE TABLE IF NOT EXISTS login_attempts (
+    attempt_id   INTEGER PRIMARY KEY AUTOINCREMENT,
+    login        TEXT NOT NULL,
+    attempted_at TEXT NOT NULL,
+    address      TEXT,
+    result       TEXT NOT NULL,
+    reason       TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_login_attempts_login
+    ON login_attempts(login, attempted_at DESC);
+
+-- События учётных записей: только добавление строк.
+CREATE TABLE IF NOT EXISTS auth_events (
+    event_id    INTEGER PRIMARY KEY AUTOINCREMENT,
+    occurred_at TEXT NOT NULL,
+    event_type  TEXT NOT NULL,
+    actor       TEXT,
+    target      TEXT,
+    address     TEXT,
+    details     TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_auth_events_time
+    ON auth_events(occurred_at DESC);
+CREATE INDEX IF NOT EXISTS ix_auth_events_target
+    ON auth_events(target, occurred_at DESC);
+
+-- История паролей: запрет повтора последних трёх.
+CREATE TABLE IF NOT EXISTS password_history (
+    history_id    INTEGER PRIMARY KEY AUTOINCREMENT,
+    login         TEXT NOT NULL,
+    password_hash TEXT NOT NULL,
+    password_salt TEXT NOT NULL,
+    algorithm     TEXT NOT NULL DEFAULT 'pbkdf2_sha256',
+    iterations    INTEGER NOT NULL DEFAULT 0,
+    created_at    TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_password_history_login
+    ON password_history(login, created_at DESC);
+
 CREATE TABLE IF NOT EXISTS entity_types (
     code  TEXT PRIMARY KEY,
     title TEXT NOT NULL

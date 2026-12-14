@@ -76,6 +76,12 @@ input, select, textarea {{ background: {SURFACE}; color: {TEXT};
 input:focus, select:focus, textarea:focus {{ border-color: {ACCENT};
     outline: none; }}
 input[type=checkbox] {{ width: auto; }}
+/* Ширина полей и служебные пометки: без встроенных style — их запрещает CSP. */
+.w-220 {{ max-width: 220px; }}
+.w-320 {{ max-width: 320px; }}
+.w-340 {{ max-width: 340px; }}
+.btn-block {{ width: 100%; }}
+.hint-line {{ font-size: 11px; margin-top: 2px; }}
 /* Поле со списком: ввод сужает список, как фильтр в Excel. */
 .combo {{ position: relative; }}
 .combo input {{ padding-right: 34px; }}
@@ -248,6 +254,25 @@ FILTER_SCRIPT = """
       if (!wrap.contains(event.target)) close();
     });
   });
+
+  // Подтверждение удаления без встроенных обработчиков: CSP их запрещает.
+  document.querySelectorAll('[data-confirm]').forEach(function (form) {
+    form.addEventListener('submit', function (event) {
+      if (!window.confirm(form.dataset.confirm)) {
+        event.preventDefault();
+        return false;
+      }
+      return true;
+    });
+  });
+
+  // Кнопка «Отмена»: назад по истории браузера.
+  document.querySelectorAll('[data-back]').forEach(function (button) {
+    button.addEventListener('click', function (event) {
+      event.preventDefault();
+      window.history.back();
+    });
+  });
 })();
 </script>
 """
@@ -416,8 +441,20 @@ def _menu_link(href: str, label: str, active: str) -> str:
     return f"<a href='{esc(href)}'{marker}>{esc(label)}</a>"
 
 
+def filter_script(nonce: str = "") -> str:
+    """Скрипт страницы с номером CSP: встроенные скрипты без номера запрещены."""
+    marker = f" nonce='{esc(nonce)}'" if nonce else ""
+    return FILTER_SCRIPT.replace("<script>", f"<script{marker}>")
+
+
+def inventory_script(nonce: str = "") -> str:
+    """Скрипт инвентаризации с номером CSP."""
+    marker = f" nonce='{esc(nonce)}'" if nonce else ""
+    return INVENTORY_SCRIPT.replace("<script>", f"<script{marker}>")
+
+
 def layout(title: str, account: dict | None, body: str, active: str = "",
-           subtitle: str = "") -> str:
+           subtitle: str = "", nonce: str = "") -> str:
     """Страница с боковым меню, как в программе."""
     sidebar = ""
     topbar = ""
@@ -443,23 +480,26 @@ def layout(title: str, account: dict | None, body: str, active: str = "",
             "<form method='post' action='/logout'>"
             "<button class='btn btn-ghost'>Выйти</button></form></div>"
         )
+    marker = f" nonce='{esc(nonce)}'" if nonce else ""
     return (
         "<!doctype html><html lang='ru'><head><meta charset='utf-8'>"
         "<meta name='viewport' content='width=device-width, initial-scale=1'>"
-        f"<title>{esc(title)} — CMDB</title><style>{CSS}</style></head><body>"
+        f"<title>{esc(title)} — CMDB</title><style{marker}>{CSS}</style>"
+        "</head><body>"
         f"<div class='shell'>{sidebar}<div class='content'>"
         f"{topbar}<h1>{esc(title)}</h1>"
         + (f"<p class='subtitle'>{subtitle}</p>" if subtitle else "")
-        + f"{body}</div></div>{FILTER_SCRIPT}</body></html>"
+        + f"{body}</div></div>{filter_script(nonce)}</body></html>"
     )
 
 
-def login_layout(body: str) -> str:
+def login_layout(body: str, nonce: str = "") -> str:
     """Страница входа без меню."""
+    marker = f" nonce='{esc(nonce)}'" if nonce else ""
     return (
         "<!doctype html><html lang='ru'><head><meta charset='utf-8'>"
         "<title>Вход — CMDB</title>"
-        f"<style>{CSS}</style></head><body>{body}</body></html>"
+        f"<style{marker}>{CSS}</style></head><body>{body}</body></html>"
     )
 
 
@@ -520,6 +560,8 @@ __all__ = [
     "LAST_SECTIONS",
     "FILTER_SCRIPT",
     "INVENTORY_SCRIPT",
+    "filter_script",
+    "inventory_script",
     "Table",
     "card",
     "chip",

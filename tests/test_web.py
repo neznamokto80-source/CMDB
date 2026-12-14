@@ -19,6 +19,32 @@ from utils.labels import label_url, render_labels  # noqa: E402
 from web.main import create_app  # noqa: E402
 from web.server import WebServerController, normalize_url  # noqa: E402
 
+#: Подходящий по политике пароль администратора для тестов.
+ADMIN_PASSWORD = "Chief-Pass-2026!"
+
+
+class CsrfClient(TestClient):
+    """Клиент с номером формы: защита от подделки включена всегда."""
+
+    def _csrf(self) -> str:
+        try:
+            rows = self.app.state.database.query(
+                "SELECT csrf_token FROM web_sessions WHERE revoked = 0"
+                " ORDER BY created_at DESC LIMIT 1"
+            )
+        except Exception:  # noqa: BLE001 - сеанса ещё нет
+            return ""
+        return str(rows[0][0]) if rows else ""
+
+    def request(self, method, url, **kwargs):
+        if str(method).upper() in ("POST", "PUT", "PATCH", "DELETE"):
+            data = kwargs.get("data")
+            if isinstance(data, dict):
+                data = dict(data)
+                data.setdefault("csrf_token", self._csrf())
+                kwargs["data"] = data
+        return super().request(method, url, **kwargs)
+
 
 @pytest.fixture()
 def app(tmp_path):
@@ -28,7 +54,7 @@ def app(tmp_path):
 
 @pytest.fixture()
 def client(app):
-    return TestClient(app, follow_redirects=False)
+    return CsrfClient(app, follow_redirects=False)
 
 
 @pytest.fixture()
@@ -41,8 +67,21 @@ def _login(client: TestClient, login: str, password: str = ""):
     return client.post("/login", data={"login": login, "password": password})
 
 
+def _set_admin_password(client: TestClient) -> None:
+    """Первый вход требует смены пароля — задаём его по политике."""
+    response = client.post(
+        "/password",
+        data={"new_password": ADMIN_PASSWORD,
+              "repeat_password": ADMIN_PASSWORD},
+    )
+    assert response.status_code == 303
+
+
 def _admin(client: TestClient):
-    assert _login(client, "admin", "").status_code == 303
+    response = _login(client, "admin", "")
+    assert response.status_code == 303
+    if "/password" in response.headers.get("location", ""):
+        _set_admin_password(client)
 
 
 def test_uses_application_database(client, app):
@@ -69,8 +108,12 @@ def test_login_is_required(client):
 
 
 def test_first_login_is_admin_without_password(client):
-    """Первый вход: admin, поле пароля пустое."""
-    assert _login(client, "admin", "").status_code == 303
+    """Первый вход: admin без пароля, но пароль сразу надо сменить."""
+    response = _login(client, "admin", "")
+    assert response.status_code == 303
+    assert response.headers["location"] == "/password"
+    assert client.get("/search").status_code == 303
+    _set_admin_password(client)
     assert client.get("/search").status_code == 200
 
 
@@ -257,8 +300,9 @@ def test_editor_sees_only_own_department(client, services, app):
     services.computers.create({"inventory_no": "INV-IT-1", "owner": "Петров Пётр"})
     services.computers.create({"inventory_no": "INV-SHARED-1"})
 
-    app.state.auth.add("buh", "secret1", "editor", department="Бухгалтерия")
-    _login(client, "buh", "secret1")
+    app.state.auth.add("buh", "Finance-Pass-2026", "editor",
+                       department="Бухгалтерия")
+    _login(client, "buh", "Finance-Pass-2026")
 
     listing = client.get("/entity/computers").text
     assert "INV-BUH-1" in listing
@@ -272,8 +316,8 @@ def test_editor_sees_only_own_department(client, services, app):
 
 def test_viewer_cannot_create(client, app):
     """Роль «просмотр» не добавляет технику."""
-    app.state.auth.add("guest", "secret2", "viewer")
-    _login(client, "guest", "secret2")
+    app.state.auth.add("guest", "View-Pass-2026", "viewer")
+    _login(client, "guest", "View-Pass-2026")
     assert client.post("/entity/computers",
                        data={"inventory_no": "INV-X"}).status_code == 403
     assert client.get("/entity/computers/new/form").status_code == 403
@@ -281,8 +325,8 @@ def test_viewer_cannot_create(client, app):
 
 def test_accounts_page_is_admin_only(client, app):
     """Учётные записи видит только администратор."""
-    app.state.auth.add("boss", "secret3", "editor")
-    _login(client, "boss", "secret3")
+    app.state.auth.add("boss", "Editor-Pass-2026", "editor")
+    _login(client, "boss", "Editor-Pass-2026")
     assert client.get("/accounts").status_code == 403
     assert client.get("/server").status_code == 403
 
@@ -293,12 +337,20 @@ def test_shared_login_between_web_and_application(client, app, services):
         item for item in app.state.auth.list_users() if item["login"] == "admin"
     )
     _admin(client)
+    new = "Chief-New-2026!"
     assert client.post(f"/accounts/{account['id']}/password",
-                       data={"password": "newpass1"}).status_code == 303
+                       data={"password": new}).status_code == 303
     client.post("/logout")
     assert _login(client, "admin", "").status_code == 401
-    assert _login(client, "admin", "newpass1").status_code == 303
-    assert services.auth.authenticate("admin", "newpass1") is not None
+    # Сброс пароля администратором: вход есть, но нужна своя смена.
+    response = _login(client, "admin", new)
+    assert response.status_code == 303
+    assert response.headers["location"] == "/password"
+    fresh = "Chief-Fresh-2026!"
+    assert client.post("/password", data={
+        "new_password": fresh, "repeat_password": fresh,
+    }).status_code == 303
+    assert services.auth.authenticate("admin", fresh) is not None
 
 
 def test_reports_and_reminders_pages(client):
@@ -459,8 +511,8 @@ def test_viewer_cannot_mark(client, app, services):
     client.post("/inventory/start", data={"title": "Чужая"})
     session_id = int(services.inventory.current()["session_id"])
     client.post("/logout")
-    app.state.auth.add("guest2", "secret9", "viewer")
-    _login(client, "guest2", "secret9")
+    app.state.auth.add("guest2", "Viewer-Pass-9", "viewer")
+    _login(client, "guest2", "Viewer-Pass-9")
     assert client.get(f"/inventory?session={session_id}").status_code == 200
     assert client.post(f"/inventory/{session_id}/mark",
                        data={"equipment_type": "pc",

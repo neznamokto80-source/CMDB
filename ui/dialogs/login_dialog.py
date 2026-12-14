@@ -12,11 +12,14 @@ from PyQt5.QtWidgets import (
     QDialog,
     QDialogButtonBox,
     QFormLayout,
+    QInputDialog,
     QLabel,
     QLineEdit,
     QMessageBox,
     QVBoxLayout,
 )
+
+from utils.errors import CmdbError
 
 
 class LoginDialog(QDialog):
@@ -41,7 +44,8 @@ class LoginDialog(QDialog):
             "Первый вход: логин admin, поле пароля пустое. После входа задайте "
             "пароль: «Файл → Пользователи и роли → Свой пароль».\n"
             "Роль (администратор, редактор, просмотр) хранится в базе и "
-            "определяет доступные действия."
+            "определяет доступные действия. Пять неудачных попыток подряд "
+            "закрывают вход на 15 минут."
         )
         hint.setWordWrap(True)
         hint.setObjectName("hint")
@@ -91,4 +95,42 @@ class LoginDialog(QDialog):
         self.accept()
 
 
-__all__ = ["LoginDialog"]
+def force_password_change(auth, user: dict) -> bool:
+    """Требует сменить пароль при первом входе или после сброса.
+
+    Пока пароль не сменён, работа закрыта: так требует политика. Возвращает
+    True, если пароль задан или смена не нужна.
+    """
+    flags = auth.password_state(user)
+    if not (flags.get("must_change_password") or flags.get("password_expired")):
+        return True
+    reason = ("Пароль сброшен или ещё не задан." if flags.get("must_change_password")
+              else "Срок действия пароля истёк.")
+    QMessageBox.information(
+        None, "Смена пароля",
+        reason + " Задайте свой пароль: без этого работа недоступна.",
+    )
+    while True:
+        first, ok = QInputDialog.getText(
+            None, "Смена пароля", "Новый пароль:", QLineEdit.Password
+        )
+        if not ok:
+            return False
+        second, ok = QInputDialog.getText(
+            None, "Смена пароля", "Повторите пароль:", QLineEdit.Password
+        )
+        if not ok:
+            return False
+        if str(first) != str(second):
+            QMessageBox.warning(None, "Смена пароля", "Пароли не совпадают.")
+            continue
+        try:
+            auth.change_own_password(str(user["login"]), "", str(first),
+                                     force=True)
+        except CmdbError as exc:
+            QMessageBox.warning(None, "Смена пароля", str(exc))
+            continue
+        return True
+
+
+__all__ = ["LoginDialog", "force_password_change"]

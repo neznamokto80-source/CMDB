@@ -1,0 +1,217 @@
+"""
+Безопасность веб-версии: ключ, сеансы, CSRF и заголовки ответа.
+
+Здесь всё, что проверяет каждый запрос:
+
+  * ключ подписи сеанса — только из конфига или переменной окружения. Нет
+    ключа или ключ равен примеру из документации — служба не запускается;
+  * защита форм от подделки: одноразовый номер сеанса в каждой форме и
+    проверка Origin/Referer каждого POST;
+  * заголовки ответа: CSP с номером страницы, nosniff, запрет рамки,
+    Referrer-Policy и HSTS при HTTPS.
+
+Проверки собраны в одном модуле: новая страница не останется без защиты.
+"""
+from __future__ import annotations
+
+import hmac
+import secrets
+from dataclasses import dataclass
+from urllib.parse import urlparse
+
+#: Значение ключа из примеров: с ним служба не запускается.
+PLACEHOLDER_SECRET = "change-me-please"
+#: Минимальная длина ключа подписи.
+MIN_SECRET_LENGTH = 16
+
+#: Значения по умолчанию: их можно переопределить в config.json.
+DEFAULT_IDLE_MINUTES = 20
+DEFAULT_ADMIN_IDLE_MINUTES = 15
+DEFAULT_ABSOLUTE_HOURS = 8
+DEFAULT_PASSWORD_ITERATIONS = 600_000
+
+
+class SecurityConfigError(RuntimeError):
+    """Настройки безопасности не позволяют запустить службу."""
+
+
+@dataclass(frozen=True)
+class WebSettings:
+    """Настройки веб-версии, прочитанные один раз при запуске."""
+
+    secret: str
+    cookie_name: str = "cmdb_session"
+    idle_minutes: int = DEFAULT_IDLE_MINUTES
+    admin_idle_minutes: int = DEFAULT_ADMIN_IDLE_MINUTES
+    absolute_hours: int = DEFAULT_ABSOLUTE_HOURS
+    password_iterations: int = DEFAULT_PASSWORD_ITERATIONS
+    csrf_field: str = "csrf_token"
+    csrf_header: str = "X-CSRF-Token"
+    https_only: bool = False
+    session_secure: bool = False
+    public_url: str = ""
+    ssl_certfile: str = ""
+    ssl_keyfile: str = ""
+
+    @property
+    def hsts(self) -> bool:
+        """HSTS нужен только при работе по HTTPS."""
+        return bool(self.ssl_certfile) or self.session_secure
+
+
+def _as_int(value, default: int) -> int:
+    try:
+        return max(1, int(value))
+    except (TypeError, ValueError):
+        return default
+
+
+def _as_bool(value, default: bool = False) -> bool:
+    if isinstance(value, bool):
+        return value
+    if value is None:
+        return default
+    return str(value).strip().lower() in ("1", "true", "yes", "да", "on")
+
+
+def load_settings(config=None, environ: dict | None = None) -> WebSettings:
+    """Читает настройки веб-версии и проверяет ключ.
+
+    Ключ берётся из переменной `CMDB_WEB_SECRET`, иначе из раздела `web`
+    файла config.json. Слабый ключ или ключ-пример — отказ запуска.
+    """
+    import os
+
+    env = os.environ if environ is None else environ
+    data: dict = {}
+    if config is not None:
+        try:
+            data = dict(config.section("web") or {})
+        except Exception:  # noqa: BLE001 - конфиг без раздела web
+            data = {}
+    secret = str(env.get("CMDB_WEB_SECRET") or data.get("secret") or "").strip()
+    if not secret:
+        raise SecurityConfigError(
+            "Не задан ключ подписи сеанса. Добавьте раздел \"web\" с ключом "
+            "\"secret\" в config.json или задайте переменную окружения "
+            "CMDB_WEB_SECRET. Служба без ключа не запускается."
+        )
+    if secret == PLACEHOLDER_SECRET or len(secret) < MIN_SECRET_LENGTH:
+        raise SecurityConfigError(
+            "Ключ подписи сеанса слишком слабый: нужен свой ключ не короче "
+            f"{MIN_SECRET_LENGTH} символов. Значение из примеров запрещено."
+        )
+    return WebSettings(
+        secret=secret,
+        cookie_name=str(data.get("cookie_name") or "cmdb_session"),
+        idle_minutes=_as_int(data.get("idle_minutes"), DEFAULT_IDLE_MINUTES),
+        admin_idle_minutes=_as_int(
+            data.get("admin_idle_minutes"), DEFAULT_ADMIN_IDLE_MINUTES
+        ),
+        absolute_hours=_as_int(
+            data.get("session_hours"), DEFAULT_ABSOLUTE_HOURS
+        ),
+        password_iterations=_as_int(
+            data.get("password_iterations"), DEFAULT_PASSWORD_ITERATIONS
+        ),
+        csrf_field=str(data.get("csrf_field") or "csrf_token"),
+        csrf_header=str(data.get("csrf_header") or "X-CSRF-Token"),
+        https_only=_as_bool(data.get("https_only"), False),
+        session_secure=_as_bool(data.get("secure_cookie"), False),
+        public_url=str(data.get("public_url") or ""),
+        ssl_certfile=str(data.get("ssl_certfile") or ""),
+        ssl_keyfile=str(data.get("ssl_keyfile") or ""),
+    )
+
+
+# --------------------------------------------------------------------- #
+#  CSRF
+# --------------------------------------------------------------------- #
+def new_csrf_token() -> str:
+    """Новый одноразовый номер формы, привязанный к сеансу."""
+    return secrets.token_urlsafe(32)
+
+
+def csrf_valid(expected: str, submitted: str) -> bool:
+    """Сверяет номер формы с номером сеанса за постоянное время."""
+    if not expected or not submitted:
+        return False
+    return hmac.compare_digest(str(expected), str(submitted))
+
+
+def _host_of(value: str) -> str:
+    """Хост из адреса: http://хост:8000/путь → хост."""
+    try:
+        parsed = urlparse(str(value or ""))
+    except ValueError:
+        return ""
+    return (parsed.hostname or "").lower()
+
+
+def origin_allowed(origin: str, referer: str, host_header: str,
+                   extra_hosts: tuple[str, ...] = ()) -> bool:
+    """Совпадает ли источник запроса с адресом сервера.
+
+    Пустой Origin и Referer пропускаются: так работают не браузеры (проба
+    работоспособности, CLI). Браузер присылает хотя бы один из них для POST.
+    """
+    server = (str(host_header or "").split(":")[0] or "").lower()
+    if not server:
+        return False
+    allowed = {server} | {str(item).lower() for item in extra_hosts if item}
+    source = _host_of(origin) or _host_of(referer)
+    if not source:
+        return True
+    return source in allowed
+
+
+# --------------------------------------------------------------------- #
+#  Заголовки ответа
+# --------------------------------------------------------------------- #
+def content_security_policy(nonce: str) -> str:
+    """CSP: скрипты и стили только свои и только с номером страницы."""
+    return (
+        "default-src 'self'; "
+        f"script-src 'self' 'nonce-{nonce}'; "
+        f"style-src 'self' 'nonce-{nonce}'; "
+        "img-src 'self' data:; "
+        "connect-src 'self'; "
+        "font-src 'self'; "
+        "object-src 'none'; "
+        "base-uri 'none'; "
+        "form-action 'self'; "
+        "frame-ancestors 'none'"
+    )
+
+
+def security_headers(nonce: str, https: bool = False) -> dict[str, str]:
+    """Заголовки безопасности для всех ответов."""
+    headers = {
+        "Content-Security-Policy": content_security_policy(nonce),
+        "X-Content-Type-Options": "nosniff",
+        "X-Frame-Options": "DENY",
+        "Referrer-Policy": "no-referrer",
+        "Cache-Control": "no-store",
+        "Permissions-Policy": "camera=(self), microphone=(), geolocation=()",
+    }
+    if https:
+        headers["Strict-Transport-Security"] = "max-age=31536000"
+    return headers
+
+
+__all__ = [
+    "DEFAULT_ABSOLUTE_HOURS",
+    "DEFAULT_ADMIN_IDLE_MINUTES",
+    "DEFAULT_IDLE_MINUTES",
+    "DEFAULT_PASSWORD_ITERATIONS",
+    "MIN_SECRET_LENGTH",
+    "PLACEHOLDER_SECRET",
+    "SecurityConfigError",
+    "WebSettings",
+    "content_security_policy",
+    "csrf_valid",
+    "load_settings",
+    "new_csrf_token",
+    "origin_allowed",
+    "security_headers",
+]

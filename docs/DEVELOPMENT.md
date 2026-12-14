@@ -82,3 +82,12 @@ python build_exe.py --clean   # очистка
 * `tests/test_validators.py` — правила полей.
 * `tests/test_testdb.py` — тестовая БД.
 * `tests/test_ui.py` — UI-тесты (нужен `pytest-qt`).
+* `tests/test_migration_v17.py` — миграция безопасности, копии базы.
+* `tests/test_password_policy.py` — правила пароля, повтор, хеш.
+* `tests/test_login_lockout.py` — блокировка и разблокировка.
+* `tests/test_web_sessions.py` — сеансы, сроки, отзыв, ключ подписи.
+* `tests/test_web_csrf.py` — номер формы и Origin.
+* `tests/test_security_headers.py` — заголовки и CSP.
+* `tests/test_attachments_security.py` — содержимое, размер, скачивание.
+* `tests/test_access_matrix.py` — роль × объект × действие.
+* `tests/test_no_sql_concat.py` — SQL не собирается из данных.

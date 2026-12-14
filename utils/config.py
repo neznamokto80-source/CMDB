@@ -53,10 +53,22 @@ DEFAULTS: dict = {
         "table_limit": 500,
         "show_welcome": True,
     },
-    # Веб-версия: адрес для QR-кодов на наклейках. Пусто — писать только
-    # номер. Пример: http://192.168.1.10:8000
+    # Веб-версия: ключ подписи сеанса, сроки и TLS.
+    # secret — свой ключ не короче 16 символов; пустой или "change-me-please"
+    # значит отказ запуска. Программа создаёт ключ сама при первом запуске
+    # сервера. public_url — адрес для QR-кодов на наклейках: пусто — писать
+    # только номер, пример: https://cmdb.local:8000
     "web": {
         "public_url": "",
+        "secret": "",
+        "idle_minutes": 20,
+        "admin_idle_minutes": 15,
+        "session_hours": 8,
+        "secure_cookie": False,
+        "https_only": False,
+        "ssl_certfile": "",
+        "ssl_keyfile": "",
+        "password_iterations": 600000,
     },
     "export": {
         "dir": "exports",

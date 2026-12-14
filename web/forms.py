@@ -291,7 +291,7 @@ def form_html(action: str, choices: list[Choice], hidden: dict | None = None,
         parts.append(
             "<div>"
             f"<label for='{field_id}'>{esc(label)}</label>{widget}"
-            + (f"<div class='muted' style='font-size:11px;margin-top:2px'>"
+            + (f"<div class='muted hint-line'>"
                f"{esc(choice.hint)}</div>" if choice.hint else "")
             + "</div>"
         )
@@ -305,8 +305,8 @@ def form_html(action: str, choices: list[Choice], hidden: dict | None = None,
         f"<div class='title'>Реквизиты</div><div class='grid'>{''.join(parts)}</div>"
         "</div>"
         f"<div class='actions'><button class='btn btn-primary'>{esc(submit)}"
-        "</button><a class='btn btn-ghost' href='javascript:history.back()'>"
-        "Отмена</a></div></form>"
+        "</button><button type='button' class='btn btn-ghost' data-back>"
+        "Отмена</button></div></form>"
     )
 
 

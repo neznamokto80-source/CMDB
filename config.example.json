@@ -39,5 +39,17 @@
   },
   "user": {
     "current_user": ""
+  },
+  "web": {
+    "public_url": "",
+    "secret": "",
+    "idle_minutes": 20,
+    "admin_idle_minutes": 15,
+    "session_hours": 8,
+    "secure_cookie": false,
+    "https_only": false,
+    "ssl_certfile": "",
+    "ssl_keyfile": "",
+    "password_iterations": 600000
   }
 }

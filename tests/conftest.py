@@ -1,10 +1,14 @@
 """Общие фикстуры тестов: временная БД, сервисы, QApplication."""
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
 
 import pytest
+
+# Ключ подписи сеанса для тестов: без ключа веб-служба не запускается.
+os.environ.setdefault("CMDB_WEB_SECRET", "test-secret-key-0123456789abcdef")
 
 # Корень проекта в sys.path: тесты запускаются и из каталога tests/.
 ROOT = Path(__file__).resolve().parent.parent

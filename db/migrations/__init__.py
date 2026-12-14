@@ -20,6 +20,9 @@
 `dictionaries`, `attribute_values`) удаляются: значения живут в общих
 таблицах attr_<код> без привязки к типу устройства.
 Версия 16 — память фильтров: последние условия поиска по разделу и логину.
+Версия 17 — безопасность: сеансы веб-версии, ограничение подбора пароля,
+журнал входов и событий учётных записей, история паролей, обязательная
+смена пароля и параметры хеша в записи.
 
 Каждый шаг — либо SQL-текст, либо функция(conn). Функции нужны там, где
 решение зависит от состояния БД: добавить колонку только при её отсутствии,
@@ -33,7 +36,7 @@ from typing import Callable
 
 logger = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 16
+SCHEMA_VERSION = 17
 
 
 def current_version(conn: sqlite3.Connection) -> int:
@@ -1013,6 +1016,91 @@ def _migrate_v16(conn: sqlite3.Connection) -> None:
     logger.info("Миграция v16: таблица filter_state")
 
 
+#: Версия 17: сеансы веб-версии, журнал входов и событий учётных записей,
+#: история паролей и поля парольной политики в app_users.
+_SCHEMA_V17_SECURITY = """
+CREATE TABLE IF NOT EXISTS web_sessions (
+    session_id  TEXT PRIMARY KEY,
+    login       TEXT NOT NULL,
+    created_at  TEXT NOT NULL,
+    last_seen   TEXT NOT NULL,
+    expires_at  TEXT NOT NULL,
+    address     TEXT,
+    user_agent  TEXT,
+    csrf_token  TEXT NOT NULL DEFAULT '',
+    revoked     INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS ix_web_sessions_login
+    ON web_sessions(login);
+CREATE INDEX IF NOT EXISTS ix_web_sessions_expires
+    ON web_sessions(expires_at);
+
+CREATE TABLE IF NOT EXISTS login_attempts (
+    attempt_id   INTEGER PRIMARY KEY AUTOINCREMENT,
+    login        TEXT NOT NULL,
+    attempted_at TEXT NOT NULL,
+    address      TEXT,
+    result       TEXT NOT NULL,
+    reason       TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_login_attempts_login
+    ON login_attempts(login, attempted_at DESC);
+
+CREATE TABLE IF NOT EXISTS auth_events (
+    event_id    INTEGER PRIMARY KEY AUTOINCREMENT,
+    occurred_at TEXT NOT NULL,
+    event_type  TEXT NOT NULL,
+    actor       TEXT,
+    target      TEXT,
+    address     TEXT,
+    details     TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_auth_events_time
+    ON auth_events(occurred_at DESC);
+CREATE INDEX IF NOT EXISTS ix_auth_events_target
+    ON auth_events(target, occurred_at DESC);
+
+CREATE TABLE IF NOT EXISTS password_history (
+    history_id    INTEGER PRIMARY KEY AUTOINCREMENT,
+    login         TEXT NOT NULL,
+    password_hash TEXT NOT NULL,
+    password_salt TEXT NOT NULL,
+    algorithm     TEXT NOT NULL DEFAULT 'pbkdf2_sha256',
+    iterations    INTEGER NOT NULL DEFAULT 0,
+    created_at    TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_password_history_login
+    ON password_history(login, created_at DESC);
+"""
+
+#: Новые поля учётной записи: обязательная смена пароля, срок, блокировка,
+#: параметры хеша. Добавляются по одному: колонки может уже не быть.
+_V17_USER_COLUMNS: tuple[tuple[str, str], ...] = (
+    ("must_change_password", "INTEGER NOT NULL DEFAULT 0"),
+    ("password_changed_at", "TEXT"),
+    ("failed_count", "INTEGER NOT NULL DEFAULT 0"),
+    ("locked_until", "TEXT"),
+    ("password_algo", "TEXT NOT NULL DEFAULT 'pbkdf2_sha256'"),
+    ("password_iterations", "INTEGER NOT NULL DEFAULT 0"),
+)
+
+
+def _migrate_v17(conn: sqlite3.Connection) -> None:
+    """Безопасность: сеансы, блокировка, журнал входов, история паролей."""
+    conn.executescript(_SCHEMA_V17_SECURITY)
+    existing = _columns(conn, "app_users")
+    for name, definition in _V17_USER_COLUMNS:
+        if name not in existing:
+            conn.execute(f"ALTER TABLE app_users ADD COLUMN {name} {definition}")
+    # Действующим паролям срок отсчитывается от обновления: иначе после
+    # миграции все пароли сразу считались бы просроченными.
+    conn.execute(
+        "UPDATE app_users SET password_changed_at = created_at"
+        " WHERE password_changed_at IS NULL"
+    )
+    logger.info("Миграция v17: сеансы, журнал входов, история паролей")
+
+
 MIGRATIONS: dict[int, str | Callable[[sqlite3.Connection], None]] = {
     2: _migrate_v2,
     3: _SCHEMA_V3_STATUSES,
@@ -1029,6 +1117,7 @@ MIGRATIONS: dict[int, str | Callable[[sqlite3.Connection], None]] = {
     14: _migrate_v14,
     15: _migrate_v15,
     16: _migrate_v16,
+    17: _migrate_v17,
 }
 
 

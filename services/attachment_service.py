@@ -29,6 +29,95 @@ ALLOWED_SUFFIXES = (
 #: Предельный размер одного файла, байт.
 MAX_FILE_BYTES = 50 * 1024 * 1024
 
+#: Ожидаемые первые байты файла: расширение не важнее содержимого.
+#: Файл с расширением .jpg и содержимым программы отклоняется.
+SIGNATURES: tuple[tuple[bytes, tuple[str, ...]], ...] = (
+    (b"%PDF-", (".pdf",)),
+    (b"\x89PNG\r\n\x1a\n", (".png",)),
+    (b"\xff\xd8\xff", (".jpg", ".jpeg")),
+    (b"GIF87a", (".gif",)),
+    (b"GIF89a", (".gif",)),
+    (b"BM", (".bmp",)),
+    (b"II*\x00", (".tif", ".tiff")),
+    (b"MM\x00*", (".tif", ".tiff")),
+    (b"PK\x03\x04", (".docx", ".xlsx", ".ods", ".zip")),
+    (b"Rar!\x1a\x07", (".rar",)),
+    (b"\xd0\xcf\x11\xe0", (".doc", ".xls")),
+)
+#: Что отдаётся браузеру как скачиваемый файл: тип — из списка, не из файла.
+MEDIA_TYPES: dict[str, str] = {
+    ".pdf": "application/pdf",
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".gif": "image/gif",
+    ".bmp": "image/bmp",
+    ".tif": "image/tiff",
+    ".tiff": "image/tiff",
+    ".doc": "application/msword",
+    ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    ".xls": "application/vnd.ms-excel",
+    ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    ".ods": "application/vnd.oasis.opendocument.spreadsheet",
+    ".txt": "text/plain",
+    ".zip": "application/zip",
+    ".rar": "application/vnd.rar",
+}
+#: Текстовые файлы: у них нет сигнатуры, допустим любой читаемый текст.
+TEXT_SUFFIXES = (".txt",)
+
+
+def sniff_suffixes(head: bytes) -> tuple[str, ...]:
+    """Содержимое по первым байтам: какие расширения ему соответствуют."""
+    data = bytes(head or b"")
+    for signature, suffixes in SIGNATURES:
+        if data.startswith(signature):
+            return suffixes
+    return ()
+
+
+def check_content(path: Path, suffix: str) -> None:
+    """Проверяет содержимое файла по первым байтам.
+
+    Расширение .jpg с содержимым программы — ошибка. Текстовый файл с
+    двоичными байтами — тоже. Пропуск сомнительного файла нельзя.
+    """
+    source = Path(path)
+    try:
+        with source.open("rb") as handle:
+            head = handle.read(1024)
+    except OSError as exc:
+        raise ValidationError("file", f"Файл не прочитан: {exc}") from exc
+    suffix = str(suffix or source.suffix).lower()
+    if suffix in TEXT_SUFFIXES:
+        if b"\x00" in head:
+            raise ValidationError(
+                "file", "Текстовый файл содержит двоичные данные — отказано",
+            )
+        try:
+            head.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise ValidationError(
+                "file", "Текстовый файл не в UTF-8 — отказано",
+            ) from exc
+        return
+    allowed = sniff_suffixes(head)
+    if not allowed:
+        raise ValidationError(
+            "file", "Содержимое файла не совпадает с расширением — отказано",
+        )
+    if suffix not in allowed:
+        raise ValidationError(
+            "file",
+            f"Содержимое файла — {', '.join(allowed)}, а расширение {suffix} — "
+            "отказано",
+        )
+
+
+def media_type(suffix: str) -> str:
+    """Тип для скачивания: из списка разрешённых или без типа."""
+    return MEDIA_TYPES.get(str(suffix).lower(), "application/octet-stream")
+
 
 class AttachmentService:
     """Вложения к записям любой сущности."""
@@ -79,6 +168,10 @@ class AttachmentService:
                 "file",
                 f"Файл больше {MAX_FILE_BYTES // (1024 * 1024)} МБ",
             )
+        if size <= 0:
+            raise ValidationError("file", "Пустой файл приложить нельзя")
+        # Содержимое важнее расширения: подмена *.exe на *.jpg не пройдёт.
+        check_content(source, source.suffix.lower())
 
         stored = f"{uuid.uuid4().hex}{source.suffix.lower()}"
         target = self.folder / stored
@@ -150,4 +243,13 @@ class AttachmentService:
             logger.warning("Файл вложения %s не удалён", attachment_id)
 
 
-__all__ = ["AttachmentService", "ALLOWED_SUFFIXES", "MAX_FILE_BYTES"]
+__all__ = [
+    "AttachmentService",
+    "ALLOWED_SUFFIXES",
+    "MAX_FILE_BYTES",
+    "MEDIA_TYPES",
+    "SIGNATURES",
+    "check_content",
+    "media_type",
+    "sniff_suffixes",
+]

@@ -132,7 +132,7 @@ def test_auth_role_change_and_last_admin(services):
     """Роль меняется в базе; последнего администратора не отключить."""
     auth = services.auth
     auth.ensure_bootstrap()
-    editor_id = auth.add("ivanov", "secret1", "editor")
+    editor_id = auth.add("ivanov", "Editor-Pass-2026!", "editor")
 
     auth.set_role(editor_id, "viewer")
     assert auth.get(editor_id)["role"] == "viewer"

@@ -10,9 +10,11 @@
 """
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -20,30 +22,44 @@ import threading
 import time
 from pathlib import Path
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import quote, urlparse
 
-from fastapi import FastAPI, Request
+from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import (
     FileResponse,
     HTMLResponse,
     JSONResponse,
     RedirectResponse,
+    Response,
 )
 
+from repositories.auth_events import EVENT_LABELS, EVENT_REQUEST_BLOCKED
 from repositories.filter_state import FilterStateRepository
 from services import AppServices
-from services.auth_service import AuthService, check_password
+from services.attachment_service import MAX_FILE_BYTES, media_type
+from services.auth_service import AuthService
 from services.inventory_service import RESULT_LABELS
+from services.web_sessions import WebSessionService
 from services.report_service import REPORTS, REPORT_LABELS
+from utils.config import load_config
 from utils.documents import inventory_protocol
 from utils.errors import CmdbError, StaleVersionError
 from utils.timeutil import to_local_text
 from utils.fields import FIELDS
 from utils.validators import STATUS_LABELS
-from web import forms
-from web.db import database_path, ensure_admin, open_database
+from web import access, forms
+from web.db import database_path, open_database
+from web.security import (
+    WebSettings,
+    csrf_valid,
+    load_settings,
+    new_csrf_token,
+    origin_allowed,
+    security_headers,
+)
 from web.ui import (
-    INVENTORY_SCRIPT,
+    inventory_script,
+    filter_script,
     Table,
     card,
     chip,
@@ -59,10 +75,9 @@ _ROOT = Path(__file__).resolve().parent.parent
 if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
-#: Секрет подписи сеанса. В боевом режиме задаётся переменной окружения.
-SECRET = os.environ.get("CMDB_WEB_SECRET", "change-me-please")
+#: Имя cookie по умолчанию: настройка может задать своё.
 COOKIE_NAME = "cmdb_session"
-#: Сколько живёт сеанс, секунд (8 часов).
+#: Сколько живёт сеанс по умолчанию, секунд (8 часов).
 SESSION_TTL = 8 * 3600
 #: Ключ управления сервером для запуска с другого компьютера.
 ADMIN_TOKEN = os.environ.get("CMDB_WEB_ADMIN_TOKEN", "")
@@ -95,38 +110,6 @@ PAGE_SIZE = 500
 # --------------------------------------------------------------------- #
 #  Сеанс
 # --------------------------------------------------------------------- #
-def _sign(payload: str) -> str:
-    return hmac.new(
-        SECRET.encode("utf-8"), payload.encode("utf-8"), hashlib.sha256
-    ).hexdigest()
-
-
-def make_session(login: str) -> str:
-    """Подписанный сеанс: логин и время окончания."""
-    expires = int(time.time()) + SESSION_TTL
-    payload = f"{login}|{expires}"
-    return f"{payload}|{_sign(payload)}"
-
-
-def read_session(token: str | None) -> str | None:
-    """Логин из сеанса или None, если подпись неверна или срок истёк."""
-    if not token:
-        return None
-    parts = str(token).split("|")
-    if len(parts) != 3:
-        return None
-    login, expires, signature = parts
-    payload = f"{login}|{expires}"
-    if not hmac.compare_digest(signature, _sign(payload)):
-        return None
-    try:
-        if int(expires) < int(time.time()):
-            return None
-    except ValueError:
-        return None
-    return login
-
-
 # --------------------------------------------------------------------- #
 #  Доступ
 # --------------------------------------------------------------------- #
@@ -139,14 +122,38 @@ def account_by_login(database, login: str) -> dict | None:
 
 
 def current_account(request: Request) -> dict | None:
-    """Учётная запись текущего запроса."""
-    login = read_session(request.cookies.get(COOKIE_NAME))
-    if login is None:
+    """Учётная запись текущего запроса.
+
+    Сеанс лежит на сервере: проверяются подпись, отзыв, абсолютный срок и
+    бездействие. Бездействие — 20 минут, у администратора — 15 минут.
+    """
+    cached = getattr(request.state, "account", None)
+    if cached is not None:
+        return cached
+    state = request.app.state
+    settings: WebSettings = state.settings
+    session = state.sessions.get(request.cookies.get(settings.cookie_name))
+    if session is None:
         return None
-    database = request.app.state.database
-    account = account_by_login(database, login)
-    if account is not None:
-        account["db_label"] = str(request.app.state.db_path.name)
+    account = account_by_login(state.database, str(session["login"]))
+    if account is None:
+        state.sessions.revoke(str(session["session_id"]))
+        return None
+    if state.sessions.is_idle(session, str(account.get("role"))):
+        state.sessions.revoke(str(session["session_id"]))
+        state.auth.events.add(
+            "session_revoked", actor=str(account["login"]),
+            target=str(account["login"]),
+            details="сеанс закрыт по бездействию",
+        )
+        return None
+    state.sessions.touch(str(session["session_id"]))
+    account["session_id"] = str(session["session_id"])
+    account["csrf_token"] = str(session.get("csrf_token") or "")
+    account.update(state.auth.password_state(account))
+    account["db_label"] = str(state.db_path.name)
+    request.state.account = account
+    request.state.session = session
     return account
 
 
@@ -158,7 +165,8 @@ def department_scope(account: dict) -> str | None:
 
 
 def can_edit(account: dict) -> bool:
-    return str(account.get("role")) in ("admin", "editor")
+    """Права на правку: одна точка проверки для всех страниц."""
+    return access.can_write(account)
 
 
 def services_for(request: Request, account: dict) -> AppServices:
@@ -222,8 +230,10 @@ def scope_sql(database, entity: str, scope: str | None) -> tuple[str, list]:
 # --------------------------------------------------------------------- #
 def _page(request: Request, account: dict, title: str, body: str,
           active: str = "", subtitle: str = "", status: int = 200):
+    nonce = str(getattr(request.state, "nonce", "") or "")
     return HTMLResponse(
-        layout(title, account, body, active, subtitle), status_code=status
+        layout(title, account, body, active, subtitle, nonce),
+        status_code=status,
     )
 
 
@@ -247,14 +257,156 @@ def _login_redirect() -> RedirectResponse:
 # --------------------------------------------------------------------- #
 #  Приложение
 # --------------------------------------------------------------------- #
-def create_app(path: str | None = None) -> FastAPI:
+_FORM_RE = re.compile(r"(<form[^>]*method=['\"]post['\"][^>]*>)", re.I)
+_CSRF_SKIP_ACTIONS = ("/login", "/logout")
+
+
+def _inject_csrf(text: str, token: str) -> str:
+    """Вставляет номер формы во все POST-формы страницы.
+
+    Номер привязан к сеансу и лежит на сервере. Вставка в одном месте — все
+    формы защищены, в том числе формы, добавленные позже.
+    """
+    if not token or "<form" not in text:
+        return text
+    field = ("<input type='hidden' name='csrf_token'"
+             f" value='{esc(token)}'>")
+
+    def add(match: re.Match) -> str:
+        tag = match.group(1)
+        if any(f"'{action}'" in tag or f"\"{action}\"" in tag
+               for action in _CSRF_SKIP_ACTIONS):
+            return tag
+        return tag + field
+
+    return _FORM_RE.sub(add, text, count=500)
+
+
+def _client_address(request: Request) -> str:
+    """Адрес клиента: для журнала входов."""
+    return str(request.client.host) if request.client else ""
+
+
+def _origin_ok(request: Request) -> bool:
+    """Совпадает ли источник запроса с адресом сервера."""
+    settings: WebSettings = request.app.state.settings
+    extra: tuple[str, ...] = ()
+    if settings.public_url:
+        host = urlparse(settings.public_url).hostname
+        extra = (host,) if host else ()
+    return origin_allowed(
+        request.headers.get("origin", ""),
+        request.headers.get("referer", ""),
+        request.headers.get("host", ""),
+        extra,
+    )
+
+
+def _blocked(request: Request, account: dict | None, path: str,
+            details: str) -> None:
+    """Пишет отказ в журнал событий."""
+    request.app.state.auth.events.add(
+        EVENT_REQUEST_BLOCKED, actor=str((account or {}).get("login") or ""),
+        target=path, address=_client_address(request), details=details,
+    )
+
+
+def create_app(path: str | None = None,
+               settings: WebSettings | None = None) -> FastAPI:
     """Собирает приложение. path — файл базы приложения (для проверки)."""
-    application = FastAPI(title="CMDB web", docs_url=None, redoc_url=None)
+    if settings is None:
+        settings = load_settings(load_config())
+
+    async def request_guard(request: Request) -> None:
+        """Одна проверка на каждый изменяющий запрос.
+
+        Подделка форм: номер из сеанса плюс совпадение Origin/Referer с
+        адресом сервера. Вход и выход проверять не нужно — сеанса ещё нет.
+        """
+        if request.method.upper() in access.READ_ONLY_METHODS:
+            return
+        path = request.url.path
+        # Остановка сервера — только по ключу программы, без сеанса.
+        if path == "/api/server/stop":
+            return
+        # Источник проверяется у каждого POST, включая вход и выход.
+        if not _origin_ok(request):
+            _blocked(request, None, path,
+                     "Origin/Referer не совпадает с адресом сервера")
+            raise HTTPException(status_code=403, detail="Запрос отклонён")
+        if path in ("/login", "/logout"):
+            return
+        form = await request.form()
+        account = current_account(request)
+        if account is None:
+            _blocked(request, None, path, "изменение без входа в систему")
+            raise HTTPException(status_code=403, detail="Запрос отклонён")
+        if not csrf_valid(str(account.get("csrf_token") or ""),
+                           str(form.get(settings.csrf_field) or "")):
+            _blocked(request, account, path, "неверный номер формы (CSRF)")
+            raise HTTPException(status_code=403, detail="Запрос отклонён")
+
+    application = FastAPI(
+        title="CMDB web", docs_url=None, redoc_url=None, openapi_url=None,
+        dependencies=[Depends(request_guard)],
+    )
     database = open_database(path)
-    ensure_admin(database)
+    application.state.settings = settings
     application.state.database = database
     application.state.db_path = database_path(path)
-    application.state.auth = AuthService(database)
+    sessions = WebSessionService(
+        database, settings.secret, settings.idle_minutes,
+        settings.admin_idle_minutes, settings.absolute_hours,
+    )
+    application.state.sessions = sessions
+    auth = AuthService(
+        database, iterations=settings.password_iterations,
+        revoke_sessions=sessions.revoke_login,
+    )
+    auth.ensure_bootstrap()
+    application.state.auth = auth
+
+    @application.middleware("http")
+    async def security_middleware(request: Request, call_next):
+        """Заголовки безопасности, HTTPS и обязательная смена пароля."""
+        nonce = new_csrf_token()
+        request.state.nonce = nonce
+        https = request.url.scheme == "https"
+        client_host = str(request.client.host) if request.client else ""
+        if (settings.https_only and not https
+                and client_host not in ("127.0.0.1", "::1")):
+            return RedirectResponse(
+                str(request.url.replace(scheme="https")), status_code=307
+            )
+        account = current_account(request)
+        if account is not None and (
+            account.get("must_change_password")
+            or account.get("password_expired")
+        ):
+            allowed_paths = ("/password", "/logout", "/login", "/health")
+            if request.url.path not in allowed_paths:
+                return RedirectResponse("/password", status_code=303)
+        response = await call_next(request)
+        content = b""
+        async for chunk in getattr(response, "body_iterator", []):
+            content += chunk
+        if "text/html" in str(response.headers.get("content-type") or ""):
+            if account is not None:
+                content = _inject_csrf(
+                    content.decode("utf-8", "replace"),
+                    str(account.get("csrf_token") or ""),
+                ).encode("utf-8")
+        headers = {name: value for name, value in response.headers.items()
+                   if name.lower() not in ("content-length", "content-type")}
+        headers.update(security_headers(nonce, https))
+        result = Response(content=content, status_code=response.status_code,
+                         headers=headers,
+                         media_type=response.headers.get("content-type"))
+        for name, value in response.headers.items():
+            if name.lower() in ("content-disposition", "location", "set-cookie",
+                                "allow"):
+                result.headers[name] = value
+        return result
 
     # ------------------------------------------------------------------ #
     #  Служебные
@@ -304,38 +456,99 @@ def create_app(path: str | None = None) -> FastAPI:
     def login_form(request: Request, next: str = ""):
         if current_account(request) is not None:
             return RedirectResponse("/search", status_code=303)
-        return HTMLResponse(login_layout(_login_body(next_url=next)))
+        nonce = str(getattr(request.state, "nonce", "") or "")
+        return HTMLResponse(login_layout(_login_body(next_url=next), nonce))
 
     @application.post("/login")
     async def login(request: Request):
+        """Вход: проверка пароля, блокировка перебора и серверный сеанс."""
         form = await request.form()
         login_text = str(form.get("login") or "").strip().lower()
         password = str(form.get("password") or "")
         next_url = str(form.get("next") or "")
-        account = account_by_login(database, login_text)
-        if account is None or not check_password(
-            password, account["password_salt"], account["password_hash"]
-        ):
+        address = _client_address(request)
+        # Хеш и пауза — в отдельном потоке: вход не блокирует других.
+        account = await asyncio.to_thread(
+            auth.authenticate, login_text, password, address, True
+        )
+        if account is None:
+            nonce = str(getattr(request.state, "nonce", "") or "")
             return HTMLResponse(
                 login_layout(_login_body("Неверный логин или пароль.",
-                                        next_url)),
+                                        next_url), nonce),
                 status_code=401,
             )
-        response = RedirectResponse(
-            next_url if next_url.startswith("/") else "/search",
-            status_code=303,
+        token, _session = sessions.create(
+            login_text, address, request.headers.get("user-agent", ""),
+            str(account.get("role") or "viewer"),
         )
+        flags = auth.password_state(account)
+        target = next_url if next_url.startswith("/") else "/search"
+        if flags["must_change_password"] or flags["password_expired"]:
+            target = "/password"
+        response = RedirectResponse(target, status_code=303)
         response.set_cookie(
-            COOKIE_NAME, make_session(login_text), httponly=True,
-            samesite="lax", max_age=SESSION_TTL,
+            settings.cookie_name, token, httponly=True, samesite="lax",
+            secure=bool(settings.session_secure
+                        or request.url.scheme == "https"),
+            max_age=settings.absolute_hours * 3600, path="/",
         )
         return response
 
     @application.post("/logout")
-    def logout():
+    def logout(request: Request):
+        """Выход отзывает сеанс на сервере, а не только чистит cookie."""
+        token = request.cookies.get(settings.cookie_name)
+        session = sessions.get(token)
+        if session is not None:
+            sessions.revoke(str(session["session_id"]))
+            auth.register_logout(str(session["login"]), _client_address(request))
         response = RedirectResponse("/login", status_code=303)
-        response.delete_cookie(COOKIE_NAME)
+        response.delete_cookie(settings.cookie_name)
         return response
+
+    @application.get("/password", response_class=HTMLResponse)
+    def password_form(request: Request, error: str = ""):
+        """Смена своего пароля. Обязательна при первом входе и после сброса."""
+        account = _login_or_none(request)
+        if account is None:
+            return _login_redirect()
+        return _page(
+            request, account, "Смена пароля", _password_body(account, error),
+            "/password", "Пароль меняется только здесь, вход — с новым паролем.",
+            status=400 if error else 200,
+        )
+
+    @application.post("/password")
+    async def password_save(request: Request):
+        account = _login_or_none(request)
+        if account is None:
+            return _login_redirect()
+        form = await request.form()
+        old = str(form.get("old_password") or "")
+        new = str(form.get("new_password") or "")
+        repeat = str(form.get("repeat_password") or "")
+        forced = bool(account.get("must_change_password")
+                      or account.get("password_expired"))
+        error = ""
+        if new != repeat:
+            error = "Новый пароль и повтор не совпадают."
+        else:
+            try:
+                auth.change_own_password(
+                    str(account["login"]), "" if forced else old, new,
+                    force=forced,
+                )
+            except CmdbError as exc:
+                error = str(exc)
+        if error:
+            return _page(
+                request, account, "Смена пароля",
+                _password_body(account, error), "/password", status=400,
+            )
+        sessions.revoke_login(str(account["login"]),
+                              except_id=str(account.get("session_id") or ""))
+        return RedirectResponse("/search", status_code=303)
 
     @application.get("/", response_class=HTMLResponse)
     def root(request: Request):
@@ -531,7 +744,7 @@ def create_app(path: str | None = None) -> FastAPI:
         account = _login_or_none(request)
         if account is None:
             return _login_redirect()
-        if account.get("role") != "admin":
+        if access.denied(account, "admin"):
             return _denied(account)
         record = _record(database, account, entity, key)
         if record is None:
@@ -656,13 +869,22 @@ def create_app(path: str | None = None) -> FastAPI:
         handle, temp_name = tempfile.mkstemp(suffix=suffix)
         os.close(handle)
         try:
+            # Размер проверяется и здесь: форма может обмануть браузер.
+            written = 0
             with open(temp_name, "wb") as target:
-                shutil.copyfileobj(upload.file, target)
+                while True:
+                    chunk = upload.file.read(64 * 1024)
+                    if not chunk:
+                        break
+                    written += len(chunk)
+                    if written > MAX_FILE_BYTES:
+                        raise ValueError("Файл больше предела")
+                    target.write(chunk)
             services_for(request, account).attachments.add(
                 entity, str(record[forms.key_field(entity)]), temp_name,
                 caption, str(account["login"]),
             )
-        except CmdbError:
+        except (CmdbError, ValueError):
             pass  # причину покажет список вложений
         except OSError:
             pass
@@ -678,15 +900,33 @@ def create_app(path: str | None = None) -> FastAPI:
 
     @application.get("/attachment/{attachment_id}")
     def attach_download(request: Request, attachment_id: int):
+        """Скачивание только своей записи: чужое выглядит как отсутствующее."""
         account = _login_or_none(request)
         if account is None:
             return _login_redirect()
+        row = database.query_one(
+            "SELECT entity, entity_key, file_name FROM attachments"
+            " WHERE attachment_id = ?", (int(attachment_id),),
+        )
+        if row is None:
+            return HTMLResponse("Вложение не найдено", status_code=404)
+        entity = str(row["entity"])
+        record = _record(database, account, entity, str(row["entity_key"]))
+        if record is None:
+            return HTMLResponse("Вложение не найдено", status_code=404)
         service = services_for(request, account).attachments
         try:
             path = service.path(int(attachment_id))
-        except CmdbError as exc:
-            return HTMLResponse(esc(str(exc)), status_code=404)
-        return FileResponse(str(path), filename=path.name)
+        except CmdbError:
+            return HTMLResponse("Вложение не найдено", status_code=404)
+        name = quote(str(row["file_name"] or path.name), safe="")
+        return FileResponse(
+            str(path), media_type=media_type(path.suffix),
+            headers={
+                "Content-Disposition":
+                    f"attachment; filename*=UTF-8''{name}",
+            },
+        )
 
     # ------------------------------------------------------------------ #
     #  Отчёты
@@ -786,7 +1026,7 @@ def create_app(path: str | None = None) -> FastAPI:
                 session_row, sessions, items, totals, checked,
                 can_edit(account), error,
             )
-            + INVENTORY_SCRIPT
+            + inventory_script(str(getattr(request.state, "nonce", "") or ""))
         )
         return _page(
             request, account, "Инвентаризация", body, "/inventory",
@@ -932,6 +1172,7 @@ def create_app(path: str | None = None) -> FastAPI:
                     error_block(f"Номер «{code}» не найден среди техники.")
                     + "<p class='actions'><a class='btn btn-ghost' "
                     "href='/inventory'>К инвентаризации</a></p>",
+                    nonce=str(getattr(request.state, "nonce", "") or ""),
                 ),
                 status_code=404,
             )
@@ -949,7 +1190,7 @@ def create_app(path: str | None = None) -> FastAPI:
                 mark_label = RESULT_LABELS.get(str(mark["result"]), "")
         body = _item_body(
             found, current, can_edit(account), done, error, mark_label,
-        ) + INVENTORY_SCRIPT
+        ) + inventory_script(str(getattr(request.state, "nonce", "") or ""))
         return _page(
             request, account,
             f"{found['type_label']} {found['equipment_no']}",
@@ -1177,7 +1418,7 @@ def create_app(path: str | None = None) -> FastAPI:
         account = _login_or_none(request)
         if account is None:
             return _login_redirect()
-        if account.get("role") != "admin":
+        if access.denied(account, "admin"):
             return _denied(account)
         auth: AuthService = application.state.auth
         users = auth.list_users()
@@ -1190,6 +1431,25 @@ def create_app(path: str | None = None) -> FastAPI:
         }
         rows = []
         for item in users:
+            locked = bool(item.get("is_locked"))
+            state = (chip("заблокирована", "danger") if locked
+                     else chip("активна", "ok"))
+            if int(item.get("must_change_password") or 0):
+                state += " " + chip("нужна смена", "warn")
+            lock_form = (
+                f"<form method='post' action='/accounts/{item['id']}/unlock'>"
+                "<button class='btn btn-ghost'>Разблокировать</button></form>"
+                if locked else
+                f"<form method='post' action='/accounts/{item['id']}/lock'"
+                " data-confirm='Заблокировать учётную запись?'>"
+                "<button class='btn btn-ghost'>Заблокировать</button></form>"
+            )
+            delete_form = (
+                f"<form method='post' action='/accounts/{item['id']}/delete'"
+                " data-confirm='Удалить учётную запись? Журнал и история "
+                "останутся.'><button class='btn btn-danger'>Удалить"
+                "</button></form>"
+            )
             rows.append([
                 esc(item["login"]),
                 esc(item["full_name"]),
@@ -1198,6 +1458,7 @@ def create_app(path: str | None = None) -> FastAPI:
                 chip("задан" if has_password.get(int(item["id"])) else "не задан",
                      "ok" if has_password.get(int(item["id"])) else "warn"),
                 esc("да" if item["is_active"] else "нет"),
+                state,
                 f"<form method='post' action='/accounts/{item['id']}/role'>"
                 "<select name='role'>"
                 + "".join(
@@ -1212,6 +1473,7 @@ def create_app(path: str | None = None) -> FastAPI:
                 f"<form method='post' action='/accounts/{item['id']}/password'>"
                 "<input name='password' type='password' placeholder='новый пароль'>"
                 "<button class='btn btn-ghost'>Пароль</button></form>",
+                lock_form + delete_form,
             ])
         body = (
             error_block(error)
@@ -1230,17 +1492,32 @@ def create_app(path: str | None = None) -> FastAPI:
             "<button class='btn btn-primary'>Добавить</button></div></form></div>"
             + render_table(Table(
                 ["Логин", "ФИО", "Подразделение", "Роль", "Пароль", "Вход",
-                 "", ""], rows, foot="Логин один для браузера и программы."))
+                 "Состояние", "Роль и отдел", "Новый пароль", "Замок"], rows,
+                foot="Логин один для браузера и программы."))
+            + "<h2>События учётных записей</h2>"
+            + render_table(Table(
+                ["Когда", "Событие", "Кто", "Кого", "Адрес", "Подробности"],
+                [[
+                    esc(to_local_text(str(item.get("occurred_at") or ""))),
+                    esc(EVENT_LABELS.get(str(item.get("event_type")),
+                                         item.get("event_type"))),
+                    esc(item.get("actor")),
+                    esc(item.get("target")),
+                    esc(item.get("address")),
+                    esc(item.get("details")),
+                ] for item in auth.events.list(limit=50)],
+                foot="Последние 50 событий: вход, блокировка, смена пароля.",
+            ))
         )
         return _page(request, account, "Учётные записи", body, "/accounts",
-                     "Роли, подразделения и пароли.")
+                     "Роли, подразделения, пароли, блокировка и журнал входов.")
 
     @application.post("/accounts")
     async def account_create(request: Request):
         account = _login_or_none(request)
         if account is None:
             return _login_redirect()
-        if account.get("role") != "admin":
+        if access.denied(account, "admin"):
             return _denied(account)
         auth: AuthService = application.state.auth
         form = await request.form()
@@ -1260,7 +1537,7 @@ def create_app(path: str | None = None) -> FastAPI:
         account = _login_or_none(request)
         if account is None:
             return _login_redirect()
-        if account.get("role") != "admin":
+        if access.denied(account, "admin"):
             return _denied(account)
         auth: AuthService = application.state.auth
         form = await request.form()
@@ -1281,12 +1558,63 @@ def create_app(path: str | None = None) -> FastAPI:
         account = _login_or_none(request)
         if account is None:
             return _login_redirect()
-        if account.get("role") != "admin" and int(account_id) != int(account["id"]):
+        if access.denied(account, "admin") \
+                and int(account_id) != int(account["id"]):
             return _denied(account)
-        auth: AuthService = application.state.auth
         form = await request.form()
+        text = str(form.get("password") or "")
         try:
-            auth.set_password(int(account_id), str(form.get("password") or ""))
+            # Сброс администратором: временный пароль и обязательная смена.
+            if access.allowed(account, "admin"):
+                auth.reset_password(int(account_id), text,
+                                    actor=str(account["login"]))
+            else:
+                auth.set_password(int(account_id), text,
+                                  actor=str(account["login"]))
+        except CmdbError as exc:
+            return RedirectResponse(f"/accounts?error={str(exc)}", status_code=303)
+        return RedirectResponse("/accounts", status_code=303)
+
+    @application.post("/accounts/{account_id}/unlock")
+    def account_unlock(request: Request, account_id: int):
+        """Снять блокировку кнопкой администратора."""
+        account = _login_or_none(request)
+        if account is None:
+            return _login_redirect()
+        if access.denied(account, "admin"):
+            return _denied(account)
+        try:
+            auth.unlock(int(account_id), actor=str(account["login"]))
+        except CmdbError as exc:
+            return RedirectResponse(f"/accounts?error={str(exc)}", status_code=303)
+        return RedirectResponse("/accounts", status_code=303)
+
+    @application.post("/accounts/{account_id}/lock")
+    def account_lock(request: Request, account_id: int):
+        """Заблокировать учётную запись. Себя заблокировать нельзя."""
+        account = _login_or_none(request)
+        if account is None:
+            return _login_redirect()
+        if access.denied(account, "admin"):
+            return _denied(account)
+        try:
+            auth.lock(int(account_id), actor_id=int(account["id"]),
+                      actor=str(account["login"]))
+        except CmdbError as exc:
+            return RedirectResponse(f"/accounts?error={str(exc)}", status_code=303)
+        return RedirectResponse("/accounts", status_code=303)
+
+    @application.post("/accounts/{account_id}/delete")
+    def account_delete(request: Request, account_id: int):
+        """Удалить учётную запись: журнал и история за ней сохраняются."""
+        account = _login_or_none(request)
+        if account is None:
+            return _login_redirect()
+        if access.denied(account, "admin"):
+            return _denied(account)
+        try:
+            auth.delete(int(account_id), actor=str(account["login"]),
+                        actor_id=int(account["id"]))
         except CmdbError as exc:
             return RedirectResponse(f"/accounts?error={str(exc)}", status_code=303)
         return RedirectResponse("/accounts", status_code=303)
@@ -1299,7 +1627,7 @@ def create_app(path: str | None = None) -> FastAPI:
         account = _login_or_none(request)
         if account is None:
             return _login_redirect()
-        if account.get("role") != "admin":
+        if access.denied(account, "admin"):
             return _denied(account)
         stats = database.stats()
         counts = " · ".join(
@@ -1357,6 +1685,41 @@ def _login_body(error: str = "", next_url: str = "") -> str:
         "<p class='hint'>Первый вход: логин <b>admin</b>, поле пароля пустое. "
         "После входа задайте пароль. Логин один для браузера и программы.</p>"
         "</div>"
+    )
+
+
+def _password_body(account: dict, error: str = "") -> str:
+    """Форма смены своего пароля в рамказ политики."""
+    forced = bool(account.get("must_change_password")
+                  or account.get("password_expired"))
+    left = account.get("password_days_left")
+    hint = ""
+    if forced:
+        hint = ("Пароль нужно задать сейчас: при первом входе или после "
+                "сброса другие страницы закрыты.")
+    elif isinstance(left, int) and left <= 14:
+        hint = f"Пароль действует ещё {left} дн. Смените его."
+    old_field = "" if forced else (
+        "<div><label>Старый пароль</label>"
+        "<input name='old_password' type='password' "
+        "autocomplete='current-password'></div>"
+    )
+    return (
+        error_block(error)
+        + "<div class='card'><div class='title'>Свой пароль</div>"
+        + (f"<p class='muted'>{esc(hint)}</p>" if hint else "")
+        + "<form method='post' action='/password'><div class='grid'>"
+        + old_field
+        + "<div><label>Новый пароль</label>"
+          "<input name='new_password' type='password' "
+          "autocomplete='new-password'></div>"
+          "<div><label>Повторите пароль</label>"
+          "<input name='repeat_password' type='password' "
+          "autocomplete='new-password'></div>"
+          "</div><p class='muted'>Не короче 12 символов, строчная и прописная "
+          "буквы, цифра и спецсимвол. Не равен логину и не из списка частых."
+          "</p><div class='actions'><button class='btn btn-primary'>"
+          "Сменить пароль</button></div></form></div>"
     )
 
 
@@ -1540,8 +1903,7 @@ def _card_body(request: Request, account: dict, entity: str,
         if account.get("role") == "admin":
             parts.append(
                 f"<form method='post' action='/entity/{entity}/{key}/delete'"
-                " onsubmit=\"return confirm('Удалить запись? Она останется в "
-                "истории.')\">"
+                " data-confirm='Удалить запись? Она останется в истории.'>"
                 "<button class='btn btn-danger'>Удалить запись</button></form>"
             )
     else:
@@ -1566,8 +1928,8 @@ def _card_body(request: Request, account: dict, entity: str,
         upload = (
             f"<form method='post' action='/entity/{entity}/{key}/attach'"
             " enctype='multipart/form-data' class='actions'>"
-            "<input type='file' name='file' style='max-width:320px'>"
-            "<input name='caption' placeholder='подпись' style='max-width:220px'>"
+            "<input type='file' name='file' class='w-320'>"
+            "<input name='caption' placeholder='подпись' class='w-220'>"
             "<button class='btn btn-primary'>Приложить</button></form>"
         )
     parts.append(
@@ -1629,8 +1991,7 @@ def _inventory_body(session_row, sessions: list[dict], items: list[dict],
         if active and editable:
             actions += (
                 f"<form method='post' action='/inventory/{session_id}/close'"
-                " onsubmit=\"return confirm('Закрыть проверку? Отметки "
-                "сохранятся.')\">"
+                " data-confirm='Закрыть проверку? Отметки сохранятся.'>"
                 "<button class='btn btn-ghost'>Закрыть проверку</button></form>"
             )
         actions += "</p>"
@@ -1663,8 +2024,8 @@ def _inventory_body(session_row, sessions: list[dict], items: list[dict],
             "QR-коду</div>"
             f"<form id='scan-form' method='post' "
             f"action='/inventory/{session_id}/scan' class='actions offline-queue'>"
-            "<input id='scan-code' name='code' autofocus "
-            "placeholder='Номер или QR-код' style='max-width:340px'>"
+                            "<input id='scan-code' name='code' autofocus "
+                "placeholder='Номер или QR-код' class='w-340'>"
             "<button class='btn btn-primary'>Найдено</button>"
             "<button type='button' class='btn btn-ghost' id='scan-open'>"
             "Сканер камерой</button></form>"
@@ -1843,8 +2204,15 @@ if __name__ == "__main__":
         _host = _args[_args.index("--host") + 1]
     if "--port" in _args:
         _port = int(_args[_args.index("--port") + 1])
-    print(f"Веб-версия CMDB: http://{_host}:{_port}/")
-    uvicorn.run("web.main:app", host=_host, port=_port)
+    # TLS: сертификат и ключ вне папки приложения, пути — в config.json.
+    _settings = load_settings(load_config())
+    _tls: dict = {}
+    if _settings.ssl_certfile:
+        _tls = {"ssl_certfile": _settings.ssl_certfile,
+                "ssl_keyfile": _settings.ssl_keyfile}
+    _scheme = "https" if _tls else "http"
+    print(f"Веб-версия CMDB: {_scheme}://{_host}:{_port}/")
+    uvicorn.run("web.main:app", host=_host, port=_port, **_tls)
 
 
 __all__ = [

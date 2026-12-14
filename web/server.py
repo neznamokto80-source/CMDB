@@ -15,6 +15,8 @@ from __future__ import annotations
 
 import json
 import os
+import secrets
+import shlex
 import subprocess
 import sys
 import time
@@ -34,6 +36,39 @@ DEFAULT_PORT = 8000
 WAIT_SECONDS = 15
 #: Имя файла состояния рядом с базой.
 STATE_FILE = "web_server.json"
+#: Программы, которые можно запустить на другом компьютере.
+#: Строка не передаётся оболочке: нет ; | && и подобного.
+ALLOWED_REMOTE_PROGRAMS = (
+    "ssh", "plink", "psexec", "scp", "curl", "python", "python3",
+)
+
+
+def safe_command(text: str) -> list[str]:
+    """Разбирает строку на программу и аргументы без оболочки.
+
+    Метасимволы оболочки запрещены: команда с ; | && не выполняется.
+    Программа — из списка разрешённых.
+    """
+    raw = str(text or "").strip()
+    if not raw:
+        raise ValueError("Пустая команда")
+    for mark in (";", "|", "&", "`", "$", ">", "<", "\n", "\r"):
+        if mark in raw:
+            raise ValueError(
+                f"Символ «{mark}» запрещён: команда выполняется без оболочки"
+            )
+    parts = shlex.split(raw)
+    if not parts:
+        raise ValueError("Пустая команда")
+    program = Path(parts[0]).name.lower()
+    if program.endswith(".exe"):
+        program = program[:-4]
+    if program not in ALLOWED_REMOTE_PROGRAMS:
+        raise ValueError(
+            "Программа не разрешена. Можно: "
+            + ", ".join(ALLOWED_REMOTE_PROGRAMS)
+        )
+    return parts
 
 
 def normalize_url(address: str, port: int = DEFAULT_PORT) -> str:
@@ -152,12 +187,19 @@ class WebServerController:
         env["CMDB_WEB_DB"] = str(self.db_path)
         env["CMDB_WEB_ADMIN_TOKEN"] = self.token
         env["PYTHONPATH"] = str(self.root)
+        # Ключ подписи сеанса: без него сервер не запустится.
+        env["CMDB_WEB_SECRET"] = self.secret_key()
         self.log_path.parent.mkdir(parents=True, exist_ok=True)
         log = open(self.log_path, "a", encoding="utf-8")  # noqa: SIM115 - живёт с процессом
         command = [
             sys.executable, "-m", "uvicorn", "web.main:app",
             "--host", self.host, "--port", str(self.port),
         ]
+        if self.cert_file():
+            command.extend([
+                "--ssl-certfile", self.cert_file(),
+                "--ssl-keyfile", self.key_file(),
+            ])
         creationflags = 0
         if os.name == "nt":
             creationflags = subprocess.CREATE_NEW_PROCESS_GROUP  # type: ignore[attr-defined]
@@ -217,6 +259,44 @@ class WebServerController:
         return {"ok": False, "message": str(answer.get("detail")
                                             or "Сервер не ответил")}
 
+    def secret_key(self) -> str:
+        """Ключ подписи сеанса из конфига; при отсутствии — новый.
+
+        Ключ сохраняется в config.json: после перезапуска программы сеансы
+        остаются действительными. Ключ-пример из документации не годится.
+        """
+        try:
+            config = load_config()
+        except Exception:  # noqa: BLE001 - без конфига работаем по умолчанию
+            config = None
+        current = ""
+        if config is not None:
+            current = str(config.value("web", "secret", "") or "").strip()
+        if current and current != "change-me-please" and len(current) >= 16:
+            return current
+        generated = secrets.token_urlsafe(32)
+        if config is not None:
+            try:
+                config.set("web", "secret", generated)
+                config.save()
+            except OSError:
+                pass
+        return generated
+
+    def cert_file(self) -> str:
+        """Сертификат TLS из конфига, если задан."""
+        try:
+            return str(load_config().value("web", "ssl_certfile", "") or "")
+        except Exception:  # noqa: BLE001
+            return ""
+
+    def key_file(self) -> str:
+        """Ключ TLS из конфига, если задан."""
+        try:
+            return str(load_config().value("web", "ssl_keyfile", "") or "")
+        except Exception:  # noqa: BLE001
+            return ""
+
     def open_in_browser(self, address: str = "") -> str:
         """Открывает веб-версию в браузере по умолчанию."""
         url = normalize_url(address) if address else self.url()
@@ -232,14 +312,13 @@ class WebServerController:
         Команда выполняется на этом компьютере и сама должна попасть на
         другой: SSH, PsExec или другой ваш способ.
         """
-        text = str(command or "").strip()
-        if not text:
-            return {"ok": False, "message":
-                    "Укажите команду запуска, например: "
-                    "ssh cmdb-server \"cd /opt/cmdb && nohup python -m uvicorn "
-                    "web.main:app --host 0.0.0.0 --port 8000 &\""}
         try:
-            subprocess.Popen(text, shell=True, cwd=str(self.root),
+            parts = safe_command(command)
+        except ValueError as exc:
+            return {"ok": False, "message": f"Команда не выполнена: {exc}"}
+        try:
+            # Без оболочки: строка разобрана на программу и аргументы.
+            subprocess.Popen(parts, shell=False, cwd=str(self.root),
                              stdout=subprocess.DEVNULL,
                              stderr=subprocess.DEVNULL)
         except OSError as exc:
@@ -258,9 +337,11 @@ class WebServerController:
 
 
 __all__ = [
+    "ALLOWED_REMOTE_PROGRAMS",
     "DEFAULT_HOST",
     "DEFAULT_PORT",
     "STATE_FILE",
     "WebServerController",
     "normalize_url",
+    "safe_command",
 ]
