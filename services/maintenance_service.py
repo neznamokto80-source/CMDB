@@ -17,7 +17,7 @@ from datetime import date, datetime, timedelta
 from db.connection import Database
 from db.keys import device_id as key_device_id
 from utils import validators
-from utils.errors import ValidationError
+from utils.errors import AccessDeniedError, ValidationError
 from utils.timeutil import now_utc
 
 logger = logging.getLogger(__name__)
@@ -54,9 +54,21 @@ LABELS = {
 class MaintenanceService:
     """Записи обслуживания и напоминания о гарантии."""
 
-    def __init__(self, database: Database, user: str = ""):
+    def __init__(self, database: Database, user: str = "",
+                 role: str | None = None):
         self.db = database
         self.user = user or "system"
+        self._role = role
+
+    def _require_admin(self) -> None:
+        """Правка справочника картриджей доступна только администратору."""
+        from utils.access import can_admin
+
+        role = self._role if self._role is not None else "admin"
+        if not can_admin(role):
+            raise AccessDeniedError(
+                "Недостаточно прав: картриджи меняет только администратор"
+            )
 
     # ------------------------------------------------------------------ #
     #  Журнал работ
@@ -203,6 +215,7 @@ class MaintenanceService:
         self, cartridge_id: int, printer_nos: list[str], user: str = ""
     ) -> list[str]:
         """Задаёт принтеры из справочника, к которым подходит картридж."""
+        self._require_admin()
         with self.db.transaction() as conn:
             row = conn.execute(
                 "SELECT model FROM cartridges"
@@ -225,6 +238,7 @@ class MaintenanceService:
                       comment: str = "", user: str = "",
                       printers: list[str] | None = None) -> int:
         """Добавляет модель картриджа и при необходимости привязку принтеров."""
+        self._require_admin()
         text = str(model or "").strip()[:100]
         if not text:
             raise ValidationError("cartridge_model", "Укажите модель картриджа")
@@ -264,6 +278,7 @@ class MaintenanceService:
                          user: str = "",
                          printers: list[str] | None = None) -> bool:
         """Меняет модель, примечание и привязку принтеров."""
+        self._require_admin()
         text = str(model or "").strip()[:100]
         if not text:
             raise ValidationError("cartridge_model", "Укажите модель картриджа")
@@ -295,6 +310,7 @@ class MaintenanceService:
 
     def delete_cartridge(self, cartridge_id: int, user: str = "") -> bool:
         """Мягкое удаление модели картриджа: deleted = 1, строка остаётся."""
+        self._require_admin()
         with self.db.transaction() as conn:
             cursor = conn.execute(
                 "UPDATE cartridges SET deleted = 1"
@@ -306,6 +322,7 @@ class MaintenanceService:
     def set_printer_cartridges(self, printer_no: str, models: list[str],
                                user: str = "") -> list[str]:
         """Задаёт список совместимых картриджей принтера."""
+        self._require_admin()
         number = str(printer_no or "").strip().upper()
         if not number:
             raise ValidationError("device_no", "Не указан номер принтера")

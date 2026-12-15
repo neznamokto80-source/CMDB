@@ -95,7 +95,8 @@ class AppServices:
         self.kit = KitService(database, self.user)
         self.quality = QualityService(database)
         # Обслуживание, инвентаризация и отчёты: только чтение и журнал работ.
-        self.maintenance = MaintenanceService(database, self.user)
+        self.maintenance = MaintenanceService(database, self.user,
+                                                role=self.role)
         self.inventory = InventoryService(database, self.user)
         self.reports = ReportService(database, self.maintenance)
         # Напоминания о сроках: гарантия, ТО, инвентаризация.

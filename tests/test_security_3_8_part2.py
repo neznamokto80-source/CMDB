@@ -14,7 +14,7 @@ from db.migrations import SCHEMA_VERSION
 from services import AppServices
 from services.auth_service import AuthService
 from services.web_sessions import WebSessionService
-from utils.errors import ConflictError, ValidationError
+from utils.errors import AccessDeniedError, ConflictError, ValidationError
 
 PASSWORD = "Strong-Pass-2026!"
 OLD_PASSWORD = "Old-Pass-2026!"
@@ -134,6 +134,54 @@ def test_wrong_keyword_locks_account_after_five_attempts(database):
         auth.reset_password_by_keyword("ivan", "word123", NEW_PASSWORD)
     events = [item["event_type"] for item in auth.events.list(limit=50)]
     assert "locked" in events
+
+
+def test_dictionary_changes_require_admin(database):
+    """Справочники: просмотр и редактор не могут менять значения."""
+    admin = AppServices(database, user="chief", role="admin")
+    admin.values_dict.add_code("model", "Dell", ["pc"])
+    target = next(
+        item for item in admin.values_dict.items_by_code("model")
+        if item["value"] == "Dell"
+    )
+    for role in ("viewer", "editor"):
+        app = AppServices(database, user=role, role=role)
+        with pytest.raises(AccessDeniedError):
+            app.values_dict.add_code("model", "HP", ["pc"])
+        with pytest.raises(AccessDeniedError):
+            app.values_dict.update_code("model", int(target["value_id"]), "Dell-2")
+        with pytest.raises(AccessDeniedError):
+            app.values_dict.rename_code("model", "Dell", "Dell-3")
+        with pytest.raises(AccessDeniedError):
+            app.values_dict.delete_code("model", "Dell")
+        with pytest.raises(AccessDeniedError):
+            app.values_dict.delete_code_by_id("model", int(target["value_id"]))
+    values = admin.values_dict.values("model")
+    assert "Dell" in values
+    assert "HP" not in values
+    assert "Dell-2" not in values
+
+
+def test_cartridge_changes_require_admin(database):
+    """Картриджи: просмотр и редактор не могут менять справочник."""
+    admin = AppServices(database, user="chief", role="admin")
+    cartridge_id = admin.maintenance.add_cartridge("CF283A")
+    for role in ("viewer", "editor"):
+        app = AppServices(database, user=role, role=role)
+        with pytest.raises(AccessDeniedError):
+            app.maintenance.add_cartridge("CF999A")
+        with pytest.raises(AccessDeniedError):
+            app.maintenance.update_cartridge(cartridge_id, "CF283B")
+        with pytest.raises(AccessDeniedError):
+            app.maintenance.set_cartridge_printers(cartridge_id, [])
+        with pytest.raises(AccessDeniedError):
+            app.maintenance.set_printer_cartridges("PR-1", ["CF283A"])
+        with pytest.raises(AccessDeniedError):
+            app.maintenance.delete_cartridge(cartridge_id)
+    models = [item["model"] for item in admin.maintenance.cartridges()]
+    assert "CF283A" in models
+    assert "CF999A" not in models
+    assert "CF283B" not in models
 
 
 # --------------------------------------------------------------------- #

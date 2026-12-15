@@ -20,6 +20,7 @@ from db.attrs import (
     entities_for,
 )
 from repositories.attributes import AttributeValueRepository
+from utils.errors import AccessDeniedError
 from utils.fields import ENTITY_LABELS, ENTITY_LABELS_PLURAL, FIELDS, field_map
 
 logger = logging.getLogger(__name__)
@@ -31,6 +32,13 @@ class ValueDictService:
     def __init__(self, services):
         self.services = services
         self.repo = AttributeValueRepository(services.database)
+
+    def _require_admin(self) -> None:
+        """Правка справочников доступна только администратору."""
+        if not bool(getattr(self.services, "can_admin", True)):
+            raise AccessDeniedError(
+                "Недостаточно прав: справочники меняет только администратор"
+            )
 
     # ------------------------------------------------------------------ #
     #  Чтение
@@ -157,6 +165,7 @@ class ValueDictService:
     def add_code(self, code: str, value: str,
                  applies: list[str] | None = None) -> tuple[int, bool]:
         """Добавляет значение в справочник атрибута."""
+        self._require_admin()
         if applies is None:
             applies = self.default_applies(code)
         return self.repo.add_code(code, value, applies, self.services.user)
@@ -164,16 +173,19 @@ class ValueDictService:
     def update_code(self, code: str, attr_id: int, value: str,
                     applies: list[str] | None = None) -> bool:
         """Меняет значение справочника и его применимость."""
+        self._require_admin()
         return self.repo.update_code(
             code, int(attr_id), value, applies, self.services.user
         )
 
     def delete_code_by_id(self, code: str, attr_id: int) -> bool:
         """Удаляет значение из справочника (мягкое удаление)."""
+        self._require_admin()
         return self.repo.delete_code_by_id(code, int(attr_id), self.services.user)
 
     def rename_code(self, code: str, old: str, new: str) -> int:
         """Переименовывает значение атрибута во всех записях всех сущностей."""
+        self._require_admin()
         text_new = str(new or "").strip()
         if not text_new or text_new == old:
             return 0
@@ -202,6 +214,7 @@ class ValueDictService:
 
     def delete_code(self, code: str, value: str) -> bool:
         """Удаляет значение из справочника (мягкое удаление)."""
+        self._require_admin()
         target_id = None
         for item in self.items_by_code(code):
             if str(item["value"]) == str(value):
