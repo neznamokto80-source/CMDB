@@ -5,6 +5,11 @@
 """
 from __future__ import annotations
 
+import argparse
+import sqlite3
+import zipfile
+from pathlib import Path
+
 import pytest
 
 pytest.importorskip("fastapi")
@@ -12,10 +17,14 @@ pytest.importorskip("httpx")
 
 from fastapi.testclient import TestClient  # noqa: E402
 
+from db.connection import Database, ensure_database  # noqa: E402
 from gui.version import APP_VERSION  # noqa: E402
 from services import AppServices  # noqa: E402
 from services.auth_service import AuthService  # noqa: E402
-from web.main import create_app  # noqa: E402
+from services.backup_service import BackupService  # noqa: E402
+from utils import backup_crypto  # noqa: E402
+from utils.config import AppConfig  # noqa: E402
+from web.main import create_app, run_daily_backup  # noqa: E402
 from web.security import (  # noqa: E402
     WebSettings,
     client_address,
@@ -165,3 +174,129 @@ def test_author_can_download_while_antivirus_is_absent(tmp_path):
     response = client.get(f"/attachment/{attachment_id}")
     assert response.status_code == 403
     assert "не проверен" in response.text
+
+
+# --------------------------------------------------------------------- #
+#  2. Журнал: триггеры в базе
+# --------------------------------------------------------------------- #
+@pytest.mark.parametrize("table", ["auth_events", "login_attempts"])
+def test_journal_rows_cannot_be_changed(database, table):
+    columns = {
+        "auth_events": ("occurred_at, event_type", "'now', 'test'"),
+        "login_attempts": ("login, attempted_at, result",
+                           "'ivan', 'now', 'fail'"),
+    }[table]
+    database.execute(f"INSERT INTO {table}({columns[0]}) VALUES ({columns[1]})")
+    with pytest.raises(sqlite3.IntegrityError):
+        database.execute(f"UPDATE {table} SET rowid = rowid")
+    with pytest.raises(sqlite3.IntegrityError):
+        database.execute(f"DELETE FROM {table}")
+
+
+def test_migration_makes_copy_before_triggers(tmp_path):
+    path = tmp_path / "cmdb.db"
+    ensure_database(path)
+    db = Database(path)
+    db.execute("DELETE FROM schema_version WHERE version = 22")
+    for table in ("auth_events", "login_attempts"):
+        db.execute(f"DROP TRIGGER IF EXISTS trg_{table}_no_update")
+        db.execute(f"DROP TRIGGER IF EXISTS trg_{table}_no_delete")
+    db.close()
+    ensure_database(path)
+    copies = list((tmp_path / "backup").glob("cmdb_before_v22_*.db"))
+    assert copies, "перед миграцией должна остаться копия базы"
+    db = Database(path)
+    try:
+        assert db.schema_version() >= 22
+        triggers = {
+            str(row[0]) for row in db.query(
+                "SELECT name FROM sqlite_master WHERE type = 'trigger'"
+            )
+        }
+        assert "trg_auth_events_no_update" in triggers
+        assert "trg_login_attempts_no_delete" in triggers
+    finally:
+        db.close()
+
+
+# --------------------------------------------------------------------- #
+#  3. Переносимое шифрование копий (AES)
+# --------------------------------------------------------------------- #
+def test_aes_key_file_roundtrip(tmp_path):
+    key_path = tmp_path / "backup.key"
+    key = backup_crypto.load_key(key_path)
+    assert key_path.exists() and len(key) == 32
+    data = b"PK\x03\x04 test archive"
+    encrypted = backup_crypto.encrypt(data, key)
+    assert backup_crypto.is_encrypted(encrypted)
+    assert backup_crypto.decrypt(encrypted, key) == data
+    other = backup_crypto.load_key(tmp_path / "other.key")
+    with pytest.raises(backup_crypto.BackupCryptoError):
+        backup_crypto.decrypt(encrypted, other)
+
+
+def test_aes_key_from_environment(tmp_path):
+    env_key = backup_crypto.load_key(
+        tmp_path / "unused.key", environ={backup_crypto.KEY_ENV: "my-pass"}
+    )
+    assert len(env_key) == 32
+    assert not (tmp_path / "unused.key").exists()
+
+
+def test_aes_backup_can_be_restored_with_same_key(tmp_path):
+    path = tmp_path / "cmdb.db"
+    ensure_database(path)
+    db = Database(path)
+    try:
+        key_path = tmp_path / "backup.key"
+        service = BackupService(db, folder=tmp_path / "archives",
+                                encryption="aes", key_file=key_path)
+        result = service.create("daily")
+        assert result["encryption"] == "aes"
+        archive = Path(result["path"])
+        assert archive.suffix == ".enc"
+        restored = service.decrypt(archive, tmp_path / "restored.zip")
+        with zipfile.ZipFile(restored) as box:
+            assert "cmdb.db" in box.namelist()
+        # Другая машина: тот же файл ключа, новый сервис.
+        other = BackupService(db, folder=tmp_path / "archives",
+                              encryption="aes", key_file=key_path)
+        assert other.decrypt(archive, tmp_path / "again.zip").exists()
+    finally:
+        db.close()
+
+
+# --------------------------------------------------------------------- #
+#  4. Ежедневная копия в веб-сервере и команда для планировщика
+# --------------------------------------------------------------------- #
+def test_daily_backup_runs_once_per_day(tmp_path):
+    path = tmp_path / "cmdb.db"
+    ensure_database(path)
+    db = Database(path)
+    try:
+        service = BackupService(db, folder=tmp_path / "archives",
+                                encrypt=False)
+        assert run_daily_backup(service) is not None
+        assert run_daily_backup(service) is None
+    finally:
+        db.close()
+
+
+def test_cli_backup_command(tmp_path, monkeypatch):
+    import main_cli
+
+    path = tmp_path / "cmdb.db"
+    ensure_database(path)
+    db = Database(path)
+    try:
+        config = AppConfig(path=tmp_path / "config.json", data={
+            "database": {"backup_dir": str(tmp_path / "backup")},
+            "security": {"backup_encrypt": False, "backup_encryption": "none"},
+        })
+        monkeypatch.setattr(main_cli, "load_config", lambda: config)
+        assert main_cli.cmd_backup(
+            db, argparse.Namespace(kind="daily")
+        ) == 0
+        assert list((tmp_path / "backup" / "archives").glob("*.zip"))
+    finally:
+        db.close()

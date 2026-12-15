@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import hmac
+import logging
 import os
 import re
 import shutil
@@ -20,6 +21,7 @@ import sys
 import tempfile
 import threading
 import time
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote, urlparse
@@ -91,6 +93,8 @@ COOKIE_NAME = "cmdb_session"
 SESSION_TTL = 8 * 3600
 #: Ключ управления сервером для запуска с другого компьютера.
 ADMIN_TOKEN = os.environ.get("CMDB_WEB_ADMIN_TOKEN", "")
+
+logger = logging.getLogger(__name__)
 
 #: Роли.
 ROLES = ("admin", "editor", "viewer")
@@ -330,6 +334,27 @@ def _blocked(request: Request, account: dict | None, path: str,
     )
 
 
+def run_daily_backup(service: BackupService) -> dict | None:
+    """Создаёт ежедневную копию, если она ещё не сделана за сутки."""
+    if not service.is_due():
+        return None
+    return service.create("daily")
+
+
+async def _daily_backup_loop(application: FastAPI) -> None:
+    """Фоновая задача веб-сервера: копия раз в сутки."""
+    while True:
+        try:
+            result = await asyncio.to_thread(
+                run_daily_backup, application.state.backup
+            )
+            if result:
+                logger.info("Ежедневная копия создана: %s", result.get("path"))
+        except Exception as exc:  # noqa: BLE001 - копия не должна ронять сервер
+            logger.warning("Ежедневная копия не создана: %s", exc)
+        await asyncio.sleep(3600)
+
+
 def create_app(path: str | None = None,
                settings: WebSettings | None = None) -> FastAPI:
     """Собирает приложение. path — файл базы приложения (для проверки)."""
@@ -389,10 +414,27 @@ def create_app(path: str | None = None,
         database, "web", settings.attachments_quota_mb
     )
     application.state.backup = BackupService(
-        database, encrypt=settings.backup_encrypt
+        database, encrypt=settings.backup_encrypt,
+        encryption=settings.backup_encryption,
+        key_file=(Path(settings.backup_key_file)
+                  if settings.backup_key_file else None),
     )
     application.state.audit_export = AuditExportService(database)
     application.state.health_token = settings.health_token
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        """Фоновые задачи: ежедневная копия базы и вложений."""
+        task = None
+        if settings.backup_daily:
+            task = asyncio.create_task(_daily_backup_loop(application))
+        try:
+            yield
+        finally:
+            if task is not None:
+                task.cancel()
+
+    application.router.lifespan_context = lifespan
 
     @application.middleware("http")
     async def security_middleware(request: Request, call_next):

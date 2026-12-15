@@ -103,6 +103,11 @@ class AppServices:
         # Отметки работы с общей базой: кто ещё открыл приложение сейчас.
         self.sessions = SessionService(database, self.user)
         # Копии базы с вложениями и выгрузка журнала: раз в сутки.
+        from pathlib import Path
+
+        key_setting = str(
+            config.value("security", "backup_key_file", "") or ""
+        ) if config else ""
         self.backup = BackupService(
             database,
             folder=(config.backup_dir / "archives") if config else None,
@@ -112,6 +117,10 @@ class AppServices:
                             or 5) if config else 5,
             encrypt=bool(config.value("security", "backup_encrypt", True))
             if config else True,
+            encryption=str(config.value(
+                "security", "backup_encryption", "aes"
+            ) or "aes") if config else "aes",
+            key_file=Path(key_setting) if key_setting else None,
         )
         self.audit_export = AuditExportService(
             database,

@@ -8,10 +8,13 @@
   * снимает копию базы средствами SQLite (без остановки работы);
   * складывает в zip базу, вложения и `manifest.json`;
   * считает SHA-256 архива и пишет его рядом;
-  * шифрует архив ключом Windows (DPAPI), если шифрование включено;
+  * шифрует архив AES-256-GCM переносимым ключом (файл или окружение);
+  * по настройке шифрует ключом Windows (DPAPI);
   * хранит 30 ежедневных копий и 5 копий перед обновлением.
 
-Расшифровать архив может тот же пользователь Windows на том же компьютере.
+Копия с AES переносима: её можно расшифровать на другой машине и в
+контейнере тем же ключом. DPAPI остаётся вариантом для совместимости, но
+его копию нельзя восстановить на другом компьютере.
 """
 from __future__ import annotations
 
@@ -26,7 +29,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from db.connection import Database
-from utils import dpapi
+from utils import backup_crypto, dpapi
 from utils.timeutil import now_utc
 
 logger = logging.getLogger(__name__)
@@ -37,6 +40,8 @@ KEEP_DAILY = 30
 KEEP_UPDATE = 5
 #: Виды копий.
 KINDS = ("daily", "update")
+#: Способы шифрования: aes — переносимый, dpapi — только Windows, none — без.
+ENCRYPTION_MODES = ("aes", "dpapi", "none")
 
 
 def _stamp() -> str:
@@ -57,7 +62,8 @@ class BackupService:
 
     def __init__(self, database: Database, folder: Path | None = None,
                  keep_daily: int = KEEP_DAILY, keep_update: int = KEEP_UPDATE,
-                 encrypt: bool = True):
+                 encrypt: bool = True, encryption: str = "aes",
+                 key_file: Path | None = None):
         self.db = database
         self.folder = Path(folder) if folder else (
             database.path.parent / "backup" / "archives"
@@ -65,6 +71,13 @@ class BackupService:
         self.keep_daily = max(1, int(keep_daily or KEEP_DAILY))
         self.keep_update = max(1, int(keep_update or KEEP_UPDATE))
         self.encrypt = bool(encrypt)
+        mode = str(encryption or "aes").strip().lower()
+        self.encryption = mode if mode in ENCRYPTION_MODES else "aes"
+        if not self.encrypt:
+            self.encryption = "none"
+        self.key_file = Path(key_file) if key_file else (
+            database.path.parent / backup_crypto.KEY_FILE
+        )
 
     # ------------------------------------------------------------------ #
     #  Создание
@@ -135,21 +148,31 @@ class BackupService:
                 "files": files,
                 "bytes": size,
                 "encrypted": False,
+                "encryption": "none",
             }
-            if self.encrypt:
+            if self.encryption == "dpapi":
                 if dpapi.available():
                     data = dpapi.protect(archive.read_bytes())
                     final = self.folder / f"{name}.zip.enc"
                     final.write_bytes(data)
                     archive.unlink()
                     result["encrypted"] = True
+                    result["encryption"] = "dpapi"
                 else:
                     logger.warning(
-                        "Шифрование копий недоступно: архив сохранён без "
-                        "шифрования"
+                        "DPAPI доступен только в Windows: копия сохранена "
+                        "без шифрования"
                     )
                     final = self.folder / archive.name
                     shutil.move(str(archive), str(final))
+            elif self.encryption == "aes":
+                key = backup_crypto.load_key(self.key_file)
+                data = backup_crypto.encrypt(archive.read_bytes(), key)
+                final = self.folder / f"{name}.zip.enc"
+                final.write_bytes(data)
+                archive.unlink()
+                result["encrypted"] = True
+                result["encryption"] = "aes"
             else:
                 final = self.folder / archive.name
                 shutil.move(str(archive), str(final))
@@ -198,6 +221,17 @@ class BackupService:
                         logger.warning("Старая копия не удалена: %s", path)
         return removed
 
+    def decrypt(self, archive: Path, dest: Path | None = None) -> Path:
+        """Расшифровывает копию AES в zip. DPAPI здесь не поддерживается."""
+        source = Path(archive)
+        data = source.read_bytes()
+        if not backup_crypto.is_encrypted(data):
+            raise ValueError("Файл не зашифрован AES: расшифровка не нужна")
+        key = backup_crypto.load_key(self.key_file)
+        target = Path(dest) if dest else source.with_suffix("")
+        target.write_bytes(backup_crypto.decrypt(data, key))
+        return target
+
     def last(self) -> dict | None:
         """Сведения о последней копии."""
         items = self.archives()
@@ -231,6 +265,7 @@ class BackupService:
 
 __all__ = [
     "BackupService",
+    "ENCRYPTION_MODES",
     "KEEP_DAILY",
     "KEEP_UPDATE",
     "KINDS",

@@ -45,6 +45,8 @@
     "backup_keep_daily": 30,
     "backup_keep_update": 5,
     "backup_encrypt": true,
+    "backup_encryption": "aes",
+    "backup_key_file": "",
     "audit_export_hours": 24,
     "require_readonly_app_dir": false
   },
@@ -60,6 +62,7 @@
     "ssl_keyfile": "",
     "trusted_proxies": [],
     "health_token": "",
+    "backup_daily": true,
     "password_iterations": 600000
   }
 }

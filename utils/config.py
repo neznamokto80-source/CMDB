@@ -70,6 +70,7 @@ DEFAULTS: dict = {
         "ssl_keyfile": "",
         "trusted_proxies": [],
         "health_token": "",
+        "backup_daily": True,
         "password_iterations": 600000,
     },
     "export": {
@@ -101,6 +102,8 @@ DEFAULTS: dict = {
         "backup_keep_daily": 30,
         "backup_keep_update": 5,
         "backup_encrypt": True,
+        "backup_encryption": "aes",
+        "backup_key_file": "",
         "audit_export_hours": 24,
         "require_readonly_app_dir": False,
     },

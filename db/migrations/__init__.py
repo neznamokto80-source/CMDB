@@ -32,6 +32,8 @@
 Версия 21 — убрана таблица attr_cartridge_model: принтер ссылается на
 модель картриджа из cartridges; у картриджей мягкое удаление, появилась
 таблица сохранённых условий поиска saved_filters (по пользователю).
+Версия 22 — триггеры SQLite: журналы auth_events и login_attempts только
+дополняются, правка и удаление запрещены на уровне базы.
 
 Каждый шаг — либо SQL-текст, либо функция(conn). Функции нужны там, где
 решение зависит от состояния БД: добавить колонку только при её отсутствии,
@@ -45,7 +47,7 @@ from typing import Callable
 
 logger = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 21
+SCHEMA_VERSION = 22
 
 
 def current_version(conn: sqlite3.Connection) -> int:
@@ -1395,6 +1397,26 @@ def _migrate_v21(conn: sqlite3.Connection) -> None:
     logger.info("Миграция v21: картриджи привязаны к cartridges, слой атрибутов очищен")
 
 
+#: Версия 22: журналы только дополняются. Запрет живёт в самой базе, а не
+#: только в коде приложения: правка и удаление строки обрываются триггером.
+_APPEND_ONLY_TABLES = ("auth_events", "login_attempts")
+
+
+def _migrate_v22(conn: sqlite3.Connection) -> None:
+    """Триггеры BEFORE UPDATE/DELETE на таблицы журналов."""
+    for table in _APPEND_ONLY_TABLES:
+        if not _table_exists(conn, table):
+            continue
+        for action in ("UPDATE", "DELETE"):
+            conn.execute(
+                f"CREATE TRIGGER IF NOT EXISTS trg_{table}_no_{action.lower()}"
+                f" BEFORE {action} ON {table} "
+                "BEGIN SELECT RAISE(ABORT, "
+                f"'Журнал {table} только дополняется: {action} запрещён'); END"
+            )
+    logger.info("Миграция v22: триггеры запрета правки журналов")
+
+
 MIGRATIONS: dict[int, str | Callable[[sqlite3.Connection], None]] = {
     2: _migrate_v2,
     3: _SCHEMA_V3_STATUSES,
@@ -1416,6 +1438,7 @@ MIGRATIONS: dict[int, str | Callable[[sqlite3.Connection], None]] = {
     19: _migrate_v19,
     20: _migrate_v20,
     21: _migrate_v21,
+    22: _migrate_v22,
 }
 
 
