@@ -181,6 +181,16 @@ TABLES: dict[str, tuple[str, dict[str, str]]] = {
             "created_by": "Кто добавил модель",
         },
     ),
+    "printer_cartridges": (
+        "Совместимые картриджи конкретного принтера.",
+        {
+            "link_id": "Номер связи",
+            "device_id": "Принтер: devices_data.device_id",
+            "cartridge_id": "Модель картриджа: cartridges.cartridge_id",
+            "created_at": "Когда добавлена связь (UTC)",
+            "created_by": "Кто добавил связь",
+        },
+    ),
     "inventory_sessions": (
         "Сессии инвентаризации: одна проверка — одна сессия.",
         {
@@ -312,6 +322,7 @@ TABLES: dict[str, tuple[str, dict[str, str]]] = {
             "password_iterations": "Число повторов хеширования",
             "reset_keyword_hash": "Хеш ключевого слова для сброса пароля",
             "reset_keyword_salt": "Соль хеша ключевого слова",
+            "allow_admin_reset": "1 — администратор может сбросить пароль одноразово",
         },
     ),
     "web_sessions": (
@@ -444,6 +455,7 @@ VIEWS: dict[str, str] = {
     "user_equipment": "Выдачи с логином и инвентарным номером.",
     "equipment_kit": "Комплекты с номерами основного устройства и аксессуара.",
     "service_jobs": "Журнал обслуживания с номером устройства.",
+    "v_printer_cartridges": "Совместимые картриджи принтеров с номерами и моделями.",
     "inventory_checks": "Отметки инвентаризации с номерами устройства и РМ.",
     "v_workplaces_current": "Актуальные версии рабочих мест.",
     "v_users_current": "Актуальные версии пользователей.",

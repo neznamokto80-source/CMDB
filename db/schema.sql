@@ -268,6 +268,22 @@ CREATE TABLE IF NOT EXISTS cartridges (
     created_by    TEXT
 );
 
+-- 14b. Совместимые картриджи конкретного принтера ----------------------
+-- Принтер ссылается на несколько моделей картриджей. При замене картриджа
+-- список моделей строится только из связей выбранного принтера.
+CREATE TABLE IF NOT EXISTS printer_cartridges (
+    link_id       INTEGER PRIMARY KEY AUTOINCREMENT,
+    device_id     INTEGER NOT NULL,
+    cartridge_id  INTEGER NOT NULL,
+    created_at    TEXT NOT NULL DEFAULT '',
+    created_by    TEXT,
+    UNIQUE (device_id, cartridge_id)
+);
+CREATE INDEX IF NOT EXISTS ix_printer_cartridges_device
+    ON printer_cartridges(device_id);
+CREATE INDEX IF NOT EXISTS ix_printer_cartridges_cartridge
+    ON printer_cartridges(cartridge_id);
+
 -- 15. Инвентаризация -----------------------------------------------------
 -- Сессия — одна проверка (кабинет, кабинет и этаж или вся база). Отметка
 -- проверки говорит, что устройство нашли на месте, не нашли или нашли

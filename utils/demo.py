@@ -64,7 +64,9 @@ PRINTER_MODELS = (
 )
 CARTRIDGE_LINKS = (
     ("CF259A", "HP LaserJet Pro M404dn"),
+    ("CF259X", "HP LaserJet Pro M404dn"),
     ("TK-1170", "Kyocera ECOSYS P2040dn"),
+    ("TK-1175", "Kyocera ECOSYS P2040dn"),
     ("Cartridge 057", "Canon i-SENSYS LBP223dw"),
 )
 CARTRIDGES = tuple(model for model, _printer in CARTRIDGE_LINKS)
@@ -493,6 +495,13 @@ def seed_demo(
                     "comment": rng.choice(COMMENTS),
                 },
                 status, past, user,
+            )
+            conn.execute(
+                "INSERT OR IGNORE INTO printer_cartridges(device_id,"
+                " cartridge_id, created_at, created_by)"
+                " SELECT ?, cartridge_id, ?, ? FROM cartridges"
+                " WHERE printer_model = ? OR model = ?",
+                (next_device, past, user, printer_model, cartridge),
             )
             device_ids[("printer", number)] = next_device
             device_statuses[("printer", number)] = status

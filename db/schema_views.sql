@@ -177,6 +177,16 @@ CREATE VIEW service_jobs AS
            ON d.device_id = j.device_id AND d.valid_to IS NULL
     LEFT JOIN attr_inv_no inv ON inv.id = d.inventory_no_attr_id;
 
+CREATE VIEW v_printer_cartridges AS
+    SELECT pc.link_id, pc.device_id, inv.value_text AS equipment_no,
+           pc.cartridge_id, c.model AS cartridge_model,
+           pc.created_at, pc.created_by
+    FROM printer_cartridges pc
+    LEFT JOIN devices_data d
+           ON d.device_id = pc.device_id AND d.valid_to IS NULL
+    LEFT JOIN attr_inv_no inv ON inv.id = d.inventory_no_attr_id
+    LEFT JOIN cartridges c ON c.cartridge_id = pc.cartridge_id;
+
 CREATE VIEW inventory_checks AS
     SELECT c.check_id, c.session_id, c.device_id,
            d.device_type AS equipment_type, inv.value_text AS equipment_no,

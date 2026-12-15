@@ -64,8 +64,29 @@ class MaintenanceService:
     # ------------------------------------------------------------------ #
     #  Картриджи принтеров
     # ------------------------------------------------------------------ #
-    def cartridge_models(self) -> list[str]:
-        """Модели картриджей для выпадающего списка."""
+    def cartridge_models(self, equipment_type: str = "",
+                         equipment_no: str = "") -> list[str]:
+        """Модели картриджей.
+
+        Для принтера возвращаются только совместимые с ним модели из
+        таблицы связей printer_cartridges.
+        """
+        if equipment_type == "printer" and str(equipment_no or "").strip():
+            try:
+                rows = self.db.query(
+                    "SELECT c.model FROM printer_cartridges pc"
+                    " JOIN devices_data d"
+                    "   ON d.device_id = pc.device_id AND d.valid_to IS NULL"
+                    " JOIN attr_inv_no inv ON inv.id = d.inventory_no_attr_id"
+                    " JOIN cartridges c ON c.cartridge_id = pc.cartridge_id"
+                    " WHERE d.device_type = 'printer'"
+                    "   AND UPPER(inv.value_text) = ?"
+                    " ORDER BY c.model",
+                    (str(equipment_no).strip().upper(),),
+                )
+                return [str(row["model"]) for row in rows]
+            except Exception:  # noqa: BLE001 - старая база без таблицы
+                return []
         values: list[str] = []
         try:
             rows = self.db.query(
@@ -123,6 +144,45 @@ class MaintenanceService:
                 ),
             )
             return int(cursor.lastrowid)
+
+    def set_printer_cartridges(self, printer_no: str, models: list[str],
+                               user: str = "") -> list[str]:
+        """Задаёт список совместимых картриджей принтера."""
+        number = str(printer_no or "").strip().upper()
+        if not number:
+            raise ValidationError("device_no", "Не указан номер принтера")
+        cleaned: list[str] = []
+        for raw in models or []:
+            model = str(raw or "").strip()[:100]
+            if model and model not in cleaned:
+                cleaned.append(model)
+        with self.db.transaction() as conn:
+            target = key_device_id(conn, "printer", number)
+            for model in cleaned:
+                conn.execute(
+                    "INSERT OR IGNORE INTO cartridges(model, printer_model,"
+                    " comment, created_at, created_by) VALUES (?,?,?,?,?)",
+                    (model, "", "", now_utc(), user or self.user),
+                )
+            conn.execute(
+                "DELETE FROM printer_cartridges WHERE device_id = ?", (target,)
+            )
+            for model in cleaned:
+                row = conn.execute(
+                    "SELECT cartridge_id FROM cartridges WHERE model = ?",
+                    (model,),
+                ).fetchone()
+                if row is None:
+                    continue
+                conn.execute(
+                    "INSERT OR IGNORE INTO printer_cartridges(device_id,"
+                    " cartridge_id, created_at, created_by) VALUES (?,?,?,?)",
+                    (target, int(row[0]), now_utc(), user or self.user),
+                )
+        logger.info(
+            "Принтер %s: совместимых картриджей %s", number, len(cleaned)
+        )
+        return cleaned
 
     def jobs(self, equipment_type: str, equipment_no: str) -> list[dict]:
         """Все работы по устройству, новые сверху."""
@@ -183,6 +243,20 @@ class MaintenanceService:
             raise ValidationError(
                 "cartridge_model", "Для замены картриджа укажите модель картриджа"
             )
+        if kind == "cartridge" and equipment_type == "printer":
+            allowed = self.cartridge_models("printer", number)
+            if not allowed:
+                raise ValidationError(
+                    "cartridge_model",
+                    "Для принтера не заданы совместимые картриджи. "
+                    "Добавьте их в карточке принтера.",
+                )
+            if cartridge not in allowed:
+                raise ValidationError(
+                    "cartridge_model",
+                    f"Картридж «{cartridge}» не подходит для принтера "
+                    f"{number}. Выберите модель из списка совместимых.",
+                )
         performed = (performed_by or "").strip()[:120] or None
         author = user or self.user
         with self.db.transaction() as conn:

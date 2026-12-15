@@ -1,26 +1,33 @@
 """
-Учётные записи: список, роли и пароли.
+Учётные записи: список, роли, пароли и настройки пользователей.
 
 Роль больше не лежит в config.json: её видно и меняет только администратор,
 и хранится она в таблице `app_users` общей базы. Обычный пользователь здесь
-может сменить только свой пароль.
+видит только список.
 """
 from __future__ import annotations
 
+from PyQt5.QtCore import Qt
 from PyQt5.QtWidgets import (
     QAbstractItemView,
+    QCheckBox,
     QComboBox,
     QDialog,
+    QDialogButtonBox,
+    QFormLayout,
+    QGroupBox,
     QHBoxLayout,
     QHeaderView,
-    QInputDialog,
     QLabel,
     QLineEdit,
     QMessageBox,
     QPushButton,
+    QScrollArea,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
+    QWidget,
+    QFrame,
 )
 
 from utils.access import ROLES, ROLE_LABELS
@@ -39,6 +46,283 @@ COLUMNS: tuple[tuple[str, str], ...] = (
 )
 
 
+class UserEditDialog(QDialog):
+    """Создание и изменение пользователя в одном окне."""
+
+    def __init__(self, services, item: dict | None = None, parent=None):
+        super().__init__(parent)
+        self.services = services
+        self.auth = services.auth
+        self.item = item
+        self.user_id = int(item["id"]) if item else None
+        self.setWindowTitle(
+            f"Изменение пользователя: {item['login']}"
+            if item else "Новая учётная запись"
+        )
+        self.resize(520, 620)
+        self._build_ui()
+        self._fill()
+        self._update_password_state()
+
+    def _build_ui(self) -> None:
+        root = QVBoxLayout(self)
+        root.setContentsMargins(16, 16, 16, 16)
+        root.setSpacing(10)
+
+        group = QGroupBox("Пользователь")
+        form = QFormLayout(group)
+        form.setContentsMargins(16, 12, 16, 12)
+        form.setSpacing(8)
+
+        self.login_edit = QLineEdit()
+        self.login_edit.setPlaceholderText("латиница, цифры, точка, дефис")
+        self.login_edit.textChanged.connect(self._update_password_state)
+        form.addRow("Логин *", self.login_edit)
+
+        self.full_name_edit = QLineEdit()
+        form.addRow("ФИО", self.full_name_edit)
+
+        self.department_edit = QLineEdit()
+        form.addRow("Подразделение", self.department_edit)
+
+        self.role_combo = QComboBox()
+        for value, label in ROLES:
+            self.role_combo.addItem(label, value)
+        form.addRow("Роль", self.role_combo)
+
+        self.active_check = QCheckBox("Вход разрешён")
+        self.active_check.setChecked(True)
+        form.addRow("", self.active_check)
+
+        self.allow_reset_check = QCheckBox(
+            "Разрешить одноразовый сброс пароля администратором"
+        )
+        self.allow_reset_check.setChecked(True)
+        self.allow_reset_check.setToolTip(
+            "Администратор может выдать временный пароль без ключевого слова. "
+            "При входе пользователь обязан сменить пароль."
+        )
+        form.addRow("", self.allow_reset_check)
+
+        self.keyword_edit = QLineEdit()
+        self.keyword_edit.setPlaceholderText(
+            "не короче 3 символов; пусто — не менять"
+        )
+        self.keyword_hint = QLabel("")
+        self.keyword_hint.setObjectName("hint")
+        self.keyword_hint.setWordWrap(True)
+        form.addRow("Ключевое слово", self.keyword_edit)
+        form.addRow("", self.keyword_hint)
+
+        self.password_edit = QLineEdit()
+        self.password_edit.setEchoMode(QLineEdit.Password)
+        self.password_edit.setPlaceholderText("новый пароль")
+        self.password_edit.textChanged.connect(self._update_password_state)
+        form.addRow("Пароль", self.password_edit)
+
+        self.repeat_edit = QLineEdit()
+        self.repeat_edit.setEchoMode(QLineEdit.Password)
+        self.repeat_edit.setPlaceholderText("повторите пароль")
+        self.repeat_edit.textChanged.connect(self._update_password_state)
+        form.addRow("Повторите пароль", self.repeat_edit)
+
+        self.no_password_check = QCheckBox(
+            "Оставить без пароля (вход с пустым паролем)"
+        )
+        self.no_password_check.toggled.connect(self._update_password_state)
+        form.addRow("", self.no_password_check)
+
+        self.password_status = QLabel("")
+        self.password_status.setWordWrap(True)
+        form.addRow("", self.password_status)
+
+        scroll = QScrollArea(self)
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        scroll.setWidget(group)
+        root.addWidget(scroll, 1)
+
+        self.buttons = QDialogButtonBox(
+            QDialogButtonBox.Ok | QDialogButtonBox.Cancel, self
+        )
+        save = self.buttons.button(QDialogButtonBox.Ok)
+        save.setText("Сохранить")
+        save.setObjectName("primary")
+        self.buttons.button(QDialogButtonBox.Cancel).setText("Отмена")
+        self.buttons.accepted.connect(self._save)
+        self.buttons.rejected.connect(self.reject)
+        root.addWidget(self.buttons)
+
+    def _fill(self) -> None:
+        if not self.item:
+            self.login_edit.setFocus()
+            return
+        row = self.auth.get(self.user_id) or self.item
+        self.login_edit.setText(str(row.get("login") or ""))
+        self.login_edit.setReadOnly(True)
+        self.login_edit.setToolTip("Логин существующей записи не меняется.")
+        self.full_name_edit.setText(str(row.get("full_name") or ""))
+        self.department_edit.setText(str(row.get("department") or ""))
+        index = self.role_combo.findData(str(row.get("role") or "viewer"))
+        self.role_combo.setCurrentIndex(index if index >= 0 else 0)
+        self.active_check.setChecked(bool(row.get("is_active")))
+        allow = row.get("allow_admin_reset")
+        self.allow_reset_check.setChecked(True if allow is None else bool(int(allow)))
+        if self.auth.has_reset_keyword(str(row.get("login") or "")):
+            self.keyword_hint.setText(
+                "Ключевое слово задано. Оставьте поле пустым, чтобы не менять."
+            )
+        else:
+            self.keyword_hint.setText(
+                "Ключевое слово не задано. Его можно задать здесь."
+            )
+
+    def _is_single_mode(self) -> bool:
+        if self.user_id is None:
+            return not self.auth.policy_required(adding=True)
+        return not self.auth.policy_required(user_id=self.user_id)
+
+    def _password_problem(self) -> str:
+        """Текст ошибки пароля для живого показа (пусто — всё верно)."""
+        adding = self.user_id is None
+        password = self.password_edit.text()
+        if not adding and not password:
+            return ""
+        if not self._is_single_mode() and not password:
+            return "Укажите пароль: действует парольная политика."
+        login = self.login_edit.text().strip().lower()
+        problems = self.auth.password_errors(
+            password, login, adding=adding, user_id=self.user_id
+        )
+        if problems:
+            return "; ".join(problems)
+        return ""
+
+    def _update_password_state(self, *_args) -> None:
+        adding = self.user_id is None
+        single = self._is_single_mode()
+        self.no_password_check.setVisible(not adding and single)
+        if self.no_password_check.isChecked():
+            self.password_edit.setEnabled(False)
+            self.repeat_edit.setEnabled(False)
+            self.password_status.setStyleSheet("color: #2e7d32;")
+            self.password_status.setText(
+                "Пароль не задан: вход с пустым паролем разрешён."
+            )
+            self.buttons.button(QDialogButtonBox.Ok).setEnabled(True)
+            return
+        self.password_edit.setEnabled(True)
+        self.repeat_edit.setEnabled(True)
+
+        password = self.password_edit.text()
+        repeat = self.repeat_edit.text()
+        problem = self._password_problem()
+        if not adding and not password:
+            if single:
+                self.password_status.setStyleSheet("color: #666666;")
+                self.password_status.setText(
+                    "Пока пользователь один: пароль может быть простым или "
+                    "пустым. Пустое поле пароль не меняет."
+                )
+            else:
+                self.password_status.setStyleSheet("color: #666666;")
+                self.password_status.setText(
+                    "Оставьте пустым, чтобы не менять пароль."
+                )
+        elif problem:
+            self.password_status.setStyleSheet("color: #d20f39;")
+            self.password_status.setText("Пароль не подходит: " + problem)
+        elif password != repeat:
+            self.password_status.setStyleSheet("color: #d20f39;")
+            self.password_status.setText("Пароли не совпадают.")
+        else:
+            self.password_status.setStyleSheet("color: #2e7d32;")
+            if single:
+                self.password_status.setText(
+                    "Пароль подходит. Пока пользователь один, политика не "
+                    "требуется."
+                )
+            else:
+                self.password_status.setText("Пароль подходит.")
+        save = self.buttons.button(QDialogButtonBox.Ok)
+        invalid = bool(problem) or (
+            password != repeat and (bool(password) or bool(repeat))
+        ) or (adding and not single and not password)
+        save.setEnabled(not invalid)
+
+    def _validate_keyword(self) -> str | None:
+        keyword = self.keyword_edit.text().strip()
+        if keyword and len(keyword) < 3:
+            QMessageBox.warning(
+                self, "Проверьте данные",
+                "Ключевое слово: не короче 3 символов.",
+            )
+            return None
+        return keyword
+
+    def _save(self) -> None:
+        login = self.login_edit.text().strip().lower()
+        if not login:
+            QMessageBox.warning(self, "Проверьте данные", "Укажите логин.")
+            return
+        password = self.password_edit.text()
+        repeat = self.repeat_edit.text()
+        if not self.no_password_check.isChecked():
+            if password != repeat:
+                QMessageBox.warning(
+                    self, "Проверьте данные", "Пароли не совпадают."
+                )
+                return
+            problem = self._password_problem()
+            if problem:
+                QMessageBox.warning(self, "Проверьте данные", problem)
+                return
+        keyword = self._validate_keyword()
+        if keyword is None:
+            return
+        role = str(self.role_combo.currentData() or "viewer")
+        author = str(self.services.user)
+        try:
+            if self.user_id is None:
+                self.auth.add(
+                    login,
+                    password,
+                    role,
+                    self.full_name_edit.text(),
+                    self.department_edit.text(),
+                    actor=author,
+                    allow_admin_reset=self.allow_reset_check.isChecked(),
+                    reset_keyword=keyword,
+                )
+            else:
+                row = self.auth.get(self.user_id) or self.item or {}
+                self.auth.update_user(
+                    self.user_id,
+                    self.full_name_edit.text(),
+                    self.department_edit.text(),
+                    role=role,
+                    is_active=self.active_check.isChecked(),
+                    allow_admin_reset=self.allow_reset_check.isChecked(),
+                    actor=author,
+                )
+                if keyword:
+                    self.auth.set_reset_keyword(
+                        str(row.get("login") or login), keyword, actor=author
+                    )
+                if self.no_password_check.isChecked():
+                    self.auth.set_password(
+                        self.user_id, "", actor=author, force_change=False
+                    )
+                elif password:
+                    self.auth.set_password(
+                        self.user_id, password, actor=author, force_change=True
+                    )
+        except CmdbError as exc:
+            QMessageBox.warning(self, "Не удалось сохранить", str(exc))
+            return
+        self.accept()
+
+
 class AccessDialog(QDialog):
     """Список учётных записей и действия администратора."""
 
@@ -47,7 +331,7 @@ class AccessDialog(QDialog):
         self.services = services
         self.auth = services.auth
         self.setWindowTitle("Пользователи и роли")
-        self.resize(820, 460)
+        self.resize(860, 460)
         self._build_ui()
         self.refresh()
 
@@ -63,7 +347,8 @@ class AccessDialog(QDialog):
             "Логин, пароль и роль хранятся в базе данных, а не в config.json. "
             "Под этим логином записывается автор каждой правки. "
             "Роль «администратор» — всё; «редактор» — записи и связи; "
-            "«просмотр» — только чтение."
+            "«просмотр» — только чтение. Кнопки действий активны после "
+            "выбора пользователя."
         )
         hint.setObjectName("hint")
         hint.setWordWrap(True)
@@ -78,61 +363,61 @@ class AccessDialog(QDialog):
         self.table.horizontalHeader().setStretchLastSection(True)
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.Interactive)
         self.table.setHorizontalHeaderLabels([label for _key, label in COLUMNS])
+        self.table.itemSelectionChanged.connect(self._update_buttons)
         root.addWidget(self.table, 1)
 
         buttons = QHBoxLayout()
         self.add_button = QPushButton("Добавить…")
         self.add_button.setObjectName("primary")
         self.add_button.clicked.connect(self.add_user)
+        self.edit_button = QPushButton("Изменить…")
+        self.edit_button.setObjectName("secondary")
+        self.edit_button.clicked.connect(self.edit_user)
         self.password_button = QPushButton("Сменить пароль…")
         self.password_button.setObjectName("secondary")
         self.password_button.clicked.connect(self.reset_password)
-        self.role_button = QPushButton("Сменить роль…")
-        self.role_button.setObjectName("secondary")
-        self.role_button.clicked.connect(self.change_role)
+        self.lock_button = QPushButton("Блокировать / разблокировать")
+        self.lock_button.setObjectName("secondary")
+        self.lock_button.clicked.connect(self.toggle_lock)
         self.active_button = QPushButton("Включить / отключить")
         self.active_button.setObjectName("secondary")
         self.active_button.clicked.connect(self.toggle_active)
-        self.lock_button = QPushButton("Блокировка…")
-        self.lock_button.setObjectName("secondary")
-        self.lock_button.clicked.connect(self.toggle_lock)
-        self.own_button = QPushButton("Свой пароль…")
-        self.own_button.setObjectName("secondary")
-        self.own_button.clicked.connect(self.change_own_password)
-        self.keyword_button = QPushButton("Ключевое слово…")
-        self.keyword_button.setObjectName("secondary")
-        self.keyword_button.setToolTip(
-            "Ключевое слово выбранного пользователя для сброса пароля"
-        )
-        self.keyword_button.clicked.connect(self.set_user_keyword)
-        self.own_keyword_button = QPushButton("Своё ключевое слово…")
-        self.own_keyword_button.setObjectName("secondary")
-        self.own_keyword_button.setToolTip(
-            "Ключевое слово для сброса своего пароля при входе"
-        )
-        self.own_keyword_button.clicked.connect(self.set_own_keyword)
         close_button = QPushButton("Закрыть")
         close_button.setObjectName("secondary")
         close_button.clicked.connect(self.accept)
 
         buttons.addWidget(self.add_button)
+        buttons.addWidget(self.edit_button)
         buttons.addWidget(self.password_button)
-        buttons.addWidget(self.role_button)
-        buttons.addWidget(self.active_button)
         buttons.addWidget(self.lock_button)
-        buttons.addWidget(self.own_button)
-        buttons.addWidget(self.keyword_button)
-        buttons.addWidget(self.own_keyword_button)
+        buttons.addWidget(self.active_button)
         buttons.addStretch(1)
         buttons.addWidget(close_button)
         root.addLayout(buttons)
 
+        self.action_buttons = (
+            self.edit_button, self.password_button,
+            self.lock_button, self.active_button,
+        )
         if not self.services.can_admin:
-            for button in (self.add_button, self.password_button,
-                           self.role_button, self.active_button,
-                           self.lock_button, self.keyword_button):
-                button.setEnabled(False)
+            self.add_button.setEnabled(False)
             self.add_button.setToolTip("Доступно только администратору")
+        self._update_buttons()
+
+    def _update_buttons(self) -> None:
+        """Кнопки действий активны только при выбранном пользователе."""
+        selected = self.table.currentRow() >= 0 and bool(
+            self.table.selectionModel().selectedRows()
+        )
+        allowed = bool(self.services.can_admin) and selected
+        for button in self.action_buttons:
+            button.setEnabled(allowed)
+            if not self.services.can_admin:
+                button.setToolTip("Доступно только администратору")
+            elif not selected:
+                button.setToolTip("Сначала выберите пользователя")
+            else:
+                button.setToolTip("")
 
     # ------------------------------------------------------------------ #
     #  Данные
@@ -145,6 +430,8 @@ class AccessDialog(QDialog):
             QMessageBox.warning(self, "Учётные записи", str(exc))
             items = []
         self.items = items
+        self.table.blockSignals(True)
+        self.table.clearSelection()
         self.table.setRowCount(len(items))
         for row, item in enumerate(items):
             values = dict(item)
@@ -164,110 +451,63 @@ class AccessDialog(QDialog):
                     row, column, QTableWidgetItem(str(values.get(name) or ""))
                 )
         fit_columns(self.table)
+        self.table.setCurrentCell(-1, -1)
+        self.table.blockSignals(False)
+        self._update_buttons()
 
     def _selected(self) -> dict | None:
         row = self.table.currentRow()
         if row < 0 or row >= len(getattr(self, "items", [])):
-            QMessageBox.information(self, "Учётные записи", "Выберите пользователя.")
             return None
         return self.items[row]
 
     # ------------------------------------------------------------------ #
     #  Действия
     # ------------------------------------------------------------------ #
-    def _ask_password(self, caption: str) -> str | None:
-        """Запрашивает пароль дважды."""
-        first, ok = QInputDialog.getText(
-            self, caption, "Новый пароль:", QLineEdit.Password
-        )
-        if not ok or not first:
-            return None
-        second, ok = QInputDialog.getText(
-            self, caption, "Повторите пароль:", QLineEdit.Password
-        )
-        if not ok:
-            return None
-        if first != second:
-            QMessageBox.warning(self, caption, "Пароли не совпадают.")
-            return None
-        return str(first)
-
     def add_user(self) -> None:
-        """Создаёт учётную запись."""
-        login, ok = QInputDialog.getText(self, "Новая учётная запись", "Логин:")
-        if not ok or not str(login).strip():
-            return
-        password = self._ask_password("Новая учётная запись")
-        if password is None:
-            return
-        role_label, ok = QInputDialog.getItem(
-            self,
-            "Новая учётная запись",
-            "Роль:",
-            [label for _value, label in ROLES],
-            0,
-            False,
-        )
-        if not ok:
-            return
-        role = next(value for value, label in ROLES if label == role_label)
-        full_name, ok = QInputDialog.getText(
-            self, "Новая учётная запись", "ФИО (необязательно):"
-        )
-        if not ok:
-            full_name = ""
-        department, ok = QInputDialog.getText(
-            self, "Новая учётная запись", "Подразделение (необязательно):"
-        )
-        if not ok:
-            department = ""
-        try:
-            self.auth.add(str(login), password, role, str(full_name), str(department))
-        except CmdbError as exc:
-            QMessageBox.warning(self, "Не удалось создать", str(exc))
-            return
-        self.refresh()
+        """Создаёт учётную запись в окне редактирования."""
+        dialog = UserEditDialog(self.services, None, self)
+        if dialog.exec_() == QDialog.Accepted:
+            self.refresh()
 
-    def reset_password(self) -> None:
-        """Задаёт новый пароль выбранному пользователю."""
+    def edit_user(self) -> None:
+        """Открывает окно изменения выбранного пользователя."""
         item = self._selected()
         if item is None:
             return
-        password = self._ask_password(f"Пароль: {item['login']}")
-        if password is None:
+        dialog = UserEditDialog(self.services, item, self)
+        if dialog.exec_() == QDialog.Accepted:
+            self.refresh()
+
+    def reset_password(self) -> None:
+        """Выдаёт выбранному пользователю одноразовый временный пароль."""
+        item = self._selected()
+        if item is None:
+            return
+        if not item.get("allow_admin_reset", 1):
+            QMessageBox.information(
+                self, "Сброс пароля",
+                "Сброс пароля администратором отключён в настройках "
+                "пользователя.",
+            )
             return
         try:
-            # Сброс администратором: при входе потребуется своя смена.
-            self.auth.reset_password(int(item["id"]), password,
-                                     actor=str(self.services.user))
+            temporary = self.auth.reset_password_once(
+                int(item["id"]), actor=str(self.services.user)
+            )
         except CmdbError as exc:
             QMessageBox.warning(self, "Не удалось сменить пароль", str(exc))
             return
-        QMessageBox.information(
-            self, "Пароль",
-            "Пароль сброшен. При входе пользователь задаст свой пароль.",
+        box = QMessageBox(self)
+        box.setWindowTitle("Одноразовый пароль")
+        box.setIcon(QMessageBox.Information)
+        box.setText(
+            f"Временный пароль для {item['login']}: {temporary}\n\n"
+            "Покажите его пользователю. При входе он обязан задать свой "
+            "пароль. Пароль показывается один раз."
         )
-        self.refresh()
-
-    def change_role(self) -> None:
-        """Меняет роль выбранного пользователя."""
-        item = self._selected()
-        if item is None:
-            return
-        values = [value for value, _label in ROLES]
-        labels = [label for _value, label in ROLES]
-        index = values.index(str(item["role"])) if item["role"] in values else 0
-        role_label, ok = QInputDialog.getItem(
-            self, "Роль", "Новая роль:", labels, index, False
-        )
-        if not ok:
-            return
-        role = next(value for value, label in ROLES if label == role_label)
-        try:
-            self.auth.set_role(int(item["id"]), role)
-        except CmdbError as exc:
-            QMessageBox.warning(self, "Не удалось сменить роль", str(exc))
-            return
+        box.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        box.exec_()
         self.refresh()
 
     def toggle_active(self) -> None:
@@ -277,7 +517,9 @@ class AccessDialog(QDialog):
             return
         active = not bool(item["is_active"])
         try:
-            self.auth.set_active(int(item["id"]), active)
+            self.auth.set_active(
+                int(item["id"]), active, actor=str(self.services.user)
+            )
         except CmdbError as exc:
             QMessageBox.warning(self, "Не удалось изменить", str(exc))
             return
@@ -293,76 +535,15 @@ class AccessDialog(QDialog):
                 self.auth.unlock(int(item["id"]), actor=str(self.services.user))
             else:
                 own = self.auth.row_of(str(self.services.user)) or {}
-                self.auth.lock(int(item["id"]),
-                               actor_id=int(own.get("id") or 0),
-                               actor=str(self.services.user))
+                self.auth.lock(
+                    int(item["id"]),
+                    actor_id=int(own.get("id") or 0),
+                    actor=str(self.services.user),
+                )
         except CmdbError as exc:
             QMessageBox.warning(self, "Блокировка", str(exc))
             return
         self.refresh()
 
-    def _ask_keyword(self, caption: str) -> str | None:
-        """Запрашивает ключевое слово для сброса пароля."""
-        text, ok = QInputDialog.getText(
-            self, caption, "Ключевое слово (его нужно ввести при сбросе):"
-        )
-        if not ok:
-            return None
-        return str(text or "")
 
-    def set_user_keyword(self) -> None:
-        """Администратор задаёт ключевое слово выбранному пользователю."""
-        item = self._selected()
-        if item is None:
-            return
-        keyword = self._ask_keyword(f"Ключевое слово: {item['login']}")
-        if keyword is None:
-            return
-        try:
-            self.auth.set_reset_keyword(
-                str(item["login"]), keyword, actor=str(self.services.user)
-            )
-        except CmdbError as exc:
-            QMessageBox.warning(self, "Ключевое слово", str(exc))
-            return
-        QMessageBox.information(
-            self, "Ключевое слово",
-            "Ключевое слово сохранено. Пользователь сможет сбросить пароль "
-            "по нему на окне входа.",
-        )
-
-    def set_own_keyword(self) -> None:
-        """Пользователь задаёт своё ключевое слово для сброса пароля."""
-        login = str(self.services.user)
-        keyword = self._ask_keyword("Своё ключевое слово")
-        if keyword is None:
-            return
-        try:
-            self.auth.set_reset_keyword(login, keyword, actor=login)
-        except CmdbError as exc:
-            QMessageBox.warning(self, "Ключевое слово", str(exc))
-            return
-        QMessageBox.information(
-            self, "Ключевое слово", "Ключевое слово сохранено."
-        )
-
-    def change_own_password(self) -> None:
-        """Пользователь меняет свой пароль: нужен старый."""
-        login = str(self.services.user)
-        old, ok = QInputDialog.getText(
-            self, "Свой пароль", "Текущий пароль:", QLineEdit.Password
-        )
-        if not ok:
-            return
-        password = self._ask_password("Свой пароль")
-        if password is None:
-            return
-        try:
-            self.auth.change_own_password(login, str(old), password)
-        except CmdbError as exc:
-            QMessageBox.warning(self, "Не удалось сменить пароль", str(exc))
-            return
-        QMessageBox.information(self, "Пароль", "Пароль изменён.")
-
-
-__all__ = ["AccessDialog", "COLUMNS"]
+__all__ = ["AccessDialog", "COLUMNS", "UserEditDialog"]

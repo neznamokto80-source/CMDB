@@ -209,9 +209,17 @@ class CardDialog(QDialog):
                 self.services, self.entity, self.key, self
             ).exec_()
         )
+        self.cartridges_button = QPushButton("Картриджи…")
+        self.cartridges_button.setObjectName("secondary")
+        self.cartridges_button.setToolTip(
+            "Совместимые модели картриджей для этого принтера"
+        )
+        self.cartridges_button.clicked.connect(self._open_printer_cartridges)
+        self.cartridges_button.setVisible(self.entity == "printers")
         close_button = QPushButton("Закрыть")
         close_button.clicked.connect(self.accept)
         buttons.addWidget(self.edit_button)
+        buttons.addWidget(self.cartridges_button)
         buttons.addWidget(self.document_button)
         buttons.addWidget(self.attachments_button)
         buttons.addWidget(self.transfer_button)
@@ -581,6 +589,15 @@ class CardDialog(QDialog):
         dialog = dialog_class(self.services, self.key, self)
         if dialog.exec_() == QDialog.Accepted:
             self.reload()
+
+    def _open_printer_cartridges(self) -> None:
+        """Совместимые картриджи выбранного принтера."""
+        if self.entity != "printers":
+            return
+        from ui.dialogs.printer_cartridges_dialog import PrinterCartridgesDialog
+
+        dialog = PrinterCartridgesDialog(self.services, self.key, self)
+        dialog.exec_()
 
     def _open_link_dialog(self) -> None:
         """Размещение техники на РМ."""

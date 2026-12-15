@@ -61,6 +61,7 @@ REQUIRED_TABLES = (
     "licenses",
     "license_devices",
     "cartridges",
+    "printer_cartridges",
 )
 REQUIRED_VIEWS = (
     "computers",
@@ -91,6 +92,7 @@ REQUIRED_VIEWS = (
     "v_phones_history",
     "v_workplace_equipment_history",
     "v_user_equipment_history",
+    "v_printer_cartridges",
 )
 REQUIRED_INDEXES = (
     "ux_workplaces_code_current",

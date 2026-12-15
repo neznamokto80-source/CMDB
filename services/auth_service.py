@@ -140,6 +140,36 @@ class AuthService:
     def has_users(self) -> bool:
         return int(self.db.scalar("SELECT COUNT(*) FROM app_users", default=0)) > 0
 
+    def count_users(self) -> int:
+        """Сколько всего учётных записей в базе."""
+        return int(self.db.scalar("SELECT COUNT(*) FROM app_users", default=0))
+
+    def policy_required(self, adding: bool = False,
+                        user_id: int | None = None) -> bool:
+        """Нужна ли парольная политика.
+
+        Пока в системе один администратор, он может задать простой или
+        пустой пароль. Как только добавлен второй пользователь, политика
+        действует для всех.
+        """
+        total = self.count_users()
+        if adding:
+            return total >= 1
+        if total <= 1:
+            if user_id is not None:
+                row = self.get(int(user_id)) or {}
+                return str(row.get("role") or "") != "admin"
+            return total > 1
+        return True
+
+    def password_errors(self, password: str, login: str = "",
+                        adding: bool = False,
+                        user_id: int | None = None) -> list[str]:
+        """Нарушения парольной политики для показа при вводе пароля."""
+        if not self.policy_required(adding=adding, user_id=user_id):
+            return []
+        return password_policy.errors(str(password or ""), login)
+
     def ensure_bootstrap(self) -> bool:
         """Создаёт первого администратора, если учётных записей нет."""
         if self.has_users():
@@ -307,7 +337,8 @@ class AuthService:
         rows = self.db.query(
             "SELECT id, login, full_name, department, role, is_active,"
             " created_at, last_login, must_change_password,"
-            " password_changed_at, locked_until, failed_count"
+            " password_changed_at, locked_until, failed_count,"
+            " allow_admin_reset"
             " FROM app_users ORDER BY login"
         )
         result = []
@@ -329,15 +360,27 @@ class AuthService:
         full_name: str = "",
         department: str = "",
         actor: str = "",
+        allow_admin_reset: bool = True,
+        reset_keyword: str = "",
     ) -> int:
         """Создаёт учётную запись."""
         text = normalize_login(login)
         if role not in ROLES:
             raise ValidationError("role", "Неизвестная роль")
         text_password = str(password or "")
-        if text_password:
+        if self.policy_required(adding=True):
             password_policy.validate(text_password, text)
-        # Пустой пароль — учётная запись без пароля (так создаётся admin).
+        keyword_hash, keyword_salt = "", ""
+        keyword_text = self._normalize_keyword(reset_keyword)
+        if keyword_text:
+            if len(keyword_text) < 3:
+                raise ValidationError(
+                    "reset_keyword", "Ключевое слово: не короче 3 символов"
+                )
+            keyword_hash, keyword_salt = hash_password(
+                keyword_text, iterations=self.iterations
+            )
+        # Пустой пароль при одном администраторе допустим.
         digest, salt, iterations = ("", "", 0)
         if text_password:
             digest, salt = hash_password(text_password, iterations=self.iterations)
@@ -353,8 +396,9 @@ class AuthService:
                 "INSERT INTO app_users(login, full_name, department, role,"
                 " password_hash, password_salt, is_active, created_at,"
                 " must_change_password, password_changed_at, failed_count,"
-                " password_algo, password_iterations)"
-                " VALUES (?,?,?,?,?,?,1,?,?,?,0,?,?)",
+                " password_algo, password_iterations, allow_admin_reset,"
+                " reset_keyword_hash, reset_keyword_salt)"
+                " VALUES (?,?,?,?,?,?,1,?,?,?,0,?,?,?,?,?)",
                 (
                     text,
                     (full_name or "").strip()[:120] or None,
@@ -367,11 +411,19 @@ class AuthService:
                     moment,
                     ALGORITHM,
                     iterations,
+                    1 if allow_admin_reset else 0,
+                    keyword_hash or None,
+                    keyword_salt or None,
                 ),
             )
             user_id = int(cursor.lastrowid)
         if text_password:
             self.history.add(text, digest, salt, ALGORITHM, iterations)
+        if keyword_text:
+            self.events.add(
+                EVENT_KEYWORD_CHANGED, actor=str(actor or "system"),
+                target=text, details="ключевое слово для сброса",
+            )
         self.events.add(EVENT_ACCOUNT_CREATED, actor=str(actor or "system"),
                         target=text, details=f"роль {role}")
         logger.info("Создана учётная запись %s (%s)", text, role)
@@ -382,42 +434,57 @@ class AuthService:
                      force: bool = False) -> None:
         """Меняет пароль без проверки старого (действие администратора).
 
-        Политика проверяется и здесь: временный пароль тоже должен быть
-        устойчивым. force_change=True требует смены пароля при входе.
+        Политика проверяется, когда пользователей больше одного. У одного
+        администратора пароль может быть простым или пустым.
+        force_change=True требует смены пароля при входе.
         """
         text = str(password or "")
         row = self.get(user_id)
         if row is None:
             raise NotFoundError("Учётная запись не найдена")
         login = str(row["login"])
-        if not text:
-            # Снять пароль может только сама система при создании записи.
+        single = not self.policy_required(user_id=int(user_id))
+        if not text and not single:
             raise ValidationError("password", "Укажите новый пароль")
-        password_policy.validate(text, login)
-        self._check_reuse(login, text)
-        digest, salt = hash_password(text, iterations=self.iterations)
+        if not single:
+            password_policy.validate(text, login)
+            self._check_reuse(login, text)
         moment = now_utc()
+        if text:
+            digest, salt = hash_password(text, iterations=self.iterations)
+            iterations = self.iterations
+        else:
+            digest, salt, iterations = "", "", 0
         self.db.execute(
             "UPDATE app_users SET password_hash = ?, password_salt = ?,"
             " password_algo = ?, password_iterations = ?,"
             " password_changed_at = ?, must_change_password = ?,"
             " failed_count = 0, locked_until = NULL WHERE id = ?",
             (
-                digest, salt, ALGORITHM, self.iterations, moment,
+                digest, salt, ALGORITHM, iterations, moment,
                 1 if force_change else 0, int(user_id),
             ),
         )
-        self.history.add(login, digest, salt, ALGORITHM, self.iterations)
+        if text:
+            self.history.add(login, digest, salt, ALGORITHM, iterations)
         self.revoke_sessions(login)
         self.events.add(EVENT_PASSWORD_CHANGED, actor=str(actor or "system"),
                         target=login, details="смена пароля администратором")
 
+    def _require_admin_reset(self, row: dict) -> None:
+        """Разрешён ли этому пользователю сброс пароля администратором."""
+        if not int(row.get("allow_admin_reset") if row.get("allow_admin_reset") is not None else 1):
+            raise ConflictError(
+                "Сброс пароля администратором отключён в настройках пользователя."
+            )
+
     def reset_password(self, user_id: int, password: str,
-                       actor: str = "") -> None:
+                       actor: str = "") -> str:
         """Сброс пароля администратором: обязательная смена при входе."""
         row = self.get(user_id)
         if row is None:
             raise NotFoundError("Учётная запись не найдена")
+        self._require_admin_reset(row)
         text = str(password or "")
         if not text:
             text = self.suggested_password()
@@ -427,6 +494,25 @@ class AuthService:
                         target=str(row["login"]),
                         details="временный пароль, обязательная смена")
         self.revoke_sessions(str(row["login"]))
+        return text
+
+    def reset_password_once(self, user_id: int, actor: str = "") -> str:
+        """Одноразовый сброс: выдать временный пароль без ключевого слова."""
+        row = self.get(user_id)
+        if row is None:
+            raise NotFoundError("Учётная запись не найдена")
+        self._require_admin_reset(row)
+        text = self.suggested_password()
+        self.set_password(user_id, text, actor=actor, force_change=True,
+                          force=True)
+        self.events.add(
+            EVENT_PASSWORD_RESET, actor=str(actor or "system"),
+            target=str(row["login"]),
+            details="одноразовый временный пароль администратора, обязательная смена",
+        )
+        self.revoke_sessions(str(row["login"]))
+        logger.info("Пароль %s сброшен администратором одноразово", row["login"])
+        return text
 
     # ------------------------------------------------------------------ #
     #  Ключевое слово для сброса забытого пароля
@@ -504,18 +590,25 @@ class AuthService:
                 "reset_keyword", "Неверный логин или ключевое слово"
             )
         text_password = str(new_password or "")
-        password_policy.validate(text_password, text_login)
-        digest, salt = hash_password(text_password, iterations=self.iterations)
+        single = not self.policy_required(user_id=int(row["id"]))
+        if not single:
+            password_policy.validate(text_password, text_login)
+        elif not text_password:
+            digest, salt, iterations = "", "", 0
+        if text_password:
+            digest, salt = hash_password(text_password, iterations=self.iterations)
+            iterations = self.iterations
         moment = now_utc()
         self.db.execute(
             "UPDATE app_users SET password_hash = ?, password_salt = ?,"
             " password_algo = ?, password_iterations = ?,"
             " password_changed_at = ?, must_change_password = 0,"
             " failed_count = 0, locked_until = NULL WHERE id = ?",
-            (digest, salt, ALGORITHM, self.iterations, moment,
+            (digest, salt, ALGORITHM, iterations, moment,
              int(row["id"])),
         )
-        self.history.add(text_login, digest, salt, ALGORITHM, self.iterations)
+        if text_password:
+            self.history.add(text_login, digest, salt, ALGORITHM, iterations)
         self.revoke_sessions(text_login)
         self.events.add(
             EVENT_PASSWORD_RESET, actor=text_login, target=text_login,
@@ -567,36 +660,73 @@ class AuthService:
                             target=str(login), details="неверный старый пароль")
             raise ValidationError("old_password", "Старый пароль неверен")
         text = str(new_password)
-        password_policy.validate(text, str(row["login"]))
+        single = not self.policy_required(user_id=int(row["id"]))
+        if not single:
+            password_policy.validate(text, str(row["login"]))
         if not force and check_password(
             text, str(row.get("password_salt") or ""),
             str(row.get("password_hash") or ""),
             int(row.get("password_iterations") or 0) or LEGACY_ITERATIONS,
         ):
             raise ValidationError("password", "Новый пароль совпадает со старым.")
-        self._check_reuse(str(row["login"]), text)
-        # Ограничение «раз в сутки» — для добровольной смены, не для первой.
-        if (not force and self.history.count(str(row["login"])) > 1
-                and password_policy.too_soon(
-                    str(row.get("password_changed_at") or "")
-                )):
-            raise ValidationError(
-                "password",
-                "Пароль меняли меньше суток назад. Повторите позже.",
-            )
-        digest, salt = hash_password(text, iterations=self.iterations)
+        if not single:
+            self._check_reuse(str(row["login"]), text)
+            # Ограничение «раз в сутки» — для добровольной смены.
+            if (not force and self.history.count(str(row["login"])) > 1
+                    and password_policy.too_soon(
+                        str(row.get("password_changed_at") or "")
+                    )):
+                raise ValidationError(
+                    "password",
+                    "Пароль меняли меньше суток назад. Повторите позже.",
+                )
+        if text:
+            digest, salt = hash_password(text, iterations=self.iterations)
+            iterations = self.iterations
+        else:
+            digest, salt, iterations = "", "", 0
         self.db.execute(
             "UPDATE app_users SET password_hash = ?, password_salt = ?,"
             " password_algo = ?, password_iterations = ?,"
             " password_changed_at = ?, must_change_password = 0,"
             " failed_count = 0, locked_until = NULL WHERE id = ?",
-            (digest, salt, ALGORITHM, self.iterations, now_utc(), int(row["id"])),
+            (digest, salt, ALGORITHM, iterations, now_utc(), int(row["id"])),
         )
-        self.history.add(str(row["login"]), digest, salt, ALGORITHM,
-                         self.iterations)
+        if text:
+            self.history.add(str(row["login"]), digest, salt, ALGORITHM,
+                             iterations)
         self.events.add(EVENT_PASSWORD_CHANGED, actor=str(row["login"]),
                         target=str(row["login"]), details="свой пароль")
         logger.info("Пароль учётной записи %s изменён", row["login"])
+
+    def update_user(
+        self,
+        user_id: int,
+        full_name: str = "",
+        department: str = "",
+        role: str | None = None,
+        is_active: bool | None = None,
+        allow_admin_reset: bool | None = None,
+        actor: str = "",
+    ) -> None:
+        """Меняет ФИО, подразделение, роль, вход и разрешение сброса."""
+        user = self.get(user_id)
+        if user is None:
+            raise NotFoundError("Учётная запись не найдена")
+        if role is not None and role != user["role"]:
+            self.set_role(user_id, role, actor=actor)
+        if is_active is not None and bool(is_active) != bool(user["is_active"]):
+            self.set_active(user_id, bool(is_active), actor=actor)
+        self.db.execute(
+            "UPDATE app_users SET full_name = ?, department = ?,"
+            " allow_admin_reset = ? WHERE id = ?",
+            (
+                str(full_name or "").strip()[:120] or None,
+                str(department or "").strip()[:120] or None,
+                1 if (allow_admin_reset is None or allow_admin_reset) else 0,
+                int(user_id),
+            ),
+        )
 
     def set_role(self, user_id: int, role: str, actor: str = "") -> None:
         """Меняет роль учётной записи."""

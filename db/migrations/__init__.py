@@ -27,6 +27,8 @@
 Версия 19 — картриджи принтеров (таблица cartridges), замена картриджа и
 признак «исполнитель — сотрудник» в журнале обслуживания, ключевое слово
 для сброса забытого пароля у учётной записи.
+Версия 20 — совместимые картриджи принтера (таблица printer_cartridges) и
+настройка «разрешён сброс пароля администратором» у учётной записи.
 
 Каждый шаг — либо SQL-текст, либо функция(conn). Функции нужны там, где
 решение зависит от состояния БД: добавить колонку только при её отсутствии,
@@ -40,7 +42,7 @@ from typing import Callable
 
 logger = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 19
+SCHEMA_VERSION = 20
 
 
 def current_version(conn: sqlite3.Connection) -> int:
@@ -1163,6 +1165,70 @@ def _migrate_v19(conn: sqlite3.Connection) -> None:
     logger.info("Миграция v19: картриджи, обслуживание и ключевое слово")
 
 
+def _migrate_v20(conn: sqlite3.Connection) -> None:
+    """Совместимые картриджи принтеров и разрешение сброса пароля админом."""
+    conn.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS printer_cartridges (
+            link_id       INTEGER PRIMARY KEY AUTOINCREMENT,
+            device_id     INTEGER NOT NULL,
+            cartridge_id  INTEGER NOT NULL,
+            created_at    TEXT NOT NULL DEFAULT '',
+            created_by    TEXT,
+            UNIQUE (device_id, cartridge_id)
+        );
+        CREATE INDEX IF NOT EXISTS ix_printer_cartridges_device
+            ON printer_cartridges(device_id);
+        CREATE INDEX IF NOT EXISTS ix_printer_cartridges_cartridge
+            ON printer_cartridges(cartridge_id);
+        """
+    )
+    account_columns = _columns(conn, "app_users")
+    if "allow_admin_reset" not in account_columns:
+        conn.execute(
+            "ALTER TABLE app_users ADD COLUMN allow_admin_reset"
+            " INTEGER NOT NULL DEFAULT 1"
+        )
+    # Уже указанная у принтера модель картриджа становится совместимой.
+    if _table_exists(conn, "attr_cartridge_model"):
+        conn.execute(
+            "INSERT OR IGNORE INTO cartridges(model, printer_model, comment,"
+            " created_at, created_by)"
+            " SELECT DISTINCT car.value_text, '', 'Перенесено из карточки',"
+            " COALESCE(car.valid_from, ''), COALESCE(car.created_by, '')"
+            " FROM devices_data d"
+            " JOIN attr_cartridge_model car"
+            "   ON car.id = d.cartridge_model_attr_id"
+            " WHERE d.device_type = 'printer' AND d.valid_to IS NULL"
+            "   AND length(trim(car.value_text)) > 0"
+        )
+        conn.execute(
+            "INSERT OR IGNORE INTO printer_cartridges(device_id, cartridge_id,"
+            " created_at, created_by)"
+            " SELECT DISTINCT d.device_id, c.cartridge_id,"
+            " COALESCE(d.valid_from, ''), COALESCE(d.created_by, '')"
+            " FROM devices_data d"
+            " JOIN attr_cartridge_model car"
+            "   ON car.id = d.cartridge_model_attr_id"
+            " JOIN cartridges c ON c.model = car.value_text"
+            " WHERE d.device_type = 'printer' AND d.valid_to IS NULL"
+        )
+    # Связь по модели принтера из справочника картриджей.
+    if _table_exists(conn, "attr_model"):
+        conn.execute(
+            "INSERT OR IGNORE INTO printer_cartridges(device_id, cartridge_id,"
+            " created_at, created_by)"
+            " SELECT DISTINCT d.device_id, c.cartridge_id,"
+            " COALESCE(d.valid_from, ''), COALESCE(d.created_by, '')"
+            " FROM devices_data d"
+            " JOIN attr_model md ON md.id = d.model_attr_id"
+            " JOIN cartridges c ON c.printer_model = md.value_text"
+            " WHERE d.device_type = 'printer' AND d.valid_to IS NULL"
+            "   AND length(trim(COALESCE(c.printer_model, ''))) > 0"
+        )
+    logger.info("Миграция v20: совместимые картриджи и сброс пароля")
+
+
 MIGRATIONS: dict[int, str | Callable[[sqlite3.Connection], None]] = {
     2: _migrate_v2,
     3: _SCHEMA_V3_STATUSES,
@@ -1182,6 +1248,7 @@ MIGRATIONS: dict[int, str | Callable[[sqlite3.Connection], None]] = {
     17: _migrate_v17,
     18: _migrate_v18,
     19: _migrate_v19,
+    20: _migrate_v20,
 }
 
 

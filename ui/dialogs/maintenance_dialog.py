@@ -74,12 +74,28 @@ class MaintenanceDialog(QDialog):
         form.addRow("Вид работ", self.kind_combo)
 
         self.cartridge_combo = QComboBox()
-        self.cartridge_combo.setEditable(True)
-        self.cartridge_combo.setInsertPolicy(QComboBox.NoInsert)
-        self.cartridge_combo.lineEdit().setPlaceholderText("Модель картриджа")
-        for model in self.services.maintenance.cartridge_models():
-            self.cartridge_combo.addItem(model, model)
+        if self.equipment_type == "printer":
+            self.cartridge_combo.setEditable(False)
+            models = self.services.maintenance.cartridge_models(
+                "printer", self.equipment_no
+            )
+            if models:
+                self.cartridge_combo.addItem("— выберите модель —", "")
+                for model in models:
+                    self.cartridge_combo.addItem(model, model)
+            else:
+                self.cartridge_combo.addItem(
+                    "Нет совместимых моделей — задайте в карточке принтера", ""
+                )
+        else:
+            self.cartridge_combo.setEditable(True)
+            self.cartridge_combo.setInsertPolicy(QComboBox.NoInsert)
+            self.cartridge_combo.lineEdit().setPlaceholderText("Модель картриджа")
+            for model in self.services.maintenance.cartridge_models():
+                self.cartridge_combo.addItem(model, model)
         self.cartridge_label = QLabel("Картридж (модель)")
+        self.cartridge_label.setVisible(False)
+        self.cartridge_combo.setVisible(False)
         form.addRow(self.cartridge_label, self.cartridge_combo)
 
         self.description_edit = QLineEdit()
@@ -167,10 +183,12 @@ class MaintenanceDialog(QDialog):
         else:
             performed = self.performed_edit.text()
         kind = str(self.kind_combo.currentData())
-        cartridge = (
-            self.cartridge_combo.currentText().strip()
-            if kind == "cartridge" else ""
-        )
+        if kind != "cartridge":
+            cartridge = ""
+        elif self.equipment_type == "printer":
+            cartridge = str(self.cartridge_combo.currentData() or "")
+        else:
+            cartridge = self.cartridge_combo.currentText().strip()
         try:
             self.services.maintenance.add(
                 self.equipment_type,
@@ -189,7 +207,7 @@ class MaintenanceDialog(QDialog):
         except CmdbError as exc:
             QMessageBox.warning(self, "Обслуживание", str(exc))
             return
-        if cartridge:
+        if cartridge and self.equipment_type != "printer":
             self.services.maintenance.add_cartridge(
                 cartridge, user=self.services.user
             )
