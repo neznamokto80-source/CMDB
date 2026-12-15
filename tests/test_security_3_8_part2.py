@@ -222,6 +222,20 @@ def test_last_admin_is_protected(database):
     assert auth.get(second)["role"] == "admin"
 
 
+def test_update_user_without_reset_flag_keeps_permission(database):
+    """Правка ФИО без явного флага не включает разрешение сброса."""
+    auth = AuthService(database, iterations=1000)
+    auth.add("chief", PASSWORD, "admin")
+    user_id = auth.add("ivan", OLD_PASSWORD, "editor",
+                        allow_admin_reset=False)
+    auth.update_user(user_id, full_name="Иванов Иван", role="editor")
+    assert int(auth.get(user_id)["allow_admin_reset"]) == 0
+    auth.update_user(user_id, full_name="Иванов Иван", allow_admin_reset=True)
+    assert int(auth.get(user_id)["allow_admin_reset"]) == 1
+    auth.update_user(user_id, full_name="Иванов Иван", allow_admin_reset=False)
+    assert int(auth.get(user_id)["allow_admin_reset"]) == 0
+
+
 def test_login_cannot_be_changed_and_role_update_keeps_login(database):
     auth = AuthService(database, iterations=1000)
     auth.add("chief", PASSWORD, "admin")

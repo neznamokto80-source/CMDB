@@ -729,16 +729,17 @@ class AuthService:
             self.set_role(user_id, role, actor=actor)
         if is_active is not None and bool(is_active) != bool(user["is_active"]):
             self.set_active(user_id, bool(is_active), actor=actor)
-        self.db.execute(
-            "UPDATE app_users SET full_name = ?, department = ?,"
-            " allow_admin_reset = ? WHERE id = ?",
-            (
-                str(full_name or "").strip()[:120] or None,
-                str(department or "").strip()[:120] or None,
-                1 if (allow_admin_reset is None or allow_admin_reset) else 0,
-                int(user_id),
-            ),
-        )
+        params: list = [
+            str(full_name or "").strip()[:120] or None,
+            str(department or "").strip()[:120] or None,
+        ]
+        sql = "UPDATE app_users SET full_name = ?, department = ?"
+        if allow_admin_reset is not None:
+            sql += ", allow_admin_reset = ?"
+            params.append(1 if allow_admin_reset else 0)
+        sql += " WHERE id = ?"
+        params.append(int(user_id))
+        self.db.execute(sql, tuple(params))
 
     def set_role(self, user_id: int, role: str, actor: str = "") -> None:
         """Меняет роль учётной записи."""
