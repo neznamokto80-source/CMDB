@@ -1043,6 +1043,7 @@ def create_app(path: str | None = None,
             services_for(request, account).attachments.add(
                 entity, str(record[forms.key_field(entity)]), temp_name,
                 caption, str(account["login"]),
+                file_name=str(upload.filename),
             )
         except (CmdbError, ValueError):
             pass  # причину покажет список вложений

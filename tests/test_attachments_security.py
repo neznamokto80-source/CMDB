@@ -140,6 +140,32 @@ def test_download_of_foreign_record_is_404(tmp_path):
     assert "attachment" in response.headers["content-disposition"]
 
 
+def test_web_upload_keeps_original_filename(tmp_path):
+    """Вложение из веба хранит исходное имя файла, а не имя временного."""
+    client = _client(tmp_path)
+    database = client.app.state.database
+    from services import AppServices
+
+    services = AppServices(database, user="setup")
+    services.computers.create({"inventory_no": "INV-UP-2"})
+    assert client.post("/login", data={"login": "admin", "password": ""}
+                       ).status_code == 303
+    token = _csrf(client)
+    assert client.post("/password", data={
+        "new_password": PASSWORD, "repeat_password": PASSWORD,
+        "csrf_token": token,
+    }).status_code == 303
+    response = client.post(
+        "/entity/computers/INV-UP-2/attach",
+        data={"csrf_token": _csrf(client), "caption": "акт"},
+        files={"file": ("акт приёма.pdf", PDF, "application/pdf")},
+    )
+    assert response.status_code == 303
+    items = services.attachments.list("computers", "INV-UP-2")
+    assert len(items) == 1
+    assert items[0]["file_name"] == "акт приёма.pdf"
+
+
 def test_upload_of_program_is_rejected_by_web(tmp_path):
     """Загрузка подменённого файла через форму не создаёт вложение."""
     client = _client(tmp_path)
