@@ -132,7 +132,12 @@ class EntityDialog(QDialog):
         for field in self.link_fields:
             widget = self._make_link_widget(field)
             self.link_widgets[field.name] = widget
-            self.form.addRow(field.label, widget)
+            if field.name == "assigned_login":
+                # Поле «Пользователь» — как «Зарезервировано для»: список
+                # сотрудников и кнопка «…» с таблицей пользователей.
+                self.form.addRow(field.label, self._with_link_picker(field, widget))
+            else:
+                self.form.addRow(field.label, widget)
 
         self.scroll = QScrollArea(self)
         self.scroll.setWidgetResizable(True)
@@ -249,6 +254,65 @@ class EntityDialog(QDialog):
             edit.setMaxLength(field.max_len)
 
         return combo
+
+    def _with_link_picker(self, field: Field, widget: QWidget) -> QWidget:
+        """Поле связи и кнопка «…» со списком пользователей."""
+        row = QWidget()
+        layout = QHBoxLayout(row)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(4)
+        layout.addWidget(widget, 1)
+        button = QToolButton()
+        button.setText("…")
+        button.setToolTip(f"Таблица значений: {field.label}")
+        button.setObjectName("picker")
+        button.clicked.connect(
+            lambda _checked=False, name=field.name: self.open_link_values(name)
+        )
+        self.pickers[field.name] = button
+        layout.addWidget(button)
+        return row
+
+    def open_link_values(self, name: str) -> None:
+        """Таблица пользователей для поля «Пользователь»."""
+        field = next(
+            (item for item in self.link_fields if item.name == name), None
+        )
+        if field is None:
+            return
+        items = self._value_items(
+            Field("assigned_login", field.label, kind="reference",
+                  reference="users")
+        )
+        dialog = ValuesDialog(
+            f"Значения: {field.label}", items, parent=self,
+            add_factory=lambda parent: self._add_value(
+                Field("assigned_login", field.label, kind="reference",
+                      reference="users"),
+                parent,
+            ),
+        )
+        if dialog.exec_() == QDialog.Accepted:
+            self._reload_lists()
+            self._select_link(name, dialog.selected_value() or "")
+
+    def _reload_link_lists(self) -> None:
+        """Перечитывает списки связей после добавления пользователя или РМ."""
+        for name, combo in self.link_widgets.items():
+            current = combo.currentData()
+            combo.blockSignals(True)
+            combo.clear()
+            if name == "workplace_code":
+                combo.addItem("— не размещена —", "")
+                for code in self.services.workplaces.list_keys():
+                    combo.addItem(code, code)
+            else:
+                combo.addItem("— не выдана —", "")
+                for value, label in self.services.users.choices():
+                    combo.addItem(label, value)
+            index = combo.findData(current)
+            combo.setCurrentIndex(index if index >= 0 else 0)
+            combo.blockSignals(False)
 
     def _make_link_widget(self, field: Field) -> QComboBox:
         """Список рабочих мест или пользователей для связи техники."""
@@ -451,6 +515,7 @@ class EntityDialog(QDialog):
             index = widget.findData(current)
             widget.setCurrentIndex(index if index >= 0 else 0)
             widget.blockSignals(False)
+        self._reload_link_lists()
 
     def _apply_value(self, name: str, value: str) -> None:
         """Подставляет выбранное значение в поле формы."""

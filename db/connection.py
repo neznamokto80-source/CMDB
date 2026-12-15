@@ -60,6 +60,7 @@ REQUIRED_TABLES = (
     "software",
     "licenses",
     "license_devices",
+    "cartridges",
 )
 REQUIRED_VIEWS = (
     "computers",

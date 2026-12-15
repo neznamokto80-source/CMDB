@@ -16,6 +16,7 @@ from PyQt5.QtWidgets import (
     QLabel,
     QLineEdit,
     QMessageBox,
+    QPushButton,
     QVBoxLayout,
 )
 
@@ -43,6 +44,8 @@ class LoginDialog(QDialog):
         hint = QLabel(
             "Первый вход: логин admin, поле пароля пустое. После входа задайте "
             "пароль: «Файл → Пользователи и роли → Свой пароль».\n"
+            "Забыли пароль? Задайте ключевое слово в «Пользователи и роли → "
+            "Своё ключевое слово», затем нажмите «Забыли пароль?» здесь.\n"
             "Роль (администратор, редактор, просмотр) хранится в базе и "
             "определяет доступные действия. Пять неудачных попыток подряд "
             "закрывают вход на 15 минут."
@@ -66,6 +69,14 @@ class LoginDialog(QDialog):
         self.error_label.setObjectName("hint")
         self.error_label.setStyleSheet("color: #d20f39;")
         root.addWidget(self.error_label)
+
+        self.forgot_button = QPushButton("Забыли пароль?")
+        self.forgot_button.setObjectName("secondary")
+        self.forgot_button.setToolTip(
+            "Сбросить пароль по ключевому слову"
+        )
+        self.forgot_button.clicked.connect(self.open_reset)
+        root.addWidget(self.forgot_button)
 
         buttons = QDialogButtonBox(
             QDialogButtonBox.Ok | QDialogButtonBox.Cancel, self
@@ -92,6 +103,88 @@ class LoginDialog(QDialog):
             QMessageBox.warning(self, "Вход", "Неверный логин или пароль.")
             return
         self.user = user
+        self.accept()
+
+    def open_reset(self) -> None:
+        """Сброс забытого пароля по ключевому слову."""
+        dialog = PasswordResetDialog(
+            self.auth, login=self.login_edit.text().strip(), parent=self
+        )
+        if dialog.exec_() == QDialog.Accepted:
+            self.login_edit.setText(dialog.login)
+            self.password_edit.clear()
+            self.password_edit.setFocus()
+            self.error_label.setText("Пароль сброшен. Войдите с новым паролем.")
+
+
+class PasswordResetDialog(QDialog):
+    """Сброс пароля по логину, ключевому слову и новому паролю."""
+
+    def __init__(self, auth, login: str = "", parent=None):
+        super().__init__(parent)
+        self.auth = auth
+        self.login = login
+        self.setWindowTitle("Сброс пароля по ключевому слову")
+        self.setMinimumWidth(420)
+        self.setWindowFlags(self.windowFlags() & ~Qt.WindowContextHelpButtonHint)
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(16, 16, 16, 16)
+        root.setSpacing(10)
+        hint = QLabel(
+            "Введите логин, ключевое слово (его задают в «Пользователи и "
+            "роли») и новый пароль. Пароль сразу станет действующим."
+        )
+        hint.setWordWrap(True)
+        hint.setObjectName("hint")
+        root.addWidget(hint)
+        form = QFormLayout()
+        self.login_edit = QLineEdit(self.login)
+        self.login_edit.setPlaceholderText("логин")
+        form.addRow("Логин", self.login_edit)
+        self.keyword_edit = QLineEdit()
+        self.keyword_edit.setPlaceholderText("ключевое слово")
+        form.addRow("Ключевое слово", self.keyword_edit)
+        self.password_edit = QLineEdit()
+        self.password_edit.setEchoMode(QLineEdit.Password)
+        form.addRow("Новый пароль", self.password_edit)
+        self.repeat_edit = QLineEdit()
+        self.repeat_edit.setEchoMode(QLineEdit.Password)
+        form.addRow("Повторите пароль", self.repeat_edit)
+        root.addLayout(form)
+
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.Ok | QDialogButtonBox.Cancel, self
+        )
+        buttons.button(QDialogButtonBox.Ok).setText("Сбросить пароль")
+        buttons.button(QDialogButtonBox.Ok).setObjectName("primary")
+        buttons.button(QDialogButtonBox.Cancel).setText("Отмена")
+        buttons.accepted.connect(self.try_reset)
+        buttons.rejected.connect(self.reject)
+        root.addWidget(buttons)
+
+    def try_reset(self) -> None:
+        """Проверяет данные и сбрасывает пароль. Ошибка не закрывает окно."""
+        login = self.login_edit.text().strip()
+        keyword = self.keyword_edit.text()
+        first = self.password_edit.text()
+        second = self.repeat_edit.text()
+        if not login:
+            QMessageBox.warning(self, "Сброс пароля", "Укажите логин.")
+            return
+        if first != second:
+            QMessageBox.warning(self, "Сброс пароля", "Пароли не совпадают.")
+            return
+        try:
+            self.auth.reset_password_by_keyword(login, keyword, first)
+        except CmdbError as exc:
+            QMessageBox.warning(self, "Сброс пароля", str(exc))
+            return
+        self.login = login.lower()
+        QMessageBox.information(
+            self, "Сброс пароля",
+            "Пароль сброшен. Войдите с новым паролем.",
+        )
         self.accept()
 
 
@@ -133,4 +226,4 @@ def force_password_change(auth, user: dict) -> bool:
         return True
 
 
-__all__ = ["LoginDialog", "force_password_change"]
+__all__ = ["LoginDialog", "PasswordResetDialog", "force_password_change"]

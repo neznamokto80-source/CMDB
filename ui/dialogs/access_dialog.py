@@ -99,6 +99,18 @@ class AccessDialog(QDialog):
         self.own_button = QPushButton("Свой пароль…")
         self.own_button.setObjectName("secondary")
         self.own_button.clicked.connect(self.change_own_password)
+        self.keyword_button = QPushButton("Ключевое слово…")
+        self.keyword_button.setObjectName("secondary")
+        self.keyword_button.setToolTip(
+            "Ключевое слово выбранного пользователя для сброса пароля"
+        )
+        self.keyword_button.clicked.connect(self.set_user_keyword)
+        self.own_keyword_button = QPushButton("Своё ключевое слово…")
+        self.own_keyword_button.setObjectName("secondary")
+        self.own_keyword_button.setToolTip(
+            "Ключевое слово для сброса своего пароля при входе"
+        )
+        self.own_keyword_button.clicked.connect(self.set_own_keyword)
         close_button = QPushButton("Закрыть")
         close_button.setObjectName("secondary")
         close_button.clicked.connect(self.accept)
@@ -109,6 +121,8 @@ class AccessDialog(QDialog):
         buttons.addWidget(self.active_button)
         buttons.addWidget(self.lock_button)
         buttons.addWidget(self.own_button)
+        buttons.addWidget(self.keyword_button)
+        buttons.addWidget(self.own_keyword_button)
         buttons.addStretch(1)
         buttons.addWidget(close_button)
         root.addLayout(buttons)
@@ -116,7 +130,7 @@ class AccessDialog(QDialog):
         if not self.services.can_admin:
             for button in (self.add_button, self.password_button,
                            self.role_button, self.active_button,
-                           self.lock_button):
+                           self.lock_button, self.keyword_button):
                 button.setEnabled(False)
             self.add_button.setToolTip("Доступно только администратору")
 
@@ -286,6 +300,51 @@ class AccessDialog(QDialog):
             QMessageBox.warning(self, "Блокировка", str(exc))
             return
         self.refresh()
+
+    def _ask_keyword(self, caption: str) -> str | None:
+        """Запрашивает ключевое слово для сброса пароля."""
+        text, ok = QInputDialog.getText(
+            self, caption, "Ключевое слово (его нужно ввести при сбросе):"
+        )
+        if not ok:
+            return None
+        return str(text or "")
+
+    def set_user_keyword(self) -> None:
+        """Администратор задаёт ключевое слово выбранному пользователю."""
+        item = self._selected()
+        if item is None:
+            return
+        keyword = self._ask_keyword(f"Ключевое слово: {item['login']}")
+        if keyword is None:
+            return
+        try:
+            self.auth.set_reset_keyword(
+                str(item["login"]), keyword, actor=str(self.services.user)
+            )
+        except CmdbError as exc:
+            QMessageBox.warning(self, "Ключевое слово", str(exc))
+            return
+        QMessageBox.information(
+            self, "Ключевое слово",
+            "Ключевое слово сохранено. Пользователь сможет сбросить пароль "
+            "по нему на окне входа.",
+        )
+
+    def set_own_keyword(self) -> None:
+        """Пользователь задаёт своё ключевое слово для сброса пароля."""
+        login = str(self.services.user)
+        keyword = self._ask_keyword("Своё ключевое слово")
+        if keyword is None:
+            return
+        try:
+            self.auth.set_reset_keyword(login, keyword, actor=login)
+        except CmdbError as exc:
+            QMessageBox.warning(self, "Ключевое слово", str(exc))
+            return
+        QMessageBox.information(
+            self, "Ключевое слово", "Ключевое слово сохранено."
+        )
 
     def change_own_password(self) -> None:
         """Пользователь меняет свой пароль: нужен старый."""

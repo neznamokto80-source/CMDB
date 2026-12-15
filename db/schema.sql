@@ -248,11 +248,25 @@ CREATE TABLE IF NOT EXISTS service_jobs_data (
     description   TEXT,
     cost          REAL,
     performed_by  TEXT,
+    performed_by_employee INTEGER NOT NULL DEFAULT 0,
+    cartridge_model TEXT,
     created_at    TEXT NOT NULL,
     created_by    TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS ix_service_jobs_device
     ON service_jobs_data(device_id, job_date DESC);
+
+-- 14a. Картриджи принтеров ------------------------------------------------
+-- Справочник моделей картриджей. Принтер ссылается на модель картриджа,
+-- замена картриджа пишется в журнал обслуживания с моделью и датой.
+CREATE TABLE IF NOT EXISTS cartridges (
+    cartridge_id  INTEGER PRIMARY KEY AUTOINCREMENT,
+    model         TEXT NOT NULL UNIQUE,
+    printer_model TEXT,
+    comment       TEXT,
+    created_at    TEXT NOT NULL DEFAULT '',
+    created_by    TEXT
+);
 
 -- 15. Инвентаризация -----------------------------------------------------
 -- Сессия — одна проверка (кабинет, кабинет и этаж или вся база). Отметка

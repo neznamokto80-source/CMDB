@@ -27,6 +27,7 @@ KINDS: tuple[tuple[str, str], ...] = (
     ("repair", "Ремонт"),
     ("maintenance", "Обслуживание"),
     ("consumables", "Расходники"),
+    ("cartridge", "Замена картриджа"),
     ("diagnostics", "Диагностика"),
     ("other", "Другое"),
 )
@@ -60,11 +61,75 @@ class MaintenanceService:
     # ------------------------------------------------------------------ #
     #  Журнал работ
     # ------------------------------------------------------------------ #
+    # ------------------------------------------------------------------ #
+    #  Картриджи принтеров
+    # ------------------------------------------------------------------ #
+    def cartridge_models(self) -> list[str]:
+        """Модели картриджей для выпадающего списка."""
+        values: list[str] = []
+        try:
+            rows = self.db.query(
+                "SELECT model FROM cartridges WHERE TRIM(model) <> ''"
+                " ORDER BY model"
+            )
+            values = [str(row["model"]) for row in rows]
+        except Exception:  # noqa: BLE001 - старая база без таблицы
+            values = []
+        try:
+            rows = self.db.query(
+                "SELECT value_text FROM attr_cartridge_model"
+                " WHERE valid_to IS NULL ORDER BY value_text"
+            )
+            for row in rows:
+                text = str(row["value_text"] or "").strip()
+                if text and text not in values:
+                    values.append(text)
+        except Exception:  # noqa: BLE001 - справочник не должен ломать форму
+            pass
+        return values
+
+    def cartridges(self) -> list[dict]:
+        """Модели картриджей с моделью принтера."""
+        try:
+            rows = self.db.query(
+                "SELECT cartridge_id, model, printer_model, comment, created_at,"
+                " created_by FROM cartridges ORDER BY model"
+            )
+            return [dict(row) for row in rows]
+        except Exception:  # noqa: BLE001 - старая база без таблицы
+            return []
+
+    def add_cartridge(self, model: str, printer_model: str = "",
+                      comment: str = "", user: str = "") -> int:
+        """Добавляет модель картриджа в новую таблицу cartridges."""
+        text = str(model or "").strip()[:100]
+        if not text:
+            raise ValidationError("cartridge_model", "Укажите модель картриджа")
+        with self.db.transaction() as conn:
+            row = conn.execute(
+                "SELECT cartridge_id FROM cartridges WHERE model = ?", (text,)
+            ).fetchone()
+            if row is not None:
+                return int(row[0])
+            cursor = conn.execute(
+                "INSERT INTO cartridges(model, printer_model, comment,"
+                " created_at, created_by) VALUES (?,?,?,?,?)",
+                (
+                    text,
+                    str(printer_model or "").strip()[:100] or None,
+                    str(comment or "").strip()[:300] or None,
+                    now_utc(),
+                    user or self.user,
+                ),
+            )
+            return int(cursor.lastrowid)
+
     def jobs(self, equipment_type: str, equipment_no: str) -> list[dict]:
         """Все работы по устройству, новые сверху."""
         rows = self.db.query(
             "SELECT job_id, device_type, device_no, job_date, kind, description,"
-            " cost, performed_by, created_at, created_by"
+            " cost, performed_by, performed_by_employee, cartridge_model,"
+            " created_at, created_by"
             " FROM service_jobs WHERE device_type = ? AND device_no = ?"
             " ORDER BY job_date DESC, job_id DESC",
             (equipment_type, (equipment_no or "").strip().upper()),
@@ -91,6 +156,8 @@ class MaintenanceService:
         cost=None,
         performed_by: str = "",
         user: str | None = None,
+        cartridge_model: str = "",
+        performed_by_employee: bool = False,
     ) -> int:
         """Добавляет запись журнала и возвращает её номер."""
         equipment_type = validators.validate_equipment_type(equipment_type)
@@ -111,20 +178,29 @@ class MaintenanceService:
             if amount < 0:
                 raise ValidationError("cost", "Стоимость не может быть отрицательной")
         text = (description or "").strip()[:500] or None
+        cartridge = (cartridge_model or "").strip()[:100] or None
+        if kind == "cartridge" and not cartridge:
+            raise ValidationError(
+                "cartridge_model", "Для замены картриджа укажите модель картриджа"
+            )
+        performed = (performed_by or "").strip()[:120] or None
         author = user or self.user
         with self.db.transaction() as conn:
             target = key_device_id(conn, equipment_type, number)
             cursor = conn.execute(
                 "INSERT INTO service_jobs_data(device_id, job_date, kind,"
-                " description, cost, performed_by, created_at, created_by)"
-                " VALUES (?,?,?,?,?,?,?,?)",
+                " description, cost, performed_by, performed_by_employee,"
+                " cartridge_model, created_at, created_by)"
+                " VALUES (?,?,?,?,?,?,?,?,?,?)",
                 (
                     target,
                     moment,
                     kind,
                     text,
                     amount,
-                    (performed_by or "").strip()[:120] or None,
+                    performed,
+                    1 if performed_by_employee else 0,
+                    cartridge,
                     now_utc(),
                     author,
                 ),

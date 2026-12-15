@@ -39,6 +39,7 @@ from repositories.auth_events import (
     EVENT_LOGIN,
     EVENT_LOGIN_FAILED,
     EVENT_LOGOUT,
+    EVENT_KEYWORD_CHANGED,
     EVENT_PASSWORD_CHANGED,
     EVENT_PASSWORD_RESET,
     EVENT_ROLE_CHANGED,
@@ -426,6 +427,101 @@ class AuthService:
                         target=str(row["login"]),
                         details="временный пароль, обязательная смена")
         self.revoke_sessions(str(row["login"]))
+
+    # ------------------------------------------------------------------ #
+    #  Ключевое слово для сброса забытого пароля
+    # ------------------------------------------------------------------ #
+    @staticmethod
+    def _normalize_keyword(keyword: str) -> str:
+        return str(keyword or "").strip().lower()
+
+    def has_reset_keyword(self, login: str) -> bool:
+        """Задано ли у учётной записи ключевое слово."""
+        row = self.row_of(login)
+        return bool(row and str(row.get("reset_keyword_hash") or ""))
+
+    def set_reset_keyword(self, login: str, keyword: str,
+                          actor: str = "") -> None:
+        """Сохраняет ключевое слово для сброса пароля (хеш, не текст)."""
+        row = self.row_of(login)
+        if row is None:
+            raise NotFoundError("Учётная запись не найдена")
+        text = self._normalize_keyword(keyword)
+        if len(text) < 3:
+            raise ValidationError(
+                "reset_keyword", "Ключевое слово: не короче 3 символов"
+            )
+        digest, salt = hash_password(text, iterations=self.iterations)
+        self.db.execute(
+            "UPDATE app_users SET reset_keyword_hash = ?, reset_keyword_salt = ?"
+            " WHERE id = ?",
+            (digest, salt, int(row["id"])),
+        )
+        self.events.add(
+            EVENT_KEYWORD_CHANGED, actor=str(actor or row["login"]),
+            target=str(row["login"]), details="ключевое слово для сброса",
+        )
+
+    def reset_password_by_keyword(self, login: str, keyword: str,
+                                  new_password: str,
+                                  address: str = "") -> None:
+        """Сбрасывает забытый пароль по ключевому слову.
+
+        Если слово совпало, новый пароль сразу действует: вход с ним
+        возможен без принудительной смены. Событие пишется в журнал.
+        """
+        try:
+            text_login = normalize_login(login)
+        except ValidationError as exc:
+            raise ValidationError(
+                "reset_keyword", "Неверный логин или ключевое слово"
+            ) from exc
+        row = self.row_of(text_login)
+        if row is None or not int(row.get("is_active") or 0):
+            self.attempts.add(text_login, address, "fail",
+                              "сброс: нет учётной записи")
+            raise ValidationError(
+                "reset_keyword", "Неверный логин или ключевое слово"
+            )
+        stored = str(row.get("reset_keyword_hash") or "")
+        if not stored:
+            raise ValidationError(
+                "reset_keyword",
+                "Ключевое слово не задано. Обратитесь к администратору.",
+            )
+        text_keyword = self._normalize_keyword(keyword)
+        if not check_password(
+            text_keyword, str(row.get("reset_keyword_salt") or ""), stored,
+            self.iterations,
+        ):
+            self.attempts.add(text_login, address, "fail",
+                              "сброс: неверное ключевое слово")
+            self.events.add(
+                EVENT_LOGIN_FAILED, actor=text_login, target=text_login,
+                address=address, details="неверное ключевое слово сброса",
+            )
+            raise ValidationError(
+                "reset_keyword", "Неверный логин или ключевое слово"
+            )
+        text_password = str(new_password or "")
+        password_policy.validate(text_password, text_login)
+        digest, salt = hash_password(text_password, iterations=self.iterations)
+        moment = now_utc()
+        self.db.execute(
+            "UPDATE app_users SET password_hash = ?, password_salt = ?,"
+            " password_algo = ?, password_iterations = ?,"
+            " password_changed_at = ?, must_change_password = 0,"
+            " failed_count = 0, locked_until = NULL WHERE id = ?",
+            (digest, salt, ALGORITHM, self.iterations, moment,
+             int(row["id"])),
+        )
+        self.history.add(text_login, digest, salt, ALGORITHM, self.iterations)
+        self.revoke_sessions(text_login)
+        self.events.add(
+            EVENT_PASSWORD_RESET, actor=text_login, target=text_login,
+            address=address, details="пароль сброшен по ключевому слову",
+        )
+        logger.info("Пароль %s сброшен по ключевому слову", text_login)
 
     def suggested_password(self) -> str:
         """Временный пароль, который проходит политику."""

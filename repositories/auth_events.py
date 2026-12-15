@@ -22,6 +22,7 @@ EVENT_LOCKED = "locked"
 EVENT_UNLOCKED = "unlocked"
 EVENT_PASSWORD_CHANGED = "password_changed"
 EVENT_PASSWORD_RESET = "password_reset"
+EVENT_KEYWORD_CHANGED = "reset_keyword_changed"
 EVENT_ACCOUNT_CREATED = "account_created"
 EVENT_ACCOUNT_DELETED = "account_deleted"
 EVENT_ROLE_CHANGED = "role_changed"
@@ -37,6 +38,7 @@ EVENT_LABELS = {
     EVENT_UNLOCKED: "Разблокировка",
     EVENT_PASSWORD_CHANGED: "Смена пароля",
     EVENT_PASSWORD_RESET: "Сброс пароля",
+    EVENT_KEYWORD_CHANGED: "Ключевое слово сброса",
     EVENT_ACCOUNT_CREATED: "Создание учётной записи",
     EVENT_ACCOUNT_DELETED: "Удаление учётной записи",
     EVENT_ROLE_CHANGED: "Смена роли",

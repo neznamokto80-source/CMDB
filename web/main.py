@@ -265,7 +265,7 @@ def _login_redirect() -> RedirectResponse:
 #  Приложение
 # --------------------------------------------------------------------- #
 _FORM_RE = re.compile(r"(<form[^>]*method=['\"]post['\"][^>]*>)", re.I)
-_CSRF_SKIP_ACTIONS = ("/login", "/logout")
+_CSRF_SKIP_ACTIONS = ("/login", "/logout", "/forgot-password")
 
 
 def _inject_csrf(text: str, token: str) -> str:
@@ -341,7 +341,7 @@ def create_app(path: str | None = None,
             _blocked(request, None, path,
                      "Origin/Referer не совпадает с адресом сервера")
             raise HTTPException(status_code=403, detail="Запрос отклонён")
-        if path in ("/login", "/logout"):
+        if path in ("/login", "/logout", "/forgot-password"):
             return
         form = await request.form()
         account = current_account(request)
@@ -529,6 +529,63 @@ def create_app(path: str | None = None,
             max_age=settings.absolute_hours * 3600, path="/",
         )
         return response
+
+    @application.get("/forgot-password", response_class=HTMLResponse)
+    def forgot_form(request: Request):
+        """Страница сброса забытого пароля по ключевому слову."""
+        nonce = str(getattr(request.state, "nonce", "") or "")
+        return HTMLResponse(login_layout(_forgot_body(), nonce))
+
+    @application.post("/forgot-password")
+    async def forgot_save(request: Request):
+        """Сброс пароля: логин, ключевое слово и новый пароль."""
+        form = await request.form()
+        login_text = str(form.get("login") or "").strip().lower()
+        keyword = str(form.get("keyword") or "")
+        new = str(form.get("new_password") or "")
+        repeat = str(form.get("repeat_password") or "")
+        nonce = str(getattr(request.state, "nonce", "") or "")
+        error = ""
+        if new != repeat:
+            error = "Новый пароль и повтор не совпадают."
+        else:
+            try:
+                await asyncio.to_thread(
+                    auth.reset_password_by_keyword, login_text, keyword, new,
+                    _client_address(request),
+                )
+            except CmdbError as exc:
+                error = str(exc)
+        if error:
+            return HTMLResponse(
+                login_layout(_forgot_body(error, login_text), nonce),
+                status_code=400,
+            )
+        return HTMLResponse(login_layout(
+            _login_body("Пароль сброшен. Войдите с новым паролем."), nonce
+        ))
+
+    @application.post("/keyword")
+    async def keyword_save(request: Request):
+        """Пользователь задаёт своё ключевое слово для сброса пароля."""
+        account = _login_or_none(request)
+        if account is None:
+            return _login_redirect()
+        form = await request.form()
+        keyword = str(form.get("keyword") or "")
+        error = ""
+        try:
+            auth.set_reset_keyword(
+                str(account["login"]), keyword, actor=str(account["login"])
+            )
+        except CmdbError as exc:
+            error = str(exc)
+        if error:
+            return _page(
+                request, account, "Смена пароля",
+                _password_body(account, error), "/password", status=400,
+            )
+        return RedirectResponse("/password", status_code=303)
 
     @application.post("/logout")
     def logout(request: Request):
@@ -1745,6 +1802,29 @@ def _login_body(error: str = "", next_url: str = "") -> str:
         "style='width:100%'>Войти</button></div></form>"
         "<p class='hint'>Первый вход: логин <b>admin</b>, поле пароля пустое. "
         "После входа задайте пароль. Логин один для браузера и программы.</p>"
+        "<p class='hint'><a href='/forgot-password'>Забыли пароль?</a> "
+        "Сброс по ключевому слову.</p>"
+        "</div>"
+    )
+
+
+def _forgot_body(error: str = "", login: str = "") -> str:
+    """Форма сброса забытого пароля по ключевому слову."""
+    return (
+        "<div class='login'><h1>Сброс пароля</h1>"
+        + error_block(error)
+        + "<form method='post' action='/forgot-password'>"
+        f"<label>Логин</label><input name='login' value='{esc(login)}' autofocus>"
+        "<label>Ключевое слово</label><input name='keyword' autocomplete='off'>"
+        "<label>Новый пароль</label><input name='new_password' type='password' "
+        "autocomplete='new-password'>"
+        "<label>Повторите пароль</label><input name='repeat_password' "
+        "type='password' autocomplete='new-password'>"
+        "<div class='actions'><button class='btn btn-primary' "
+        "style='width:100%'>Сбросить пароль</button></div></form>"
+        "<p class='hint'>Ключевое слово задаётся в «Пользователи и роли» "
+        "или на странице «Смена пароля» после входа.</p>"
+        "<p class='hint'><a href='/login'>Вернуться ко входу</a></p>"
         "</div>"
     )
 
@@ -1781,6 +1861,14 @@ def _password_body(account: dict, error: str = "") -> str:
           "буквы, цифра и спецсимвол. Не равен логину и не из списка частых."
           "</p><div class='actions'><button class='btn btn-primary'>"
           "Сменить пароль</button></div></form></div>"
+        + "<div class='card'><div class='title'>Ключевое слово для сброса пароля</div>"
+        + "<form method='post' action='/keyword'><div class='grid'>"
+        + "<div><label>Ключевое слово</label>"
+          "<input name='keyword' autocomplete='off'></div>"
+          "</div><p class='muted'>Если пароль забыт, введите логин, это слово и "
+          "новый пароль на странице «Забыли пароль?». Не короче 3 символов.</p>"
+          "<div class='actions'><button class='btn btn-secondary'>"
+          "Сохранить ключевое слово</button></div></form></div>"
     )
 
 

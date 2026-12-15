@@ -24,6 +24,9 @@
 журнал входов и событий учётных записей, история паролей, обязательная
 смена пароля и параметры хеша в записи.
 Версия 18 — статус антивирусной проверки вложений.
+Версия 19 — картриджи принтеров (таблица cartridges), замена картриджа и
+признак «исполнитель — сотрудник» в журнале обслуживания, ключевое слово
+для сброса забытого пароля у учётной записи.
 
 Каждый шаг — либо SQL-текст, либо функция(conn). Функции нужны там, где
 решение зависит от состояния БД: добавить колонку только при её отсутствии,
@@ -37,7 +40,7 @@ from typing import Callable
 
 logger = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 18
+SCHEMA_VERSION = 19
 
 
 def current_version(conn: sqlite3.Connection) -> int:
@@ -1119,6 +1122,47 @@ def _migrate_v18(conn: sqlite3.Connection) -> None:
     logger.info("Миграция v18: статус проверки вложений")
 
 
+def _migrate_v19(conn: sqlite3.Connection) -> None:
+    """Картриджи, замена картриджа в обслуживании и ключевое слово сброса."""
+    conn.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS cartridges (
+            cartridge_id  INTEGER PRIMARY KEY AUTOINCREMENT,
+            model         TEXT NOT NULL UNIQUE,
+            printer_model TEXT,
+            comment       TEXT,
+            created_at    TEXT NOT NULL DEFAULT '',
+            created_by    TEXT
+        );
+        """
+    )
+    job_columns = _columns(conn, "service_jobs_data")
+    for name, definition in (
+        ("cartridge_model", "TEXT"),
+        ("performed_by_employee", "INTEGER NOT NULL DEFAULT 0"),
+    ):
+        if name not in job_columns:
+            conn.execute(
+                f"ALTER TABLE service_jobs_data ADD COLUMN {name} {definition}"
+            )
+    account_columns = _columns(conn, "app_users")
+    for name, definition in (
+        ("reset_keyword_hash", "TEXT"),
+        ("reset_keyword_salt", "TEXT"),
+    ):
+        if name not in account_columns:
+            conn.execute(f"ALTER TABLE app_users ADD COLUMN {name} {definition}")
+    if _table_exists(conn, "attr_cartridge_model"):
+        conn.execute(
+            "INSERT OR IGNORE INTO cartridges(model, printer_model, comment,"
+            " created_at, created_by)"
+            " SELECT value_text, '', 'Перенесено из справочника',"
+            " COALESCE(valid_from, ''), COALESCE(created_by, '')"
+            " FROM attr_cartridge_model WHERE valid_to IS NULL"
+        )
+    logger.info("Миграция v19: картриджи, обслуживание и ключевое слово")
+
+
 MIGRATIONS: dict[int, str | Callable[[sqlite3.Connection], None]] = {
     2: _migrate_v2,
     3: _SCHEMA_V3_STATUSES,
@@ -1137,6 +1181,7 @@ MIGRATIONS: dict[int, str | Callable[[sqlite3.Connection], None]] = {
     16: _migrate_v16,
     17: _migrate_v17,
     18: _migrate_v18,
+    19: _migrate_v19,
 }
 
 

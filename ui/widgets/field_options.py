@@ -41,6 +41,12 @@ def field_values(
         if field.source == "rooms":
             rooms = services.values_dict.values("room")
             return _unique(rooms + known)
+        if field.source == "cartridges":
+            try:
+                models = services.maintenance.cartridge_models()
+            except Exception:  # noqa: BLE001 - справочник не ломает форму
+                models = []
+            return _unique(models + known)
         return known
     except Exception:  # noqa: BLE001 - список не должен ломать форму
         return []

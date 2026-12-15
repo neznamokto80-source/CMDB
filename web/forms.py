@@ -131,6 +131,12 @@ def options_for(database, entity: str, item: Field,
                 _distinct(database, "workplaces", "code")]
     if item.source == "rooms":
         return [(room, room) for room in _rooms(database)]
+    if item.source == "cartridges":
+        values = _distinct(database, "cartridges", "model")
+        values += [v for v in _distinct(database, view_name(entity),
+                                         item.name)
+                   if v not in values]
+        return [(value, value) for value in values]
     if item.name == "department":
         return [(value, value) for value in _distinct(database, "users",
                                                      "department")]

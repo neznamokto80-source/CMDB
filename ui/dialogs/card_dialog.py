@@ -712,12 +712,16 @@ class CardDialog(QDialog):
         self.maintenance_layout.addWidget(
             QLabel(f"Записей об обслуживании: {len(jobs)}")
         )
-        view = _table(("Дата", "Работы", "Описание", "Исполнитель", "Стоимость"), self)
+        view = _table(
+            ("Дата", "Работы", "Картридж", "Описание", "Исполнитель", "Стоимость"),
+            self,
+        )
         view.setRowCount(len(jobs))
         for row, job in enumerate(jobs):
             values = (
                 str(job.get("job_date") or ""),
                 str(job.get("kind_label") or ""),
+                str(job.get("cartridge_model") or ""),
                 str(job.get("description") or ""),
                 str(job.get("performed_by") or ""),
                 "" if job.get("cost") is None else f"{job['cost']:.2f}",

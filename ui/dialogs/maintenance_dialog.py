@@ -9,12 +9,14 @@ from __future__ import annotations
 from PyQt5.QtCore import QDate
 from PyQt5.QtWidgets import (
     QAbstractItemView,
+    QCheckBox,
     QComboBox,
     QDateEdit,
     QDialog,
     QFormLayout,
     QGroupBox,
     QHBoxLayout,
+    QLabel,
     QLineEdit,
     QMessageBox,
     QPushButton,
@@ -47,9 +49,10 @@ class MaintenanceDialog(QDialog):
         root.setContentsMargins(16, 16, 16, 16)
         root.setSpacing(10)
 
-        self.table = QTableWidget(0, 6, self)
+        self.table = QTableWidget(0, 7, self)
         self.table.setHorizontalHeaderLabels(
-            ["Дата", "Вид работ", "Описание", "Исполнитель", "Стоимость", "Автор"]
+            ["Дата", "Вид работ", "Картридж", "Описание", "Исполнитель",
+             "Стоимость", "Автор"]
         )
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
@@ -70,13 +73,31 @@ class MaintenanceDialog(QDialog):
             self.kind_combo.addItem(label, value)
         form.addRow("Вид работ", self.kind_combo)
 
+        self.cartridge_combo = QComboBox()
+        self.cartridge_combo.setEditable(True)
+        self.cartridge_combo.setInsertPolicy(QComboBox.NoInsert)
+        self.cartridge_combo.lineEdit().setPlaceholderText("Модель картриджа")
+        for model in self.services.maintenance.cartridge_models():
+            self.cartridge_combo.addItem(model, model)
+        self.cartridge_label = QLabel("Картридж (модель)")
+        form.addRow(self.cartridge_label, self.cartridge_combo)
+
         self.description_edit = QLineEdit()
         self.description_edit.setPlaceholderText("Что сделали")
         form.addRow("Описание", self.description_edit)
 
+        self.employee_check = QCheckBox("Сотрудник")
+        form.addRow("Кто менял", self.employee_check)
+
+        self.performed_combo = QComboBox()
+        self.performed_combo.setEditable(False)
+        for value, label in self.services.users.choices():
+            self.performed_combo.addItem(label, value)
+
         self.performed_edit = QLineEdit()
-        self.performed_edit.setPlaceholderText("Кто выполнил")
-        form.addRow("Исполнитель", self.performed_edit)
+        self.performed_edit.setPlaceholderText("Кто выполнил (введите текст)")
+        form.addRow("Исполнитель", self.performed_combo)
+        form.addRow("", self.performed_edit)
 
         self.cost_edit = QLineEdit()
         self.cost_edit.setPlaceholderText("0,00")
@@ -98,6 +119,22 @@ class MaintenanceDialog(QDialog):
         buttons.addWidget(close_button)
         root.addLayout(buttons)
 
+        self.kind_combo.currentIndexChanged.connect(self._toggle_fields)
+        self.employee_check.toggled.connect(self._toggle_performer)
+        self._toggle_fields()
+        self._toggle_performer(False)
+
+    def _toggle_fields(self) -> None:
+        """Поле модели картриджа видно только при замене картриджа."""
+        is_cartridge = str(self.kind_combo.currentData() or "") == "cartridge"
+        self.cartridge_combo.setVisible(is_cartridge)
+        self.cartridge_label.setVisible(is_cartridge)
+
+    def _toggle_performer(self, checked: bool) -> None:
+        """Сотрудник — список из справочника, иначе — поле ввода."""
+        self.performed_combo.setVisible(bool(checked))
+        self.performed_edit.setVisible(not checked)
+
     # ------------------------------------------------------------------ #
     #  Данные
     # ------------------------------------------------------------------ #
@@ -109,6 +146,7 @@ class MaintenanceDialog(QDialog):
             values = (
                 str(job.get("job_date") or ""),
                 str(job.get("kind_label") or ""),
+                str(job.get("cartridge_model") or ""),
                 str(job.get("description") or ""),
                 str(job.get("performed_by") or ""),
                 "" if job.get("cost") is None else f"{job['cost']:.2f}",
@@ -123,15 +161,27 @@ class MaintenanceDialog(QDialog):
 
     def _add(self) -> None:
         """Добавляет запись журнала."""
+        employee = bool(self.employee_check.isChecked())
+        if employee:
+            performed = str(self.performed_combo.currentData() or "")
+        else:
+            performed = self.performed_edit.text()
+        kind = str(self.kind_combo.currentData())
+        cartridge = (
+            self.cartridge_combo.currentText().strip()
+            if kind == "cartridge" else ""
+        )
         try:
             self.services.maintenance.add(
                 self.equipment_type,
                 self.equipment_no,
                 self.date_edit.date().toString("dd.MM.yyyy"),
-                str(self.kind_combo.currentData()),
+                kind,
                 self.description_edit.text(),
                 self.cost_edit.text(),
-                self.performed_edit.text(),
+                performed,
+                cartridge_model=cartridge,
+                performed_by_employee=employee,
             )
         except ValidationError as exc:
             QMessageBox.warning(self, "Проверьте данные", exc.message)
@@ -139,6 +189,10 @@ class MaintenanceDialog(QDialog):
         except CmdbError as exc:
             QMessageBox.warning(self, "Обслуживание", str(exc))
             return
+        if cartridge:
+            self.services.maintenance.add_cartridge(
+                cartridge, user=self.services.user
+            )
         self.description_edit.clear()
         self.cost_edit.clear()
         self.refresh()

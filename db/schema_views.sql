@@ -75,7 +75,8 @@ CREATE VIEW devices AS
            md.value_text AS model, cp.value_text AS cpu,
            d.ram_gb, d.disk_gb, os.value_text AS os,
            ip.value_text AS ip, sn.value_text AS serial_no,
-           ow.value_text AS owner, cb.value_text AS cabinet,
+           ow.value_text AS owner,
+           COALESCE(wl.value_text, cb.value_text) AS cabinet,
            pu.value_text AS profile_url, hn.value_text AS host_name,
            d.manufacture_date, d.inventory_date, ke.value_text AS ke,
            d.decommissioned_on, loc.value_text AS location,
@@ -95,6 +96,11 @@ CREATE VIEW devices AS
     LEFT JOIN attr_serial sn ON sn.id = d.serial_no_attr_id
     LEFT JOIN attr_fio ow ON ow.id = d.owner_attr_id
     LEFT JOIN attr_room cb ON cb.id = d.cabinet_attr_id
+    LEFT JOIN workplace_equipment_data wpe
+           ON wpe.device_id = d.device_id AND wpe.valid_to IS NULL
+    LEFT JOIN workplaces_data wdp
+           ON wdp.workplace_id = wpe.workplace_id AND wdp.valid_to IS NULL
+    LEFT JOIN attr_room wl ON wl.id = wdp.location_attr_id
     LEFT JOIN attr_profile_url pu ON pu.id = d.profile_url_attr_id
     LEFT JOIN attr_hostname hn ON hn.id = d.host_name_attr_id
     LEFT JOIN attr_ke ke ON ke.id = d.ke_attr_id
@@ -164,7 +170,8 @@ CREATE VIEW equipment_kit AS
 CREATE VIEW service_jobs AS
     SELECT j.job_id, j.device_id, d.device_type,
            inv.value_text AS device_no, j.job_date, j.kind,
-           j.description, j.cost, j.performed_by, j.created_at, j.created_by
+           j.description, j.cost, j.performed_by, j.performed_by_employee,
+           j.cartridge_model, j.created_at, j.created_by
     FROM service_jobs_data j
     LEFT JOIN devices_data d
            ON d.device_id = j.device_id AND d.valid_to IS NULL

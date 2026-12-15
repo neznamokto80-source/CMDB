@@ -160,12 +160,25 @@ TABLES: dict[str, tuple[str, dict[str, str]]] = {
             "job_id": "Номер записи журнала",
             "device_id": "Устройство: devices_data.device_id",
             "job_date": "Дата работ",
-            "kind": "Вид работ: repair, maintenance, consumables и другие",
+            "kind": "Вид работ: repair, maintenance, consumables, cartridge и другие",
             "description": "Что сделали",
             "cost": "Стоимость работ",
-            "performed_by": "Кто выполнил",
+            "performed_by": "Кто выполнил: логин сотрудника или текст",
+            "performed_by_employee": "1 — исполнитель выбран из сотрудников, 0 — введён текстом",
+            "cartridge_model": "Модель картриджа при замене картриджа",
             "created_at": "Когда создана запись (UTC)",
             "created_by": "Кто создал запись",
+        },
+    ),
+    "cartridges": (
+        "Справочник моделей картриджей принтеров.",
+        {
+            "cartridge_id": "Номер модели картриджа",
+            "model": "Модель картриджа",
+            "printer_model": "Модель принтера, к которой подходит картридж",
+            "comment": "Примечание",
+            "created_at": "Когда добавлена модель (UTC)",
+            "created_by": "Кто добавил модель",
         },
     ),
     "inventory_sessions": (
@@ -297,6 +310,8 @@ TABLES: dict[str, tuple[str, dict[str, str]]] = {
             "locked_until": "Блокировка до (UTC); NULL — не заблокирована",
             "password_algo": "Алгоритм хеша пароля",
             "password_iterations": "Число повторов хеширования",
+            "reset_keyword_hash": "Хеш ключевого слова для сброса пароля",
+            "reset_keyword_salt": "Соль хеша ключевого слова",
         },
     ),
     "web_sessions": (
@@ -477,6 +492,7 @@ _ATTR_DESCRIPTIONS = {
     "storage_place": "Места хранения техники.",
     "web_url": "Веб-интерфейсы техники.",
     "cartridge_model": "Модели картриджей.",
+    "cartridges": "Модели картриджей принтеров.",
 }
 
 #: Плоский словарь колонок: (таблица, колонка) → описание.

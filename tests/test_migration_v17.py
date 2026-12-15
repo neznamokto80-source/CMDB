@@ -56,7 +56,7 @@ def test_migration_from_v16_keeps_data(tmp_path):
 
     database = Database(path)
     try:
-        assert SCHEMA_VERSION == 18
+        assert SCHEMA_VERSION >= 18
         assert database.schema_version() == SCHEMA_VERSION
         tables = {
             str(row[0]) for row in database.query(
@@ -85,7 +85,7 @@ def test_migration_from_v16_keeps_data(tmp_path):
     finally:
         database.close()
 
-    copies = list((tmp_path / "backup").glob("cmdb_before_v18_*.db"))
+    copies = list((tmp_path / "backup").glob("cmdb_before_v*_*.db"))
     assert copies, "копия базы перед миграцией обязательна"
 
 

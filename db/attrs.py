@@ -476,6 +476,29 @@ def sync_legacy_dictionaries(conn: sqlite3.Connection) -> int:
     return added
 
 
+def sync_cartridges(conn: sqlite3.Connection) -> int:
+    """Дополняет таблицу cartridges моделями из справочника картриджей."""
+    if not _table_exists(conn, "cartridges"):
+        return 0
+    if not _table_exists(conn, attr_table("cartridge_model")):
+        return 0
+    rows = conn.execute(
+        f"SELECT value_text, MIN(valid_from), MIN(created_by)"
+        f" FROM {attr_table('cartridge_model')}"
+        " WHERE valid_to IS NULL AND length(trim(value_text)) > 0"
+        " GROUP BY value_text"
+    ).fetchall()
+    added = 0
+    for model, valid_from, author in rows:
+        cursor = conn.execute(
+            "INSERT OR IGNORE INTO cartridges(model, printer_model, comment,"
+            " created_at, created_by) VALUES (?, '', '', ?, ?)",
+            (str(model), str(valid_from or now_utc()), str(author or "")),
+        )
+        added += int(cursor.rowcount or 0)
+    return added
+
+
 def ensure_attribute_layer(conn: sqlite3.Connection) -> dict[str, int]:
     """Создаёт слой атрибутов и дополняет его данными. Безопасно повторять."""
     for table in ensure_attr_tables(conn):
@@ -485,6 +508,7 @@ def ensure_attribute_layer(conn: sqlite3.Connection) -> dict[str, int]:
     statuses = refresh_status_applies(conn)
     counts = sync_entity_values(conn)
     counts["legacy"] = sync_legacy_dictionaries(conn)
+    counts["cartridges"] = sync_cartridges(conn)
     counts["registry"] = registry
     counts["status_applies"] = statuses
     return counts
