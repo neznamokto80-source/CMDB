@@ -28,6 +28,7 @@ from pathlib import Path
 
 from utils.config import load_config
 from utils.paths import app_dir
+from web.security import is_local_host
 
 #: Адрес и порт по умолчанию.
 DEFAULT_HOST = "127.0.0.1"
@@ -186,13 +187,19 @@ class WebServerController:
         status = self.local_status()
         if status["running"]:
             return {"ok": True, "message": f"Сервер уже работает: {status['url']}"}
-        if not self.cert_file() or not self.key_file():
+        # Локально (127.0.0.1, ::1, localhost) сертификат не нужен.
+        # Для остальных адресов HTTPS обязателен.
+        local = is_local_host(self.host)
+        use_tls = bool(self.cert_file() and self.key_file())
+        if not local and not use_tls:
             return {
                 "ok": False,
                 "message": "HTTPS не настроен: задайте web.ssl_certfile и "
                            "web.ssl_keyfile в config.json. Без HTTPS сервер "
                            "не обслуживает запросы.",
             }
+        if local:
+            use_tls = False
 
         env = os.environ.copy()
         env["CMDB_WEB_DB"] = str(self.db_path)
@@ -206,7 +213,7 @@ class WebServerController:
             sys.executable, "-m", "uvicorn", "web.main:app",
             "--host", self.host, "--port", str(self.port),
         ]
-        if self.cert_file():
+        if use_tls:
             command.extend([
                 "--ssl-certfile", self.cert_file(),
                 "--ssl-keyfile", self.key_file(),

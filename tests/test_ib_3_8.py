@@ -63,20 +63,22 @@ def test_cookie_is_always_secure(tmp_path):
     assert "HttpOnly" in cookie
 
 
-def test_plain_http_is_refused_except_local_health(tmp_path):
+def test_plain_http_is_allowed_only_for_local_hosts(tmp_path):
     client = _client(tmp_path, base_url="http://testserver")
     assert client.get("/login").status_code == 403
     assert client.get("/health").status_code == 403
 
     local_http = _client(tmp_path, base_url="http://127.0.0.1")
-    assert local_http.get("/login").status_code == 403
+    assert local_http.get("/login").status_code == 200
     assert local_http.get("/health").status_code == 200
 
     assert plain_http_allowed("/health", "127.0.0.1") is True
     assert plain_http_allowed("/health", "127.0.0.1:8000") is True
-    assert plain_http_allowed("/health", "::1") is True
-    assert plain_http_allowed("/health", "10.0.0.5") is False
-    assert plain_http_allowed("/login", "127.0.0.1") is False
+    assert plain_http_allowed("/login", "127.0.0.1") is True
+    assert plain_http_allowed("/login", "localhost") is True
+    assert plain_http_allowed("/login", "::1") is True
+    assert plain_http_allowed("/login", "10.0.0.5") is False
+    assert plain_http_allowed("/login", "192.168.0.10") is False
 
 
 # --------------------------------------------------------------------- #
