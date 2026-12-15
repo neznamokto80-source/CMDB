@@ -8,6 +8,7 @@
     check             проверить согласованность данных
     export ТАБЛИЦА    выгрузить текущие записи в CSV
     backup            создать копию базы и вложений (для планировщика)
+    unlock ЛОГИН      снять блокировку учётной записи
 """
 from __future__ import annotations
 
@@ -18,6 +19,7 @@ from pathlib import Path
 
 from db.connection import Database, ensure_database
 from services import AppServices
+from services.auth_service import AuthService
 from services.backup_service import BackupService
 from services.consistency_service import ConsistencyService
 from utils.config import load_config
@@ -145,6 +147,19 @@ def cmd_backup(database: Database, args) -> int:
     return 0
 
 
+def cmd_unlock(database: Database, args) -> int:
+    """Снимает блокировку учётной записи из командной строки."""
+    auth = AuthService(database)
+    result = auth.unlock_login(str(args.login), actor="cli")
+    print(f"Блокировка снята: {result['login']} ({result['role']})")
+    if result["only_admin"]:
+        print(
+            "Внимание: это единственный администратор. "
+            "Проверьте, кто пытался войти, и смените пароль."
+        )
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     """Парсер команд консольного режима."""
     parser = argparse.ArgumentParser(prog="cmdb-cli", description="CMDB: консольные операции")
@@ -166,6 +181,11 @@ def build_parser() -> argparse.ArgumentParser:
         "backup", help="создать копию базы и вложений"
     )
     backup.add_argument("--kind", choices=("daily", "update"), default="daily")
+
+    unlock = subparsers.add_parser(
+        "unlock", help="снять блокировку учётной записи"
+    )
+    unlock.add_argument("login", help="логин учётной записи")
     return parser
 
 
@@ -188,6 +208,7 @@ def main(argv: list[str] | None = None) -> int:
         "check": cmd_check,
         "export": cmd_export,
         "backup": cmd_backup,
+        "unlock": cmd_unlock,
     }
     handler = handlers[args.command]
     try:

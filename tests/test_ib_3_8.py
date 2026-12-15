@@ -300,3 +300,73 @@ def test_cli_backup_command(tmp_path, monkeypatch):
         assert list((tmp_path / "backup" / "archives").glob("*.zip"))
     finally:
         db.close()
+
+
+# --------------------------------------------------------------------- #
+#  8. Разблокировка из командной строки
+# --------------------------------------------------------------------- #
+def test_cli_unlock_writes_event_and_warns(database, capsys):
+    import main_cli
+
+    auth = AuthService(database, iterations=1000)
+    user_id = auth.add("admin", PASSWORD, "admin")
+    auth.lock(user_id, actor_id=0, actor="test")
+    assert auth.get(user_id)["locked_until"]
+
+    assert main_cli.cmd_unlock(
+        database, argparse.Namespace(login="admin")
+    ) == 0
+    assert auth.get(user_id)["locked_until"] is None
+    event = database.query_one(
+        "SELECT event_type, actor FROM auth_events"
+        " WHERE event_type = 'unlocked' ORDER BY event_id DESC LIMIT 1"
+    )
+    assert event is not None and event["actor"] == "cli"
+    assert "единственный администратор" in capsys.readouterr().out
+
+
+def test_cli_unlock_unknown_login_fails(database):
+    import main_cli
+    from utils.errors import NotFoundError
+
+    with pytest.raises(NotFoundError):
+        main_cli.cmd_unlock(database, argparse.Namespace(login="nobody"))
+
+
+# --------------------------------------------------------------------- #
+#  9. Права папок конфига и ключа
+# --------------------------------------------------------------------- #
+def test_folder_check_includes_config_and_key(tmp_path):
+    from utils import folders
+
+    app_dir = tmp_path / "app"
+    app_dir.mkdir()
+    db_path = tmp_path / "db" / "cmdb.db"
+    config_path = tmp_path / "cfg" / "config.json"
+    config_path.parent.mkdir()
+    key_path = tmp_path / "keys" / "backup.key"
+    key_path.parent.mkdir()
+    key_path.write_text("key", encoding="utf-8")
+    result = folders.check_folders(
+        app_dir, db_path, config_path=config_path, key_path=key_path
+    )
+    assert result["ok"] is True
+
+
+def test_folder_check_reports_unreadable_config_and_key(tmp_path, monkeypatch):
+    from utils import folders
+
+    app_dir = tmp_path / "app"
+    app_dir.mkdir()
+    db_path = tmp_path / "db" / "cmdb.db"
+    config_path = tmp_path / "cfg" / "config.json"
+    config_path.parent.mkdir()
+    key_path = tmp_path / "keys" / "backup.key"
+    key_path.parent.mkdir()
+    monkeypatch.setattr(folders.os, "access", lambda *_args: False)
+    result = folders.check_folders(
+        app_dir, db_path, config_path=config_path, key_path=key_path
+    )
+    assert result["ok"] is False
+    text = " ".join(result["problems"])
+    assert "конфига" in text and "ключа" in text

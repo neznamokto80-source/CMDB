@@ -841,6 +841,25 @@ class AuthService:
         self.events.add(EVENT_UNLOCKED, actor=str(actor or "system"),
                         target=str(user["login"]), details="разблокировка")
 
+    def unlock_login(self, login: str, actor: str = "cli") -> dict:
+        """Снимает блокировку по логину. Возвращает запись и признак «один админ»."""
+        user = self.row_of(login)
+        if user is None:
+            raise NotFoundError(f"Учётная запись «{login}» не найдена")
+        admins = int(
+            self.db.scalar(
+                "SELECT COUNT(*) FROM app_users"
+                " WHERE role = 'admin' AND is_active = 1",
+                default=0,
+            )
+        )
+        self.unlock(int(user["id"]), actor=str(actor or "cli"))
+        return {
+            "login": str(user["login"]),
+            "role": str(user["role"]),
+            "only_admin": str(user["role"]) == "admin" and admins <= 1,
+        }
+
 
 __all__ = [
     "ALGORITHM",
