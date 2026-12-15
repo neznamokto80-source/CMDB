@@ -38,6 +38,7 @@ from ui.dialogs.transfer_dialog import TransferDialog
 from ui.models.base import DictTableModel
 from ui.widgets.field_options import field_values
 from ui.widgets.filter_panel import FilterPanel
+from ui.widgets.search_widget import SearchLineEdit
 from utils.documents import build_record_document, write_document
 from utils.errors import CmdbError
 from utils.export import (
@@ -96,6 +97,11 @@ class EntityTab(QWidget):
         root = QVBoxLayout(self)
         root.setContentsMargins(12, 12, 12, 12)
         root.setSpacing(10)
+
+        self.search = SearchLineEdit("Поиск по записям раздела…", parent=self)
+        self.search.setMinimumWidth(280)
+        self.search.searchTriggered.connect(lambda _text: self.refresh())
+        root.addWidget(self.search)
 
         # Поиск по полям: своё выпадающее поле на каждое поле раздела.
         self.filters = FilterPanel(self.fields, self._filter_options)
@@ -279,8 +285,9 @@ class EntityTab(QWidget):
         return options
 
     def focus_search(self) -> None:
-        """Ctrl+F: фокус на первом поле фильтра."""
-        self.filters.focus_first()
+        """Ctrl+F: фокус на строке поиска."""
+        self.search.setFocus()
+        self.search.selectAll()
 
     def _restore_filters(self) -> None:
         """Возвращает условия прошлого поиска по этому разделу.
@@ -307,10 +314,10 @@ class EntityTab(QWidget):
             pass
 
     def refresh(self) -> None:
-        """Перечитывает таблицу с учётом фильтра по полям."""
+        """Перечитывает таблицу с учётом поиска и фильтра по полям."""
         filters = self.filters.values()
         self.filters.reload_values()
-        self.model.refresh("", "", filters)
+        self.model.refresh(self.search.text().strip(), "", filters)
         fit_columns(self.view)
         for index, column in enumerate(self.model.COLUMNS):
             self.view.setColumnWidth(index, max(column.width, self.view.columnWidth(index)))
@@ -319,7 +326,9 @@ class EntityTab(QWidget):
     def _update_hint(self) -> None:
         total = self.service.count_current()
         shown = self.model.rowCount()
-        conditions = len(self.filters.values())
+        conditions = len(self.filters.values()) + (
+            1 if self.search.text().strip() else 0
+        )
         prefix = f"Условий в поиске: {conditions}. " if conditions else ""
         self.hint.setText(
             f"{prefix}Показано {shown} из {total} актуальных записей. "
@@ -715,7 +724,8 @@ class EntityTab(QWidget):
     def _export_rows(self) -> list[dict]:
         """Полный список с учётом фильтров (не только видимые строки)."""
         rows = self.service.list_current(
-            "", "", None, filters=self.filters.values()
+            self.search.text().strip(), "", None,
+            filters=self.filters.values(),
         )
         prepared = []
         for row in rows:

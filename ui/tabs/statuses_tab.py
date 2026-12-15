@@ -28,6 +28,7 @@ from PyQt5.QtWidgets import (
 
 from services import AppServices
 from ui import style
+from ui.widgets.search_widget import SearchLineEdit
 from utils.errors import CmdbError
 from utils.validators import STATUS_SCOPE_LABELS, STATUS_SCOPES
 from ui.tablefit import fit_columns
@@ -183,6 +184,7 @@ class StatusesTab(QWidget):
         super().__init__(parent)
         self.services = services
         self.config = config
+        self.items: list[dict] = []
         self._build_ui()
         self.refresh()
 
@@ -190,6 +192,13 @@ class StatusesTab(QWidget):
         root = QVBoxLayout(self)
         root.setContentsMargins(12, 12, 12, 12)
         root.setSpacing(10)
+
+        self.search = SearchLineEdit(
+            "Поиск по статусам: код, название, комментарий…", parent=self
+        )
+        self.search.setMinimumWidth(280)
+        self.search.searchTriggered.connect(lambda _text: self.refresh())
+        root.addWidget(self.search)
 
         actions = QHBoxLayout()
         self.add_button = QPushButton("Добавить")
@@ -234,13 +243,23 @@ class StatusesTab(QWidget):
     #  Данные
     # ------------------------------------------------------------------ #
     def refresh(self) -> None:
-        """Перечитывает справочник."""
+        """Перечитывает справочник с учётом поиска."""
         try:
             items = self.services.statuses.list_items()
         except Exception as exc:  # noqa: BLE001 - показываем причину в подсказке
             self.hint.setText(f"Не удалось прочитать справочник статусов: {exc}")
             return
 
+        query = self.search.text().strip().casefold()
+        if query:
+            items = [
+                item for item in items
+                if query in " ".join(
+                    str(item.get(key) or "")
+                    for key in ("code", "label", "scope_label", "comment")
+                ).casefold()
+            ]
+        self.items = items
         self.table.setRowCount(len(items))
         for row, item in enumerate(items):
             values = (
@@ -257,9 +276,9 @@ class StatusesTab(QWidget):
                     cell.setTextAlignment(int(Qt.AlignRight | Qt.AlignVCenter))
                 self.table.setItem(row, column, cell)
         fit_columns(self.table)
+        shown = f"Найдено: {len(items)}." if query else f"Статусов в справочнике: {len(items)}."
         self.hint.setText(
-            f"Статусов в справочнике: {len(items)}. "
-            "«Записей» — сколько актуальных записей используют статус. "
+            f"{shown} «Записей» — сколько актуальных записей используют статус. "
             "Занятый статус удалить нельзя."
         )
 
@@ -268,12 +287,8 @@ class StatusesTab(QWidget):
         rows = self.table.selectionModel().selectedRows()
         if not rows:
             return None
-        try:
-            items = self.services.statuses.list_items()
-        except Exception:  # noqa: BLE001
-            return None
         row = rows[0].row()
-        return items[row] if 0 <= row < len(items) else None
+        return self.items[row] if 0 <= row < len(self.items) else None
 
     def _require_item(self) -> dict | None:
         """Выбранный статус или подсказка «выберите строку»."""

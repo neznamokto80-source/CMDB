@@ -28,6 +28,7 @@ from PyQt5.QtWidgets import (
 )
 
 from ui.tablefit import fit_columns
+from ui.widgets.search_widget import SearchLineEdit
 from utils.errors import CmdbError
 
 COLUMNS = ("Модель картриджа", "Принтеры", "Принтеров", "Комментарий")
@@ -242,6 +243,13 @@ class CartridgesTab(QWidget):
         hint.setWordWrap(True)
         root.addWidget(hint)
 
+        self.search = SearchLineEdit(
+            "Поиск по модели картриджа, принтеру или комментарию…", parent=self
+        )
+        self.search.setMinimumWidth(280)
+        self.search.searchTriggered.connect(lambda _text: self.refresh())
+        root.addWidget(self.search)
+
         actions = QHBoxLayout()
         self.add_button = QPushButton("Добавить")
         self.add_button.setObjectName("primary")
@@ -279,13 +287,23 @@ class CartridgesTab(QWidget):
         root.addWidget(self.hint)
 
     def refresh(self) -> None:
-        """Перечитывает справочник картриджей."""
+        """Перечитывает справочник картриджей с учётом поиска."""
         try:
-            self.items = self.services.maintenance.cartridges()
+            items = self.services.maintenance.cartridges()
         except Exception as exc:  # noqa: BLE001 - раздел не должен падать
             self.items = []
             self.hint.setText(f"Не удалось прочитать картриджи: {exc}")
             return
+        query = self.search.text().strip().casefold()
+        if query:
+            items = [
+                item for item in items
+                if query in " ".join(
+                    str(item.get(key) or "")
+                    for key in ("model", "printers_text", "printer_model", "comment")
+                ).casefold()
+            ]
+        self.items = items
         self.table.setRowCount(len(self.items))
         for row, item in enumerate(self.items):
             printers_text = str(item.get("printers_text") or "")
@@ -303,7 +321,10 @@ class CartridgesTab(QWidget):
                     cell.setTextAlignment(int(Qt.AlignRight | Qt.AlignVCenter))
                 self.table.setItem(row, column, cell)
         fit_columns(self.table)
-        self.hint.setText(f"Картриджей в справочнике: {len(self.items)}.")
+        self.hint.setText(
+            f"Найдено картриджей: {len(self.items)}."
+            if query else f"Картриджей в справочнике: {len(self.items)}."
+        )
 
     def selected_item(self) -> dict | None:
         rows = self.table.selectionModel().selectedRows()

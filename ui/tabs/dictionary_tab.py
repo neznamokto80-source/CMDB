@@ -29,6 +29,7 @@ from PyQt5.QtWidgets import (
 
 from db.attrs import ATTRS, DICT_TITLES, ENTITY_TYPES
 from ui.tablefit import fit_columns
+from ui.widgets.search_widget import SearchLineEdit
 from utils.errors import CmdbError
 
 #: Подписи типов для колонки «Применимо к».
@@ -147,6 +148,11 @@ class DictionaryTab(QWidget):
         hint.setWordWrap(True)
         root.addWidget(hint)
 
+        self.search = SearchLineEdit("Поиск по значениям справочника…", parent=self)
+        self.search.setMinimumWidth(280)
+        self.search.searchTriggered.connect(lambda _text: self.refresh())
+        root.addWidget(self.search)
+
         actions = QHBoxLayout()
         self.add_button = QPushButton("Добавить")
         self.add_button.setObjectName("primary")
@@ -186,13 +192,23 @@ class DictionaryTab(QWidget):
         root.addWidget(self.hint)
 
     def refresh(self) -> None:
-        """Перечитывает значения справочника."""
+        """Перечитывает значения справочника с учётом поиска."""
         try:
-            self.items = self.services.values_dict.items_by_code(self.code)
+            items = self.services.values_dict.items_by_code(self.code)
         except Exception as exc:  # noqa: BLE001 - раздел не должен падать
             self.items = []
             self.hint.setText(f"Не удалось прочитать справочник: {exc}")
             return
+        query = self.search.text().strip().casefold()
+        if query:
+            items = [
+                item for item in items
+                if query in " ".join(
+                    str(item.get(key) or "")
+                    for key in ("value", "applies_text")
+                ).casefold()
+            ]
+        self.items = items
         self.table.setRowCount(len(self.items))
         for row, item in enumerate(self.items):
             cells = (
@@ -208,7 +224,10 @@ class DictionaryTab(QWidget):
                     cell.setTextAlignment(int(Qt.AlignRight | Qt.AlignVCenter))
                 self.table.setItem(row, column, cell)
         fit_columns(self.table)
-        self.hint.setText(f"Значений в справочнике: {len(self.items)}.")
+        self.hint.setText(
+            f"Найдено значений: {len(self.items)}."
+            if query else f"Значений в справочнике: {len(self.items)}."
+        )
 
     def selected_item(self) -> dict | None:
         rows = self.table.selectionModel().selectedRows()
