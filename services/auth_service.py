@@ -598,6 +598,8 @@ class AuthService:
         single = not self.policy_required(user_id=int(row["id"]))
         if not single:
             password_policy.validate(text_password, text_login)
+            if text_password:
+                self._check_reuse(text_login, text_password)
         elif not text_password:
             digest, salt, iterations = "", "", 0
         if text_password:

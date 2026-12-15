@@ -87,6 +87,23 @@ def test_keyword_reset_policy_logs_and_revokes_sessions(database):
     assert int(row["must_change_password"]) == 0
 
 
+def test_keyword_reset_forbids_recent_passwords(database):
+    """Сброс по ключевому слову не принимает последние три пароля."""
+    auth = AuthService(database, iterations=1000)
+    auth.add("ivan", OLD_PASSWORD, "editor", reset_keyword="word123")
+    with pytest.raises(ValidationError):
+        auth.reset_password_by_keyword("ivan", "word123", OLD_PASSWORD)
+    assert auth.authenticate("ivan", OLD_PASSWORD) is not None
+
+    auth.reset_password_by_keyword("ivan", "word123", NEW_PASSWORD)
+    with pytest.raises(ValidationError):
+        auth.reset_password_by_keyword("ivan", "word123", OLD_PASSWORD)
+    assert auth.authenticate("ivan", NEW_PASSWORD) is not None
+    # Совсем новый пароль принимается.
+    auth.reset_password_by_keyword("ivan", "word123", "Third-Pass-2026!")
+    assert auth.authenticate("ivan", "Third-Pass-2026!") is not None
+
+
 def test_wrong_keyword_locks_account_after_five_attempts(database):
     """Неверное ключевое слово считается как неверный пароль: блокировка."""
     auth = AuthService(database, iterations=1000)
