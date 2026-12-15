@@ -61,7 +61,25 @@ HIDDEN_IMPORTS = [
     "logging.handlers",
     "ipaddress",
     "getpass",
+    # Веб-версия: внутренний режим --serve-web запускает uvicorn и FastAPI.
+    "uvicorn",
+    "fastapi",
+    "starlette",
+    "multipart",
+    "python_multipart",
+    "web",
+    "web.main",
+    "web.server",
+    "web.security",
+    "web.ui",
+    "web.forms",
+    "web.access",
+    "web.db",
 ]
+
+# Пакеты, у которых модули подключаются по строковым именам (uvicorn:
+# циклы событий, протоколы, middleware). Собираем все их подмодули.
+COLLECT_SUBMODULES = ["uvicorn", "fastapi", "starlette", "web"]
 
 # Данные, которые нужны приложению в рантайме (схема, шаблон конфига, иконка).
 DATAS = [
@@ -117,6 +135,8 @@ PROJECT_MODULES = [
     "utils.startup",
     "main",
     "main_cli",
+    "web.main",
+    "web.server",
 ]
 
 
@@ -240,6 +260,14 @@ def _build_command(name: str, entry: Path, windowed: bool, onefile: bool) -> lis
 
     for hidden in filter_hidden_imports(HIDDEN_IMPORTS):
         command.extend(["--hidden-import", hidden])
+
+    for package in COLLECT_SUBMODULES:
+        try:
+            importlib.import_module(package)
+        except (ImportError, ModuleNotFoundError):
+            print(f"  [пропущен collect-submodules] {package} — не установлен")
+            continue
+        command.extend(["--collect-submodules", package])
 
     for module in EXCLUDED_MODULES:
         command.extend(["--exclude-module", module])

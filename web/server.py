@@ -85,6 +85,32 @@ def normalize_url(address: str, port: int = DEFAULT_PORT) -> str:
     return text
 
 
+def server_command(host: str, port: int, certfile: str = "",
+                   keyfile: str = "") -> list[str]:
+    """Команда запуска веб-сервера отдельным процессом.
+
+    В собранном EXE (sys.frozen) sys.executable — это сам CMDB.exe, поэтому
+    запускается его внутренний режим `--serve-web`. Из исходников — как
+    раньше: `python -m uvicorn web.main:app`.
+    """
+    if getattr(sys, "frozen", False):
+        command = [
+            sys.executable, "--serve-web",
+            "--host", str(host), "--port", str(int(port)),
+        ]
+    else:
+        command = [
+            sys.executable, "-m", "uvicorn", "web.main:app",
+            "--host", str(host), "--port", str(int(port)),
+        ]
+    if certfile and keyfile:
+        command.extend([
+            "--ssl-certfile", str(certfile),
+            "--ssl-keyfile", str(keyfile),
+        ])
+    return command
+
+
 def _http_json(url: str, method: str = "GET", token: str = "",
                timeout: float = 5.0) -> dict:
     """Запрос к серверу веб-версии. Ошибку возвращает словарём."""
@@ -209,15 +235,11 @@ class WebServerController:
         env["CMDB_WEB_SECRET"] = self.secret_key()
         self.log_path.parent.mkdir(parents=True, exist_ok=True)
         log = open(self.log_path, "a", encoding="utf-8")  # noqa: SIM115 - живёт с процессом
-        command = [
-            sys.executable, "-m", "uvicorn", "web.main:app",
-            "--host", self.host, "--port", str(self.port),
-        ]
-        if use_tls:
-            command.extend([
-                "--ssl-certfile", self.cert_file(),
-                "--ssl-keyfile", self.key_file(),
-            ])
+        command = server_command(
+            self.host, self.port,
+            self.cert_file() if use_tls else "",
+            self.key_file() if use_tls else "",
+        )
         creationflags = 0
         if os.name == "nt":
             creationflags = subprocess.CREATE_NEW_PROCESS_GROUP  # type: ignore[attr-defined]
@@ -363,4 +385,5 @@ __all__ = [
     "WebServerController",
     "normalize_url",
     "safe_command",
+    "server_command",
 ]
