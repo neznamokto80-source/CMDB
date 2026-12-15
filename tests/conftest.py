@@ -1,7 +1,9 @@
 """Общие фикстуры тестов: временная БД, сервисы, QApplication."""
 from __future__ import annotations
 
+import functools
 import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -44,10 +46,36 @@ def services(database):
     return AppServices(database, user="tester", lenient_codes=False, table_limit=500)
 
 
+@functools.lru_cache(maxsize=1)
+def _qt_can_start() -> bool:
+    """Можно ли создать QApplication в этой среде (с таймаутом)."""
+    try:
+        result = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                "from PyQt5.QtWidgets import QApplication; QApplication([])",
+            ],
+            timeout=8,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+    except (subprocess.TimeoutExpired, OSError):
+        return False
+    return result.returncode == 0
+
+
 @pytest.fixture(scope="session")
 def qapp():
-    """Единственный QApplication на всю сессию тестов."""
+    """Единственный QApplication на всю сессию тестов.
+
+    Без графического сеанса QApplication может зависнуть. Проверяем запуск
+    в отдельном процессе с таймаутом и пропускаем Qt-тесты, если он не удался.
+    """
     from PyQt5.QtWidgets import QApplication
+
+    if QApplication.instance() is None and not _qt_can_start():
+        pytest.skip("Qt недоступен: нет графического сеанса (QApplication не стартует)")
 
     application = QApplication.instance() or QApplication([])
     yield application

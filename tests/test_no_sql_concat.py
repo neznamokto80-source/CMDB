@@ -15,7 +15,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 SKIP_DIRS = {
-    ".git", ".pytest_cache", "__pycache__", "build", "dist", "docs", "tests",
+    ".git", ".venv", "venv", ".pytest_cache", "__pycache__", "build", "dist",
+    ".mypy_cache", ".ruff_cache", "docs", "tests",
     "assets", "data", "logs", "exports", ".cloud-attachments", ".freebuff",
 }
 #: Настоящий SQL, а не слово «select» в разметке или стилях.
