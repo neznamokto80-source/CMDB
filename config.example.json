@@ -54,10 +54,12 @@
     "idle_minutes": 20,
     "admin_idle_minutes": 15,
     "session_hours": 8,
-    "secure_cookie": false,
-    "https_only": false,
+    "secure_cookie": true,
+    "https_only": true,
     "ssl_certfile": "",
     "ssl_keyfile": "",
+    "trusted_proxies": [],
+    "health_token": "",
     "password_iterations": 600000
   }
 }

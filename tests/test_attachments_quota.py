@@ -55,10 +55,16 @@ def test_health_reports_state(tmp_path):
         str(tmp_path / "cmdb.db"),
         settings=WebSettings(secret="test-secret-key-0123456789",
                              password_iterations=1000,
-                             attachments_quota_mb=2048),
+                             attachments_quota_mb=2048,
+                             health_token="health-token-123"),
     )
-    client = TestClient(app)
-    response = client.get("/health")
+    client = TestClient(app, base_url="https://testserver")
+    # Без входа и ключа — только короткий ответ.
+    public = client.get("/health")
+    assert public.status_code == 200
+    assert public.json()["ok"] is True
+    assert "database" not in public.json()
+    response = client.get("/health", headers={"X-CMDB-Token": "health-token-123"})
     assert response.status_code == 200
     data = response.json()
     assert data["ok"] is True

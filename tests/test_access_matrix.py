@@ -43,7 +43,8 @@ def _client(tmp_path) -> TestClient:
         str(tmp_path / "cmdb.db"),
         settings=WebSettings(secret=SECRET, password_iterations=1000),
     )
-    return TestClient(app, follow_redirects=False)
+    return TestClient(app, base_url="https://testserver",
+                      follow_redirects=False)
 
 
 def _csrf(client: TestClient) -> str:

@@ -36,7 +36,8 @@ def _settings(**kwargs) -> WebSettings:
 
 def _client(tmp_path) -> TestClient:
     app = create_app(str(tmp_path / "cmdb.db"), settings=_settings())
-    return TestClient(app, follow_redirects=False)
+    return TestClient(app, base_url="https://testserver",
+                      follow_redirects=False)
 
 
 def _login(client: TestClient, password: str = "") -> None:

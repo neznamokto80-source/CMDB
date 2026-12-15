@@ -33,6 +33,7 @@ from fastapi.responses import (
     Response,
 )
 
+from gui.version import APP_VERSION
 from repositories.auth_events import EVENT_LABELS, EVENT_REQUEST_BLOCKED
 from repositories.filter_state import FilterStateRepository
 from services import AppServices
@@ -58,10 +59,12 @@ from web import access, forms
 from web.db import database_path, open_database
 from web.security import (
     WebSettings,
+    client_address,
     csrf_valid,
     load_settings,
     new_csrf_token,
     origin_allowed,
+    plain_http_allowed,
     security_headers,
 )
 from web.ui import (
@@ -290,8 +293,17 @@ def _inject_csrf(text: str, token: str) -> str:
 
 
 def _client_address(request: Request) -> str:
-    """Адрес клиента: для журнала входов."""
-    return str(request.client.host) if request.client else ""
+    """Адрес клиента: для журнала входов.
+
+    `X-Forwarded-For` учитывается только от доверенного прокси из настроек.
+    Иначе заголовок может подставить кто угодно.
+    """
+    peer = str(request.client.host) if request.client else ""
+    settings: WebSettings = request.app.state.settings
+    return client_address(
+        peer, request.headers.get("x-forwarded-for", ""),
+        settings.trusted_proxies,
+    )
 
 
 def _origin_ok(request: Request) -> bool:
@@ -380,6 +392,7 @@ def create_app(path: str | None = None,
         database, encrypt=settings.backup_encrypt
     )
     application.state.audit_export = AuditExportService(database)
+    application.state.health_token = settings.health_token
 
     @application.middleware("http")
     async def security_middleware(request: Request, call_next):
@@ -387,11 +400,17 @@ def create_app(path: str | None = None,
         nonce = new_csrf_token()
         request.state.nonce = nonce
         https = request.url.scheme == "https"
-        client_host = str(request.client.host) if request.client else ""
-        if (settings.https_only and not https
-                and client_host not in ("127.0.0.1", "::1")):
-            return RedirectResponse(
-                str(request.url.replace(scheme="https")), status_code=307
+        host = request.url.hostname or ""
+        # Без TLS сервер не обслуживает HTTP: только /health с localhost.
+        if not https and not plain_http_allowed(request.url.path, host):
+            if settings.https_only and settings.ssl_certfile:
+                return RedirectResponse(
+                    str(request.url.replace(scheme="https")), status_code=307
+                )
+            return JSONResponse(
+                {"detail": "Служба работает только по HTTPS. "
+                           "Настройте сертификат и ключ в config.json."},
+                status_code=403,
             )
         account = current_account(request)
         if account is not None and (
@@ -427,8 +446,18 @@ def create_app(path: str | None = None,
     #  Служебные
     # ------------------------------------------------------------------ #
     @application.get("/health")
-    def health() -> JSONResponse:
-        """Состояние службы: схема, место, вложения, копия, антивирус."""
+    def health(request: Request) -> JSONResponse:
+        """Короткий ответ без входа; подробности — за входом или по ключу."""
+        token = str(request.headers.get("x-cmdb-token") or "")
+        allowed = bool(
+            (ADMIN_TOKEN and token
+             and hmac.compare_digest(token, ADMIN_TOKEN))
+            or (application.state.health_token and token
+                and hmac.compare_digest(token, application.state.health_token))
+        )
+        account = current_account(request)
+        if not allowed and (account is None or account.get("role") != "admin"):
+            return JSONResponse({"ok": True, "version": APP_VERSION})
         usage = application.state.attachments.usage()
         folder = application.state.attachments.folder
         try:
@@ -438,6 +467,7 @@ def create_app(path: str | None = None,
         return JSONResponse(
             {
                 "ok": True,
+                "version": APP_VERSION,
                 "database": str(application.state.db_path),
                 "schema_version": database.schema_version(),
                 "counts": database.stats(),
@@ -522,10 +552,10 @@ def create_app(path: str | None = None,
         if flags["must_change_password"] or flags["password_expired"]:
             target = "/password"
         response = RedirectResponse(target, status_code=303)
+        # Cookie всегда Secure: без HTTPS служба запросы не обслуживает.
         response.set_cookie(
             settings.cookie_name, token, httponly=True, samesite="lax",
-            secure=bool(settings.session_secure
-                        or request.url.scheme == "https"),
+            secure=True,
             max_age=settings.absolute_hours * 3600, path="/",
         )
         return response
@@ -994,8 +1024,8 @@ def create_app(path: str | None = None,
         if account is None:
             return _login_redirect()
         row = database.query_one(
-            "SELECT entity, entity_key, file_name FROM attachments"
-            " WHERE attachment_id = ?", (int(attachment_id),),
+            "SELECT entity, entity_key, file_name, av_status, created_by"
+            " FROM attachments WHERE attachment_id = ?", (int(attachment_id),),
         )
         if row is None:
             return HTMLResponse("Вложение не найдено", status_code=404)
@@ -1003,6 +1033,30 @@ def create_app(path: str | None = None,
         record = _record(database, account, entity, str(row["entity_key"]))
         if record is None:
             return HTMLResponse("Вложение не найдено", status_code=404)
+        status = str(row["av_status"] or antivirus.STATUS_PENDING)
+        if status != antivirus.STATUS_CLEAN:
+            if status == antivirus.STATUS_INFECTED:
+                return HTMLResponse(
+                    "Вложение заражено и не отдаётся.", status_code=403
+                )
+            # Пока антивирус недоступен (например, Linux), свои файлы
+            # отдаются только автору и администратору.
+            if antivirus.available():
+                return HTMLResponse(
+                    "Вложение не проверено антивирусом. "
+                    "Скачивание запрещено до окончания проверки.",
+                    status_code=403,
+                )
+            author = str(row["created_by"] or "") == str(
+                account.get("login") or ""
+            )
+            if not author and str(account.get("role")) != "admin":
+                return HTMLResponse(
+                    "Вложение не проверено антивирусом. Пока проверка "
+                    "недоступна, его могут скачать только автор и "
+                    "администратор.",
+                    status_code=403,
+                )
         service = services_for(request, account).attachments
         try:
             path = service.path(int(attachment_id))

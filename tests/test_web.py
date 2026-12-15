@@ -54,7 +54,8 @@ def app(tmp_path):
 
 @pytest.fixture()
 def client(app):
-    return CsrfClient(app, follow_redirects=False)
+    return CsrfClient(app, base_url="https://testserver",
+                      follow_redirects=False)
 
 
 @pytest.fixture()

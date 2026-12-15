@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import hmac
+import ipaddress
 import secrets
 from dataclasses import dataclass
 from urllib.parse import urlparse
@@ -54,6 +55,11 @@ class WebSettings:
     ssl_keyfile: str = ""
     attachments_quota_mb: int = 2048
     backup_encrypt: bool = True
+    backup_encryption: str = "aes"
+    backup_key_file: str = ""
+    backup_daily: bool = True
+    trusted_proxies: tuple[str, ...] = ()
+    health_token: str = ""
 
     @property
     def hsts(self) -> bool:
@@ -129,6 +135,18 @@ def load_settings(config=None, environ: dict | None = None) -> WebSettings:
             security.get("attachments_quota_mb"), 2048
         ),
         backup_encrypt=_as_bool(security.get("backup_encrypt"), True),
+        backup_encryption=str(
+            security.get("backup_encryption") or "aes"
+        ).strip().lower(),
+        backup_key_file=str(security.get("backup_key_file") or ""),
+        backup_daily=_as_bool(data.get("backup_daily"), True),
+        trusted_proxies=tuple(
+            str(item).strip() for item in (data.get("trusted_proxies") or [])
+            if str(item).strip()
+        ),
+        health_token=str(
+            env.get("CMDB_WEB_HEALTH_TOKEN") or data.get("health_token") or ""
+        ).strip(),
     )
 
 
@@ -145,6 +163,47 @@ def csrf_valid(expected: str, submitted: str) -> bool:
     if not expected or not submitted:
         return False
     return hmac.compare_digest(str(expected), str(submitted))
+
+
+#: Адреса, которым разрешён HTTP только для проверки /health.
+LOCAL_HOSTS = ("127.0.0.1", "::1", "localhost")
+
+
+def client_address(peer: str, forwarded: str,
+                   trusted: tuple[str, ...] = ()) -> str:
+    """Адрес клиента с учётом доверенных прокси.
+
+    `X-Forwarded-For` читается только если соединение пришло от прокси из
+    списка. Иначе заголовок может подделать кто угодно.
+    """
+    address = str(peer or "").strip()
+    if address not in {str(item).strip() for item in trusted}:
+        return address
+    for part in str(forwarded or "").split(","):
+        candidate = part.strip()
+        if not candidate:
+            continue
+        try:
+            ipaddress.ip_address(candidate)
+        except ValueError:
+            continue
+        return candidate
+    return address
+
+
+def _plain_host(value: str) -> str:
+    """Хост без порта и скобок: [::1]:8000 → ::1."""
+    text = str(value or "").strip().lower()
+    if text.startswith("["):
+        return text[1:].split("]", 1)[0]
+    if text.count(":") == 1:
+        return text.split(":", 1)[0]
+    return text
+
+
+def plain_http_allowed(path: str, host: str) -> bool:
+    """Разрешён ли HTTP без TLS: только /health с localhost."""
+    return str(path) == "/health" and _plain_host(host) in LOCAL_HOSTS
 
 
 def _host_of(value: str) -> str:
@@ -217,8 +276,11 @@ __all__ = [
     "SecurityConfigError",
     "WebSettings",
     "content_security_policy",
+    "LOCAL_HOSTS",
+    "client_address",
     "csrf_valid",
     "load_settings",
+    "plain_http_allowed",
     "new_csrf_token",
     "origin_allowed",
     "security_headers",

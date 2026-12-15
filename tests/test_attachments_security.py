@@ -89,7 +89,8 @@ def _client(tmp_path) -> TestClient:
         str(tmp_path / "cmdb.db"),
         settings=WebSettings(secret=SECRET, password_iterations=1000),
     )
-    return TestClient(app, follow_redirects=False)
+    return TestClient(app, base_url="https://testserver",
+                      follow_redirects=False)
 
 
 def _login(client: TestClient, login: str, password: str) -> None:
@@ -128,6 +129,10 @@ def test_download_of_foreign_record_is_404(tmp_path):
     _login(client, "it", "System-Pass-2026")
     assert client.get(f"/attachment/{attachment_id}").status_code == 404
 
+    database.execute(
+        "UPDATE attachments SET av_status = 'clean' WHERE attachment_id = ?",
+        (attachment_id,),
+    )
     _login(client, "buh", "Finance-Pass-2026")
     response = client.get(f"/attachment/{attachment_id}")
     assert response.status_code == 200
