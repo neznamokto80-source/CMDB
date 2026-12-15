@@ -93,6 +93,13 @@ def _make_old_db(path) -> None:
         ("INV-PC-0001", "Dell", "active", "2026-01-01T00:00:00.000000Z", "tester"),
     )
     conn.execute(
+        "INSERT INTO printers(inventory_no, model, ip, cartridge_model,"
+        " status, valid_from, valid_to, created_by)"
+        " VALUES (?,?,?,?,?,?,NULL,?)",
+        ("INV-PR-0001", "HP LaserJet", "10.0.0.5", "HP 106A", "active",
+         "2026-01-01T00:00:00.000000Z", "tester"),
+    )
+    conn.execute(
         "INSERT INTO workplace_equipment(workplace_code, equipment_type,"
         " equipment_no, valid_from, valid_to, created_by)"
         " VALUES (?,?,?,?,NULL,?)",
@@ -130,6 +137,21 @@ def test_old_database_is_upgraded_to_v2(tmp_path):
         assert database.scalar(
             "SELECT COUNT(*) FROM workplace_equipment_data"
         ) == 1
+        # Все реквизиты старой базы сохранены: модель ПК и картридж принтера.
+        assert database.scalar(
+            "SELECT model FROM computers WHERE valid_to IS NULL"
+        ) == "Dell"
+        assert database.scalar(
+            "SELECT cartridge_model FROM printers WHERE valid_to IS NULL"
+        ) == "HP 106A"
+        assert database.scalar(
+            "SELECT COUNT(*) FROM devices_data"
+            " WHERE device_type = 'printer' AND cartridge_id IS NOT NULL"
+        ) == 1
+        assert database.scalar(
+            "SELECT COUNT(*) FROM sqlite_master"
+            " WHERE name = 'attr_cartridge_model'"
+        ) == 0
     finally:
         database.close()
 

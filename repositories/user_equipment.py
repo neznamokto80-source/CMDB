@@ -76,10 +76,11 @@ class UserEquipmentRepository:
         params: list = []
         text = (search or "").strip()
         if text:
-            like = f"%{text}%"
+            like = f"%{text.casefold()}%"
             sql += (
-                " AND (ue.user_login LIKE ? OR ue.equipment_no LIKE ?"
-                " OR ue.comment LIKE ? OR u.fio LIKE ? OR u.department LIKE ?)"
+                " AND (cf(ue.user_login) LIKE ? OR cf(ue.equipment_no) LIKE ?"
+                " OR cf(ue.comment) LIKE ? OR cf(u.fio) LIKE ?"
+                " OR cf(u.department) LIKE ?)"
             )
             params.extend([like] * 5)
         if equipment_type:

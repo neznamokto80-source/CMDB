@@ -178,6 +178,26 @@ ENTITY_BY_KIND = {
 }
 
 
+def _cartridge_id(conn, model: str, moment: str, user: str) -> int | None:
+    """Номер модели картриджа; при отсутствии — новая строка cartridges."""
+    text = str(model or "").strip()[:100]
+    if not text:
+        return None
+    row = conn.execute(
+        "SELECT cartridge_id FROM cartridges"
+        " WHERE model = ? AND deleted = 0 ORDER BY cartridge_id LIMIT 1",
+        (text,),
+    ).fetchone()
+    if row is not None:
+        return int(row[0])
+    cursor = conn.execute(
+        "INSERT INTO cartridges(model, printer_model, comment, created_at,"
+        " created_by, deleted) VALUES (?, '', 'Демо-данные', ?, ?, 0)",
+        (text, moment, user),
+    )
+    return int(cursor.lastrowid)
+
+
 def _insert_device(conn, device_id: int, kind: str, number: str, values: dict,
                    status: str, moment: str, user: str) -> None:
     """Техника: один вид устройства в общей таблице."""
@@ -201,6 +221,10 @@ def _insert_device(conn, device_id: int, kind: str, number: str, values: dict,
         elif field == "reserved_for":
             row["reserved_for_id"] = key_user_id(
                 conn, str(value or ""), required=False
+            )
+        elif kind == "printer" and field == "cartridge_model":
+            row["cartridge_id"] = _cartridge_id(
+                conn, str(value or ""), moment, user
             )
         elif field in mapping:
             row[f"{field}_attr_id"] = _value(conn, mapping[field], value, kind,
@@ -675,9 +699,9 @@ def seed_demo(
                         (
                             str(row[0])
                             for row in conn.execute(
-                                "SELECT car.value_text FROM devices_data d"
-                                " JOIN attr_cartridge_model car"
-                                "   ON car.id = d.cartridge_model_attr_id"
+                                "SELECT c.model FROM devices_data d"
+                                " JOIN cartridges c"
+                                "   ON c.cartridge_id = d.cartridge_id"
                                 " WHERE d.device_id = ? AND d.valid_to IS NULL",
                                 (device,),
                             ).fetchall()

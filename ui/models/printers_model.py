@@ -13,6 +13,7 @@ class PrintersModel(DictTableModel):
         Column("name", "Название принтера", 180),
         Column("model", "Модель", 220),
         Column("ip", "IP-адрес", 130),
+        Column("web_url", "Веб-интерфейс", 200),
         Column("serial_no", "Серийный №", 150),
         Column("cabinet", "Кабинет", 100),
         Column("cartridge_model", "Картридж", 140),

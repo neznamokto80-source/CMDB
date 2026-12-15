@@ -1,0 +1,363 @@
+"""Вкладка «Справочники → Картриджи».
+
+Модели картриджей принтеров. Модель можно добавить, изменить и удалить.
+В окне картриджа выбираются принтеры из справочника принтеров, к которым
+он подходит. Удаление мягкое: в таблице остаётся пометка deleted = 1,
+запись скрывается из интерфейса, а новая модель с тем же названием получает
+новый номер.
+"""
+from __future__ import annotations
+
+from PyQt5.QtCore import Qt, pyqtSignal
+from PyQt5.QtWidgets import (
+    QAbstractItemView,
+    QComboBox,
+    QDialog,
+    QDialogButtonBox,
+    QFormLayout,
+    QHBoxLayout,
+    QHeaderView,
+    QLabel,
+    QLineEdit,
+    QMessageBox,
+    QPushButton,
+    QTableWidget,
+    QTableWidgetItem,
+    QVBoxLayout,
+    QWidget,
+)
+
+from ui.tablefit import fit_columns
+from utils.errors import CmdbError
+
+COLUMNS = ("Модель картриджа", "Принтеры", "Принтеров", "Комментарий")
+
+
+class CartridgeDialog(QDialog):
+    """Добавление и изменение модели картриджа."""
+
+    def __init__(self, services, item: dict | None = None, parent=None):
+        super().__init__(parent)
+        self.services = services
+        self.item = item
+        self.selected_printers: list[str] = []
+        self.printer_labels: dict[str, str] = {}
+        self.setWindowTitle(
+            f"Изменение картриджа: {item['model']}" if item else "Новый картридж"
+        )
+        self.setMinimumWidth(480)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(16, 16, 16, 16)
+        layout.setSpacing(10)
+
+        form = QFormLayout()
+        self.model_edit = QLineEdit(self)
+        self.model_edit.setPlaceholderText("Например: HP 106A")
+        self.comment_edit = QLineEdit(self)
+        self.comment_edit.setPlaceholderText("Свободный текст")
+        if item is not None:
+            self.model_edit.setText(str(item.get("model") or ""))
+            self.comment_edit.setText(str(item.get("comment") or ""))
+        form.addRow("Модель картриджа *", self.model_edit)
+        form.addRow("Комментарий", self.comment_edit)
+        layout.addLayout(form)
+
+        printer_title = QLabel("Принтеры из справочника, к которым подходит картридж")
+        printer_title.setObjectName("hint")
+        layout.addWidget(printer_title)
+
+        pick_row = QHBoxLayout()
+        self.printer_combo = QComboBox(self)
+        self.printer_combo.setEditable(False)
+        self._load_printers()
+        pick_row.addWidget(self.printer_combo, 1)
+        attach_button = QPushButton("Привязать")
+        attach_button.setObjectName("secondary")
+        attach_button.clicked.connect(self._attach_printer)
+        pick_row.addWidget(attach_button)
+        layout.addLayout(pick_row)
+
+        self.printers_table = QTableWidget(0, 1, self)
+        self.printers_table.setHorizontalHeaderLabels(["Привязанные принтеры"])
+        self.printers_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.printers_table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.printers_table.setSelectionMode(QAbstractItemView.SingleSelection)
+        self.printers_table.verticalHeader().setVisible(False)
+        self.printers_table.horizontalHeader().setStretchLastSection(True)
+        layout.addWidget(self.printers_table, 1)
+
+        detach_row = QHBoxLayout()
+        detach_button = QPushButton("Отвязать")
+        detach_button.setObjectName("danger")
+        detach_button.clicked.connect(self._detach_printer)
+        detach_row.addWidget(detach_button)
+        detach_row.addStretch(1)
+        layout.addLayout(detach_row)
+
+        if item is not None:
+            for printer in self.services.maintenance.cartridge_printers(
+                int(item["cartridge_id"])
+            ):
+                number = str(printer.get("inventory_no") or "").strip()
+                if not number:
+                    continue
+                self.printer_labels[number] = (
+                    self.services.maintenance.printer_label(printer)
+                )
+                if number not in self.selected_printers:
+                    self.selected_printers.append(number)
+            self._refresh_printers()
+
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.Ok | QDialogButtonBox.Cancel, self
+        )
+        buttons.button(QDialogButtonBox.Ok).setText("Сохранить")
+        buttons.button(QDialogButtonBox.Ok).setObjectName("primary")
+        buttons.button(QDialogButtonBox.Cancel).setText("Отмена")
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+    def _load_printers(self) -> None:
+        """Заполняет выпадающий список принтеров из справочника принтеров."""
+        rows: list[dict] = []
+        try:
+            rows = self.services.printers.list_current()
+        except Exception as exc:  # noqa: BLE001 - окно не должно падать
+            self.printer_combo.addItem("Не удалось прочитать принтеры", "")
+            self.printer_combo.setToolTip(str(exc))
+            return
+        self.printer_combo.addItem("— выберите принтер —", "")
+        for printer in sorted(
+            rows, key=lambda row: str(row.get("inventory_no") or "")
+        ):
+            number = str(printer.get("inventory_no") or "").strip()
+            if not number:
+                continue
+            label = self.services.maintenance.printer_label(printer)
+            self.printer_labels[number] = label
+            self.printer_combo.addItem(label, number)
+
+    def _refresh_printers(self) -> None:
+        self.printers_table.setRowCount(len(self.selected_printers))
+        for row, number in enumerate(self.selected_printers):
+            cell = QTableWidgetItem(
+                self.printer_labels.get(number, number)
+            )
+            cell.setData(Qt.UserRole, number)
+            self.printers_table.setItem(row, 0, cell)
+        fit_columns(self.printers_table)
+
+    def _attach_printer(self) -> None:
+        number = str(self.printer_combo.currentData() or "").strip()
+        if not number:
+            QMessageBox.information(self, "Картриджи", "Выберите принтер из списка.")
+            return
+        if number in self.selected_printers:
+            QMessageBox.information(
+                self, "Картриджи", "Этот принтер уже привязан."
+            )
+            return
+        self.selected_printers.append(number)
+        self._refresh_printers()
+        self.printer_combo.setCurrentIndex(0)
+
+    def _detach_printer(self) -> None:
+        rows = self.printers_table.selectionModel().selectedRows()
+        if not rows:
+            QMessageBox.information(
+                self, "Картриджи", "Выберите принтер в списке."
+            )
+            return
+        cell = self.printers_table.item(rows[0].row(), 0)
+        number = str(cell.data(Qt.UserRole) or "") if cell is not None else ""
+        self.selected_printers = [
+            value for value in self.selected_printers if value != number
+        ]
+        self._refresh_printers()
+
+    def accept(self) -> None:  # noqa: D401 - имя из Qt
+        model = self.model_edit.text().strip()
+        if not model:
+            QMessageBox.information(self, "Картриджи", "Укажите модель картриджа.")
+            return
+        try:
+            if self.item is not None:
+                updated = self.services.maintenance.update_cartridge(
+                    int(self.item["cartridge_id"]),
+                    model,
+                    str(self.item.get("printer_model") or ""),
+                    self.comment_edit.text(),
+                    user=self.services.user,
+                    printers=list(self.selected_printers),
+                )
+                if not updated:
+                    QMessageBox.warning(
+                        self, "Картриджи", "Картридж не найден в справочнике."
+                    )
+                    return
+            else:
+                self.services.maintenance.add_cartridge(
+                    model,
+                    "",
+                    self.comment_edit.text(),
+                    user=self.services.user,
+                    printers=list(self.selected_printers),
+                )
+        except CmdbError as exc:
+            QMessageBox.warning(self, "Картриджи", str(exc))
+            return
+        QDialog.accept(self)
+
+
+class CartridgesTab(QWidget):
+    """Справочник моделей картриджей."""
+
+    recordsChanged = pyqtSignal()
+
+    def __init__(self, services, config=None, parent=None):
+        super().__init__(parent)
+        self.services = services
+        self.config = config
+        self.items: list[dict] = []
+        self._build_ui()
+        self.refresh()
+
+    def _build_ui(self) -> None:
+        root = QVBoxLayout(self)
+        root.setContentsMargins(12, 12, 12, 12)
+        root.setSpacing(10)
+
+        title = QLabel("Справочник: Картриджи")
+        title.setObjectName("section_title")
+        root.addWidget(title)
+
+        hint = QLabel(
+            "Модели картриджей принтеров. В окне картриджа выберите принтеры "
+            "из справочника принтеров. Удаление только помечает модель "
+            "удалённой в базе: в интерфейсе она пропадает, новая модель с тем "
+            "же названием получит новый номер."
+        )
+        hint.setObjectName("hint")
+        hint.setWordWrap(True)
+        root.addWidget(hint)
+
+        actions = QHBoxLayout()
+        self.add_button = QPushButton("Добавить")
+        self.add_button.setObjectName("primary")
+        self.add_button.clicked.connect(self.open_create)
+        self.edit_button = QPushButton("Изменить")
+        self.edit_button.setObjectName("secondary")
+        self.edit_button.clicked.connect(self.open_edit)
+        self.delete_button = QPushButton("Удалить")
+        self.delete_button.setObjectName("danger")
+        self.delete_button.clicked.connect(self.open_delete)
+        refresh = QPushButton("Обновить")
+        refresh.setObjectName("secondary")
+        refresh.clicked.connect(self.refresh)
+        for button in (
+            self.add_button, self.edit_button, self.delete_button, refresh
+        ):
+            actions.addWidget(button)
+        actions.addStretch(1)
+        root.addLayout(actions)
+
+        self.table = QTableWidget(0, len(COLUMNS), self)
+        self.table.setHorizontalHeaderLabels(COLUMNS)
+        self.table.setAlternatingRowColors(True)
+        self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.table.setSelectionMode(QAbstractItemView.SingleSelection)
+        self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.table.verticalHeader().setVisible(False)
+        self.table.horizontalHeader().setStretchLastSection(True)
+        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.Interactive)
+        self.table.doubleClicked.connect(lambda _index: self.open_edit())
+        root.addWidget(self.table, 1)
+
+        self.hint = QLabel("")
+        self.hint.setObjectName("hint")
+        root.addWidget(self.hint)
+
+    def refresh(self) -> None:
+        """Перечитывает справочник картриджей."""
+        try:
+            self.items = self.services.maintenance.cartridges()
+        except Exception as exc:  # noqa: BLE001 - раздел не должен падать
+            self.items = []
+            self.hint.setText(f"Не удалось прочитать картриджи: {exc}")
+            return
+        self.table.setRowCount(len(self.items))
+        for row, item in enumerate(self.items):
+            printers_text = str(item.get("printers_text") or "")
+            cells = (
+                str(item.get("model") or ""),
+                printers_text,
+                str(item.get("usage") or 0),
+                str(item.get("comment") or ""),
+            )
+            for column, text in enumerate(cells):
+                cell = QTableWidgetItem(text)
+                if column == 0:
+                    cell.setData(Qt.UserRole, item)
+                if column == 2:
+                    cell.setTextAlignment(int(Qt.AlignRight | Qt.AlignVCenter))
+                self.table.setItem(row, column, cell)
+        fit_columns(self.table)
+        self.hint.setText(f"Картриджей в справочнике: {len(self.items)}.")
+
+    def selected_item(self) -> dict | None:
+        rows = self.table.selectionModel().selectedRows()
+        if not rows:
+            return None
+        cell = self.table.item(rows[0].row(), 0)
+        return cell.data(Qt.UserRole) if cell is not None else None
+
+    def _require_item(self) -> dict | None:
+        item = self.selected_item()
+        if item is None:
+            QMessageBox.information(
+                self, "Картриджи", "Выберите модель в таблице."
+            )
+        return item
+
+    def open_create(self) -> None:
+        """Добавляет модель картриджа."""
+        if CartridgeDialog(self.services, None, self).exec_() == QDialog.Accepted:
+            self.refresh()
+            self.recordsChanged.emit()
+
+    def open_edit(self) -> None:
+        """Меняет модель картриджа."""
+        item = self._require_item()
+        if item is None:
+            return
+        if CartridgeDialog(self.services, item, self).exec_() == QDialog.Accepted:
+            self.refresh()
+            self.recordsChanged.emit()
+
+    def open_delete(self) -> None:
+        """Мягко удаляет модель картриджа."""
+        item = self._require_item()
+        if item is None:
+            return
+        answer = QMessageBox.question(
+            self,
+            "Удалить картридж",
+            f"Удалить модель «{item['model']}» из справочника?\n\n"
+            "Она останется в базе помеченной как удалённая и не будет "
+            "показываться в интерфейсе.",
+        )
+        if answer != QMessageBox.Yes:
+            return
+        try:
+            self.services.maintenance.delete_cartridge(
+                int(item["cartridge_id"]), user=self.services.user
+            )
+        except CmdbError as exc:
+            QMessageBox.warning(self, "Картриджи", str(exc))
+            return
+        self.refresh()
+        self.recordsChanged.emit()
+
+
+__all__ = ["CartridgesTab", "CartridgeDialog"]

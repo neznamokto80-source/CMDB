@@ -50,7 +50,7 @@ DEVICE = {
     "location_attr_id": "Местоположение: attr_room.id",
     "web_url_attr_id": "Веб-интерфейс: attr_web_url.id",
     "page_count": "Пробег принтера, страниц",
-    "cartridge_model_attr_id": "Модель картриджа: attr_cartridge_model.id",
+    "cartridge_id": "Модель картриджа принтера: cartridges.cartridge_id",
     "diagonal": "Диагональ монитора, дюймы",
     "phone_number_attr_id": "Номер телефона: attr_phone_number.id",
     "imei_attr_id": "IMEI: attr_imei.id",
@@ -179,6 +179,7 @@ TABLES: dict[str, tuple[str, dict[str, str]]] = {
             "comment": "Примечание",
             "created_at": "Когда добавлена модель (UTC)",
             "created_by": "Кто добавил модель",
+            "deleted": "1 — модель помечена удалённой и скрыта в интерфейсе",
         },
     ),
     "printer_cartridges": (
@@ -299,6 +300,18 @@ TABLES: dict[str, tuple[str, dict[str, str]]] = {
             "login": "Логин учётной записи",
             "values_json": "Условия поиска в JSON: поле → значение",
             "updated_at": "Когда условия менялись (UTC)",
+        },
+    ),
+    "saved_filters": (
+        "Сохранённые условия поиска: у каждого пользователя свои.",
+        {
+            "filter_id": "Номер набора условий",
+            "entity": "Раздел: computers, users, workplaces и другие",
+            "login": "Логин учётной записи",
+            "name": "Название набора условий",
+            "values_json": "Условия поиска в JSON: поле → значение",
+            "created_at": "Когда набор сохранён (UTC)",
+            "updated_at": "Когда набор изменён (UTC)",
         },
     ),
     "app_users": (
@@ -503,8 +516,6 @@ _ATTR_DESCRIPTIONS = {
     "profile_url": "Ссылки на профили.",
     "storage_place": "Места хранения техники.",
     "web_url": "Веб-интерфейсы техники.",
-    "cartridge_model": "Модели картриджей.",
-    "cartridges": "Модели картриджей принтеров.",
 }
 
 #: Плоский словарь колонок: (таблица, колонка) → описание.

@@ -17,6 +17,7 @@ import logging
 from db.attrs import (
     ATTRS,
     ENTITY_TYPE,
+    FIELD_ATTRS,
     applies_types,
     attr_table,
     code_for,
@@ -114,6 +115,179 @@ class AttributeValueRepository:
             if int(item["value_id"]) == int(value_id):
                 return item
         return None
+
+    def items_by_code(self, code: str) -> list[dict]:
+        """Актуальные значения одного справочника."""
+        if code not in ATTRS:
+            raise ValidationError("code", f"Неизвестный справочник: {code}")
+        conn = self.db.connection()
+        result: list[dict] = []
+        for attr_id, value in current_values(conn, code):
+            result.append(
+                {
+                    "value_id": int(attr_id),
+                    "code": code,
+                    "title": ATTRS.get(code, code),
+                    "value": value,
+                    "applies": applies_types(conn, code, int(attr_id)),
+                }
+            )
+        return result
+
+    def _repoint_records(
+        self, conn, code: str, old_id: int, new_id: int
+    ) -> int:
+        """Переводит актуальные записи со старого номера значения на новый."""
+        moved = 0
+        for entity, mapping in FIELD_ATTRS.items():
+            fields = [name for name, value in mapping.items() if value == code]
+            if not fields:
+                continue
+            if entity == "workplaces":
+                table, extra = "workplaces_data", ""
+            elif entity == "users":
+                table, extra = "users_data", ""
+            else:
+                table = "devices_data"
+                extra = f" AND device_type = '{ENTITY_TYPE.get(entity, '')}'"
+            for field in fields:
+                column = f"{field}_attr_id"
+                cursor = conn.execute(
+                    f"UPDATE {table} SET {column} = ?"
+                    f" WHERE {column} = ? AND valid_to IS NULL" + extra,
+                    (int(new_id), int(old_id)),
+                )
+                moved += int(cursor.rowcount or 0)
+        return moved
+
+    def _set_applies(
+        self, conn, code: str, attr_id: int, types: list[str] | None
+    ) -> None:
+        """Записывает применимость значения к типам сущностей."""
+        table = attr_table(code)
+        conn.execute(
+            "DELETE FROM attr_applies WHERE attr_table = ? AND attr_id = ?",
+            (table, int(attr_id)),
+        )
+        for entity_type in types or []:
+            link_value(conn, code, int(attr_id), str(entity_type))
+
+    def add_code(self, code: str, value: str,
+                 applies: list[str] | None = None,
+                 user: str = "") -> tuple[int, bool]:
+        """Добавляет значение в справочник. Возвращает (id, создано ли)."""
+        if code not in ATTRS:
+            raise ValidationError("code", f"Неизвестный справочник: {code}")
+        text = str(value or "").strip()
+        if not text:
+            raise ValidationError("value", "Значение не может быть пустым")
+        table = attr_table(code)
+        moment = now_utc()
+        with self.db.transaction() as conn:
+            row = conn.execute(
+                f"SELECT id FROM {table} WHERE value_text = ? AND valid_to IS NULL",
+                (text,),
+            ).fetchone()
+            if row is not None:
+                attr_id = int(row[0])
+                if applies is not None:
+                    self._set_applies(conn, code, attr_id, applies)
+                return attr_id, False
+            cursor = conn.execute(
+                f"INSERT INTO {table}(value_text, valid_from, created_by)"
+                " VALUES (?, ?, ?)",
+                (text, moment, user or None),
+            )
+            attr_id = int(cursor.lastrowid)
+            self._set_applies(conn, code, attr_id, applies)
+            AuditRepository.write(
+                conn, table, code, "CREATE", moment, user,
+                {"value": [None, text]},
+            )
+        return attr_id, True
+
+    def update_code(self, code: str, attr_id: int, value: str,
+                    applies: list[str] | None = None,
+                    user: str = "") -> bool:
+        """Меняет текст и применимость значения; старое остаётся в истории."""
+        if code not in ATTRS:
+            raise ValidationError("code", f"Неизвестный справочник: {code}")
+        text = str(value or "").strip()
+        if not text:
+            raise ValidationError("value", "Значение не может быть пустым")
+        table = attr_table(code)
+        moment = now_utc()
+        with self.db.transaction() as conn:
+            row = conn.execute(
+                f"SELECT id, value_text FROM {table}"
+                " WHERE id = ? AND valid_to IS NULL",
+                (int(attr_id),),
+            ).fetchone()
+            if row is None:
+                return False
+            old_text = str(row["value_text"])
+            old_types = applies_types(conn, code, int(attr_id))
+            new_types = old_types if applies is None else list(applies)
+            if old_text == text:
+                if applies is None or sorted(new_types) == sorted(old_types):
+                    return False
+                self._set_applies(conn, code, int(attr_id), new_types)
+                AuditRepository.write(
+                    conn, table, code, "UPDATE", moment, user,
+                    {"applies": [old_types, new_types]},
+                )
+                return True
+            duplicate = conn.execute(
+                f"SELECT id FROM {table}"
+                " WHERE value_text = ? AND valid_to IS NULL AND id <> ?",
+                (text, int(attr_id)),
+            ).fetchone()
+            if duplicate is not None:
+                raise ValidationError("value", "Такое значение уже есть в справочнике")
+            conn.execute(
+                f"UPDATE {table} SET valid_to = ? WHERE id = ?",
+                (moment, int(attr_id)),
+            )
+            cursor = conn.execute(
+                f"INSERT INTO {table}(value_text, valid_from, created_by)"
+                " VALUES (?, ?, ?)",
+                (text, moment, user or None),
+            )
+            new_id = int(cursor.lastrowid)
+            self._set_applies(conn, code, new_id, new_types)
+            moved = self._repoint_records(conn, code, int(attr_id), new_id)
+            AuditRepository.write(
+                conn, table, code, "UPDATE", moment, user,
+                {"value": [old_text, text], "records": [None, moved]},
+            )
+        logger.info("Справочник %s: %s → %s", code, old_text, text)
+        return True
+
+    def delete_code_by_id(self, code: str, attr_id: int,
+                          user: str = "") -> bool:
+        """Мягкое удаление значения: версия закрывается, строка остаётся."""
+        if code not in ATTRS:
+            raise ValidationError("code", f"Неизвестный справочник: {code}")
+        table = attr_table(code)
+        moment = now_utc()
+        with self.db.transaction() as conn:
+            row = conn.execute(
+                f"SELECT id, value_text FROM {table}"
+                " WHERE id = ? AND valid_to IS NULL",
+                (int(attr_id),),
+            ).fetchone()
+            if row is None:
+                return False
+            conn.execute(
+                f"UPDATE {table} SET valid_to = ? WHERE id = ?",
+                (moment, int(attr_id)),
+            )
+            self._set_applies(conn, code, int(attr_id), [])
+            AuditRepository.write(
+                conn, table, code, "DELETE", moment, user,
+                {"value": [str(row["value_text"]), None]},
+            )
+        return True
 
     # ------------------------------------------------------------------ #
     #  Запись

@@ -80,6 +80,7 @@ class MaintenanceService:
                     " JOIN attr_inv_no inv ON inv.id = d.inventory_no_attr_id"
                     " JOIN cartridges c ON c.cartridge_id = pc.cartridge_id"
                     " WHERE d.device_type = 'printer'"
+                    "   AND c.deleted = 0"
                     "   AND UPPER(inv.value_text) = ?"
                     " ORDER BY c.model",
                     (str(equipment_no).strip().upper(),),
@@ -90,51 +91,159 @@ class MaintenanceService:
         values: list[str] = []
         try:
             rows = self.db.query(
-                "SELECT model FROM cartridges WHERE TRIM(model) <> ''"
-                " ORDER BY model"
+                "SELECT model FROM cartridges"
+                " WHERE deleted = 0 AND TRIM(model) <> '' ORDER BY model"
             )
             values = [str(row["model"]) for row in rows]
         except Exception:  # noqa: BLE001 - старая база без таблицы
             values = []
-        try:
-            rows = self.db.query(
-                "SELECT value_text FROM attr_cartridge_model"
-                " WHERE valid_to IS NULL ORDER BY value_text"
-            )
-            for row in rows:
-                text = str(row["value_text"] or "").strip()
-                if text and text not in values:
-                    values.append(text)
-        except Exception:  # noqa: BLE001 - справочник не должен ломать форму
-            pass
         return values
 
-    def cartridges(self) -> list[dict]:
-        """Модели картриджей с моделью принтера."""
+    @staticmethod
+    def printer_label(printer: dict) -> str:
+        """Подпись принтера для списков: номер и модель или название."""
+        number = str(printer.get("inventory_no") or "").strip()
+        title = str(
+            printer.get("model") or printer.get("name") or ""
+        ).strip()
+        return f"{number} — {title}" if title else number
+
+    def cartridge_printers(self, cartridge_id: int) -> list[dict]:
+        """Принтеры из справочника, к которым привязан картридж."""
         try:
             rows = self.db.query(
-                "SELECT cartridge_id, model, printer_model, comment, created_at,"
-                " created_by FROM cartridges ORDER BY model"
+                "SELECT inv.value_text AS inventory_no,"
+                " COALESCE(md.value_text, '') AS model,"
+                " COALESCE(nm.value_text, '') AS name"
+                " FROM printer_cartridges pc"
+                " JOIN devices_data d ON d.device_id = pc.device_id"
+                "   AND d.valid_to IS NULL AND d.device_type = 'printer'"
+                " JOIN attr_inv_no inv ON inv.id = d.inventory_no_attr_id"
+                " LEFT JOIN attr_model md ON md.id = d.model_attr_id"
+                " LEFT JOIN attr_name nm ON nm.id = d.name_attr_id"
+                " WHERE pc.cartridge_id = ?"
+                " ORDER BY inv.value_text",
+                (int(cartridge_id),),
             )
             return [dict(row) for row in rows]
         except Exception:  # noqa: BLE001 - старая база без таблицы
             return []
 
+    def cartridges(self) -> list[dict]:
+        """Активные модели картриджей с привязанными принтерами."""
+        try:
+            rows = self.db.query(
+                "SELECT c.cartridge_id, c.model, c.printer_model, c.comment,"
+                " c.created_at, c.created_by,"
+                " (SELECT COUNT(*) FROM printer_cartridges pc"
+                "  JOIN devices_data d ON d.device_id = pc.device_id"
+                "   AND d.valid_to IS NULL"
+                "  WHERE pc.cartridge_id = c.cartridge_id) AS usage"
+                " FROM cartridges c WHERE c.deleted = 0 ORDER BY c.model"
+            )
+            links = self.db.query(
+                "SELECT pc.cartridge_id, inv.value_text AS inventory_no,"
+                " COALESCE(md.value_text, '') AS model,"
+                " COALESCE(nm.value_text, '') AS name"
+                " FROM printer_cartridges pc"
+                " JOIN devices_data d ON d.device_id = pc.device_id"
+                "   AND d.valid_to IS NULL AND d.device_type = 'printer'"
+                " JOIN attr_inv_no inv ON inv.id = d.inventory_no_attr_id"
+                " LEFT JOIN attr_model md ON md.id = d.model_attr_id"
+                " LEFT JOIN attr_name nm ON nm.id = d.name_attr_id"
+                " ORDER BY inv.value_text"
+            )
+        except Exception:  # noqa: BLE001 - старая база без таблицы
+            return []
+        by_cartridge: dict[int, list[dict]] = {}
+        for row in links:
+            by_cartridge.setdefault(int(row["cartridge_id"]), []).append(dict(row))
+        result = []
+        for row in rows:
+            item = dict(row)
+            printers = by_cartridge.get(int(item["cartridge_id"]), [])
+            item["printers"] = printers
+            item["printers_text"] = "; ".join(
+                self.printer_label(printer) for printer in printers
+            )
+            result.append(item)
+        return result
+
+    def _write_cartridge_printers(
+        self,
+        conn,
+        cartridge_id: int,
+        printer_nos: list[str],
+        user: str = "",
+        replace: bool = True,
+    ) -> list[str]:
+        """Записывает связи картриджа с принтерами из справочника."""
+        cleaned: list[str] = []
+        for raw in printer_nos or []:
+            number = str(raw or "").strip().upper()
+            if number and number not in cleaned:
+                cleaned.append(number)
+        targets: list[int] = []
+        for number in cleaned:
+            targets.append(key_device_id(conn, "printer", number))
+        if replace:
+            conn.execute(
+                "DELETE FROM printer_cartridges WHERE cartridge_id = ?",
+                (int(cartridge_id),),
+            )
+        for target in targets:
+            conn.execute(
+                "INSERT OR IGNORE INTO printer_cartridges(device_id,"
+                " cartridge_id, created_at, created_by) VALUES (?,?,?,?)",
+                (target, int(cartridge_id), now_utc(), user or self.user),
+            )
+        return cleaned
+
+    def set_cartridge_printers(
+        self, cartridge_id: int, printer_nos: list[str], user: str = ""
+    ) -> list[str]:
+        """Задаёт принтеры из справочника, к которым подходит картридж."""
+        with self.db.transaction() as conn:
+            row = conn.execute(
+                "SELECT model FROM cartridges"
+                " WHERE cartridge_id = ? AND deleted = 0",
+                (int(cartridge_id),),
+            ).fetchone()
+            if row is None:
+                raise ValidationError("cartridge_model", "Картридж не найден")
+            cleaned = self._write_cartridge_printers(
+                conn, int(cartridge_id), printer_nos, user, replace=True
+            )
+        logger.info(
+            "Картридж %s: привязано принтеров %s",
+            row["model"],
+            len(cleaned),
+        )
+        return cleaned
+
     def add_cartridge(self, model: str, printer_model: str = "",
-                      comment: str = "", user: str = "") -> int:
-        """Добавляет модель картриджа в новую таблицу cartridges."""
+                      comment: str = "", user: str = "",
+                      printers: list[str] | None = None) -> int:
+        """Добавляет модель картриджа и при необходимости привязку принтеров."""
         text = str(model or "").strip()[:100]
         if not text:
             raise ValidationError("cartridge_model", "Укажите модель картриджа")
         with self.db.transaction() as conn:
             row = conn.execute(
-                "SELECT cartridge_id FROM cartridges WHERE model = ?", (text,)
+                "SELECT cartridge_id FROM cartridges"
+                " WHERE model = ? AND deleted = 0 ORDER BY cartridge_id LIMIT 1",
+                (text,),
             ).fetchone()
             if row is not None:
-                return int(row[0])
+                cartridge_id = int(row[0])
+                if printers is not None:
+                    self._write_cartridge_printers(
+                        conn, cartridge_id, printers, user, replace=False
+                    )
+                return cartridge_id
             cursor = conn.execute(
                 "INSERT INTO cartridges(model, printer_model, comment,"
-                " created_at, created_by) VALUES (?,?,?,?,?)",
+                " created_at, created_by, deleted) VALUES (?,?,?,?,?,0)",
                 (
                     text,
                     str(printer_model or "").strip()[:100] or None,
@@ -143,7 +252,56 @@ class MaintenanceService:
                     user or self.user,
                 ),
             )
-            return int(cursor.lastrowid)
+            cartridge_id = int(cursor.lastrowid)
+            if printers is not None:
+                self._write_cartridge_printers(
+                    conn, cartridge_id, printers, user, replace=True
+                )
+            return cartridge_id
+
+    def update_cartridge(self, cartridge_id: int, model: str,
+                         printer_model: str = "", comment: str = "",
+                         user: str = "",
+                         printers: list[str] | None = None) -> bool:
+        """Меняет модель, примечание и привязку принтеров."""
+        text = str(model or "").strip()[:100]
+        if not text:
+            raise ValidationError("cartridge_model", "Укажите модель картриджа")
+        with self.db.transaction() as conn:
+            duplicate = conn.execute(
+                "SELECT cartridge_id FROM cartridges"
+                " WHERE model = ? AND deleted = 0 AND cartridge_id <> ?",
+                (text, int(cartridge_id)),
+            ).fetchone()
+            if duplicate is not None:
+                raise ValidationError("cartridge_model",
+                                      "Такая модель картриджа уже есть")
+            cursor = conn.execute(
+                "UPDATE cartridges SET model = ?, printer_model = ?,"
+                " comment = ? WHERE cartridge_id = ? AND deleted = 0",
+                (
+                    text,
+                    str(printer_model or "").strip()[:100] or None,
+                    str(comment or "").strip()[:300] or None,
+                    int(cartridge_id),
+                ),
+            )
+            updated = (cursor.rowcount or 0) > 0
+            if updated and printers is not None:
+                self._write_cartridge_printers(
+                    conn, int(cartridge_id), printers, user, replace=True
+                )
+            return updated
+
+    def delete_cartridge(self, cartridge_id: int, user: str = "") -> bool:
+        """Мягкое удаление модели картриджа: deleted = 1, строка остаётся."""
+        with self.db.transaction() as conn:
+            cursor = conn.execute(
+                "UPDATE cartridges SET deleted = 1"
+                " WHERE cartridge_id = ? AND deleted = 0",
+                (int(cartridge_id),),
+            )
+            return (cursor.rowcount or 0) > 0
 
     def set_printer_cartridges(self, printer_no: str, models: list[str],
                                user: str = "") -> list[str]:
@@ -158,26 +316,29 @@ class MaintenanceService:
                 cleaned.append(model)
         with self.db.transaction() as conn:
             target = key_device_id(conn, "printer", number)
-            for model in cleaned:
-                conn.execute(
-                    "INSERT OR IGNORE INTO cartridges(model, printer_model,"
-                    " comment, created_at, created_by) VALUES (?,?,?,?,?)",
-                    (model, "", "", now_utc(), user or self.user),
-                )
             conn.execute(
                 "DELETE FROM printer_cartridges WHERE device_id = ?", (target,)
             )
             for model in cleaned:
                 row = conn.execute(
-                    "SELECT cartridge_id FROM cartridges WHERE model = ?",
+                    "SELECT cartridge_id FROM cartridges"
+                    " WHERE model = ? AND deleted = 0"
+                    " ORDER BY cartridge_id LIMIT 1",
                     (model,),
                 ).fetchone()
                 if row is None:
-                    continue
+                    cursor = conn.execute(
+                        "INSERT INTO cartridges(model, printer_model, comment,"
+                        " created_at, created_by, deleted) VALUES (?,?,?,?,?,0)",
+                        (model, "", "", now_utc(), user or self.user),
+                    )
+                    cartridge_id = int(cursor.lastrowid)
+                else:
+                    cartridge_id = int(row[0])
                 conn.execute(
                     "INSERT OR IGNORE INTO printer_cartridges(device_id,"
                     " cartridge_id, created_at, created_by) VALUES (?,?,?,?)",
-                    (target, int(row[0]), now_utc(), user or self.user),
+                    (target, cartridge_id, now_utc(), user or self.user),
                 )
         logger.info(
             "Принтер %s: совместимых картриджей %s", number, len(cleaned)

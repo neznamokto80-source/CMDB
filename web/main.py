@@ -657,9 +657,7 @@ def create_app(path: str | None = None,
         if account is None:
             return _login_redirect()
         text = str(q or "").strip()
-        results = []
-        if text:
-            results = _search(database, account, text)
+        results = _search(database, account, text)
         rows = []
         for item in results:
             rows.append([
@@ -672,8 +670,7 @@ def create_app(path: str | None = None,
         sheet = Table(
             ["Ключ", "Раздел", "Название", "Подробности"], rows,
             foot=f"Найдено: {len(results)}",
-            empty="Наберите строку и нажмите «Найти»." if not text
-            else "Ничего не найдено.",
+            empty="Ничего не найдено.",
         )
         body = (
             "<form method='get' action='/search'><div class='panel'>"
@@ -1873,18 +1870,26 @@ def _password_body(account: dict, error: str = "") -> str:
 
 
 def _search(database, account: dict, text: str) -> list[dict]:
-    """Поиск по технике, пользователям и рабочим местам."""
-    like = f"%{text}%"
+    """Поиск по технике, пользователям и рабочим местам (без учёта регистра)."""
+    query = str(text or "").strip()
+    like = f"%{query.casefold()}%" if query else None
     results: list[dict] = []
     condition, params = scope_sql(database, "computers",
                                   department_scope(account))
-    device_rows = database.query(
+    device_sql = (
         "SELECT inventory_no, device_type, model, name, owner, cabinet,"
         " serial_no FROM devices WHERE valid_to IS NULL" + condition
-        + " AND (inventory_no LIKE ? OR model LIKE ? OR name LIKE ?"
-        " OR serial_no LIKE ? OR owner LIKE ? OR cabinet LIKE ?)"
-        " ORDER BY inventory_no LIMIT 200",
-        tuple(params) + (like, like, like, like, like, like),
+    )
+    device_params: list = list(params)
+    if like is not None:
+        device_sql += (
+            " AND (cf(inventory_no) LIKE ? OR cf(model) LIKE ?"
+            " OR cf(name) LIKE ? OR cf(serial_no) LIKE ?"
+            " OR cf(owner) LIKE ? OR cf(cabinet) LIKE ?)"
+        )
+        device_params.extend([like] * 6)
+    device_rows = database.query(
+        device_sql + " ORDER BY inventory_no LIMIT 200", tuple(device_params)
     )
     for row in device_rows:
         entity = ENTITY_BY_TYPE.get(str(row["device_type"]), "computers")
@@ -1900,12 +1905,19 @@ def _search(database, account: dict, text: str) -> list[dict]:
         })
     user_condition, user_params = scope_sql(database, "users",
                                            department_scope(account))
-    for row in database.query(
+    user_sql = (
         "SELECT login, fio, position, department, cabinet FROM users"
         " WHERE valid_to IS NULL" + user_condition
-        + " AND (login LIKE ? OR fio LIKE ? OR position LIKE ?"
-        " OR department LIKE ?) ORDER BY login LIMIT 200",
-        tuple(user_params) + (like, like, like, like),
+    )
+    user_query_params: list = list(user_params)
+    if like is not None:
+        user_sql += (
+            " AND (cf(login) LIKE ? OR cf(fio) LIKE ? OR cf(position) LIKE ?"
+            " OR cf(department) LIKE ?)"
+        )
+        user_query_params.extend([like] * 4)
+    for row in database.query(
+        user_sql + " ORDER BY login LIMIT 200", tuple(user_query_params)
     ):
         results.append({
             "entity": "users",
@@ -1917,11 +1929,19 @@ def _search(database, account: dict, text: str) -> list[dict]:
                 (row["position"], row["department"], row["cabinet"]) if part
             ),
         })
-    for row in database.query(
+    workplace_sql = (
         "SELECT code, location, user_login FROM workplaces"
-        " WHERE valid_to IS NULL AND (code LIKE ? OR location LIKE ?"
-        " OR user_login LIKE ?) ORDER BY code LIMIT 200",
-        (like, like, like),
+        " WHERE valid_to IS NULL"
+    )
+    workplace_params: list = []
+    if like is not None:
+        workplace_sql += (
+            " AND (cf(code) LIKE ? OR cf(location) LIKE ?"
+            " OR cf(user_login) LIKE ?)"
+        )
+        workplace_params.extend([like] * 3)
+    for row in database.query(
+        workplace_sql + " ORDER BY code LIMIT 200", tuple(workplace_params)
     ):
         results.append({
             "entity": "workplaces",
@@ -1942,11 +1962,23 @@ def _entity_rows(database, account: dict, entity: str,
                                         department_scope(account))
     sql += condition
     params.extend(scope_params)
+    kinds = {item.name: item.kind for item in FIELDS.get(entity, ())}
     for name, text in values.items():
-        if name not in {item.name for item in FIELDS.get(entity, ())}:
+        if name not in kinds:
             continue
-        sql += f" AND IFNULL(CAST({name} AS TEXT), '') LIKE ?"
-        params.append(f"%{text}%")
+        operator, operand = forms.split_filter_operator(text)
+        number = None
+        if kinds[name] in ("int", "float") or operator:
+            try:
+                number = float(operand.replace(",", "."))
+            except ValueError:
+                number = None
+        if number is not None:
+            sql += f" AND CAST({name} AS REAL) {operator or '='} ?"
+            params.append(number)
+        else:
+            sql += f" AND cf(IFNULL(CAST({name} AS TEXT), '')) LIKE ?"
+            params.append(f"%{str(text).casefold()}%")
     sql += f" ORDER BY {forms.key_field(entity)} LIMIT {PAGE_SIZE}"
     return [dict(row) for row in database.query(sql, tuple(params))]
 

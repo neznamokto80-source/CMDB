@@ -31,8 +31,13 @@ logger = logging.getLogger(__name__)
 
 __all__ = [
     "ATTRS",
+    "DICT_MENU_CODES",
+    "DICT_MENU_HIDDEN",
+    "DICT_TITLES",
     "ENTITY_TYPES",
     "FIELD_ATTRS",
+    "attr_column",
+    "resolve_cartridge",
     "applies",
     "attr_table",
     "create_schema",
@@ -86,8 +91,63 @@ ATTRS: dict[str, str] = {
     "profile_url": "Профиль",
     "storage_place": "Место хранения",
     "web_url": "Веб-интерфейс",
-    "cartridge_model": "Картридж",
 }
+
+#: Названия справочников для меню «Справочники» (множественное число).
+DICT_TITLES: dict[str, str] = {
+    "model": "Модели",
+    "inv_no": "Инвентарные номера",
+    "serial": "Серийные номера",
+    "barcode": "Штрихкоды",
+    "ip": "IP-адреса",
+    "mac": "MAC-адреса",
+    "hostname": "Hostname",
+    "imei": "IMEI",
+    "phone_number": "Телефоны",
+    "login": "Логины",
+    "fio": "ФИО",
+    "email": "Почта",
+    "workplace_code": "Коды РМ",
+    "workplace_name": "Наименования РМ",
+    "room": "Помещения",
+    "name": "Названия",
+    "cpu": "Процессоры",
+    "os": "Операционные системы",
+    "position": "Должности",
+    "department": "Подразделения",
+    "ke": "КЕ",
+    "profile_url": "Профили",
+    "storage_place": "Места хранения",
+    "web_url": "Веб-интерфейсы",
+}
+
+#: Атрибуты без отдельного пункта в меню «Справочники».
+#: Логин, ФИО и почта правятся в справочнике «Пользователи»; названия,
+#: инвентарные и серийные номера, штрихкоды, hostname, MAC, IMEI, КЕ,
+#: профили, наименование РМ и веб-интерфейсы — в карточках техники и
+#: пользователей, где они используются. Значения при этом остаются в
+#: своих таблицах `attr_<код>` и подсказываются в формах.
+DICT_MENU_HIDDEN: frozenset[str] = frozenset({
+    "login",
+    "fio",
+    "email",
+    "workplace_name",
+    "name",
+    "inv_no",
+    "serial",
+    "barcode",
+    "hostname",
+    "mac",
+    "imei",
+    "ke",
+    "profile_url",
+    "web_url",
+})
+
+#: Справочники атрибутов, у которых есть пункт в меню «Справочники».
+DICT_MENU_CODES: tuple[str, ...] = tuple(
+    code for code in ATTRS if code not in DICT_MENU_HIDDEN
+)
 
 #: Тип сущности для каждой таблицы учёта.
 ENTITY_TYPE: dict[str, str] = {
@@ -152,7 +212,6 @@ FIELD_ATTRS: dict[str, dict[str, str]] = {
         "web_url": "web_url",
         "cabinet": "room",
         "location": "room",
-        "cartridge_model": "cartridge_model",
         "storage_place": "storage_place",
     },
     "monitors": {
@@ -242,6 +301,36 @@ def attr_table(code: str) -> str:
     if code not in ATTRS:
         raise ValueError(f"Неизвестный атрибут: {code}")
     return f"attr_{code}"
+
+
+def attr_column(code: str) -> str:
+    """Имя колонки-ссылки на значение атрибута в таблице записи."""
+    return _attr_column(code)
+
+
+def resolve_cartridge(
+    conn: sqlite3.Connection,
+    model: str,
+    user: str = "",
+    moment: str | None = None,
+) -> int | None:
+    """Номер активной модели картриджа; новая строка — если её ещё нет."""
+    text = str(model or "").strip()[:100]
+    if not text:
+        return None
+    row = conn.execute(
+        "SELECT cartridge_id FROM cartridges"
+        " WHERE model = ? AND deleted = 0 ORDER BY cartridge_id LIMIT 1",
+        (text,),
+    ).fetchone()
+    if row is not None:
+        return int(row[0])
+    cursor = conn.execute(
+        "INSERT INTO cartridges(model, printer_model, comment, created_at,"
+        " created_by, deleted) VALUES (?, '', '', ?, ?, 0)",
+        (text, moment or now_utc(), user),
+    )
+    return int(cursor.lastrowid)
 
 
 def code_for(entity: str, field: str) -> str | None:
@@ -432,9 +521,23 @@ def sync_entity_values(conn: sqlite3.Connection) -> dict[str, int]:
                     f" GROUP BY {field}"
                 ).fetchall()
                 for value, valid_from, author in rows:
+                    text = str(value).strip()
+                    active = conn.execute(
+                        f"SELECT id FROM {table}"
+                        " WHERE value_text = ? AND valid_to IS NULL",
+                        (text,),
+                    ).fetchone()
+                    if active is None:
+                        # Значение удалено из справочника: не возвращаем его.
+                        closed = conn.execute(
+                            f"SELECT 1 FROM {table} WHERE value_text = ? LIMIT 1",
+                            (text,),
+                        ).fetchone()
+                        if closed is not None:
+                            continue
                     started = str(valid_from or now_utc())
                     attr_id = _value_id(
-                        conn, table, str(value).strip(), started, str(author or "")
+                        conn, table, text, started, str(author or "")
                     )
                     link_value(conn, code, attr_id, entity_type)
                     added += 1
@@ -477,26 +580,8 @@ def sync_legacy_dictionaries(conn: sqlite3.Connection) -> int:
 
 
 def sync_cartridges(conn: sqlite3.Connection) -> int:
-    """Дополняет таблицу cartridges моделями из справочника картриджей."""
-    if not _table_exists(conn, "cartridges"):
-        return 0
-    if not _table_exists(conn, attr_table("cartridge_model")):
-        return 0
-    rows = conn.execute(
-        f"SELECT value_text, MIN(valid_from), MIN(created_by)"
-        f" FROM {attr_table('cartridge_model')}"
-        " WHERE valid_to IS NULL AND length(trim(value_text)) > 0"
-        " GROUP BY value_text"
-    ).fetchall()
-    added = 0
-    for model, valid_from, author in rows:
-        cursor = conn.execute(
-            "INSERT OR IGNORE INTO cartridges(model, printer_model, comment,"
-            " created_at, created_by) VALUES (?, '', '', ?, ?)",
-            (str(model), str(valid_from or now_utc()), str(author or "")),
-        )
-        added += int(cursor.rowcount or 0)
-    return added
+    """Совместимость: картриджи теперь живут только в таблице cartridges."""
+    return 0
 
 
 def ensure_attribute_layer(conn: sqlite3.Connection) -> dict[str, int]:

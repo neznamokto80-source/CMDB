@@ -92,10 +92,11 @@ class LinkRepository:
         params: list = []
         text = (search or "").strip()
         if text:
-            like = f"%{text}%"
+            like = f"%{text.casefold()}%"
             sql += (
-                " AND (e.workplace_code LIKE ? OR e.equipment_no LIKE ?"
-                " OR e.comment LIKE ? OR u.fio LIKE ? OR w.location LIKE ?)"
+                " AND (cf(e.workplace_code) LIKE ? OR cf(e.equipment_no) LIKE ?"
+                " OR cf(e.comment) LIKE ? OR cf(u.fio) LIKE ?"
+                " OR cf(w.location) LIKE ?)"
             )
             params.extend([like] * 5)
         if equipment_type:

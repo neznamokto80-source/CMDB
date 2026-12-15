@@ -69,6 +69,7 @@ class SearchTab(QWidget):
         self.kind_combo = QComboBox(self)
         for value, label in SEARCH_KINDS:
             self.kind_combo.addItem(label, value)
+        self.kind_combo.currentIndexChanged.connect(lambda _index: self.run_search())
         row.addWidget(self.kind_combo)
 
         self.search = SearchLineEdit("Код РМ, инвентарный номер, ФИО, модель, IP…", 400)
@@ -98,20 +99,22 @@ class SearchTab(QWidget):
         self.view.doubleClicked.connect(self._open_selected)
         root.addWidget(self.view, 1)
 
-        self.hint = QLabel("Введите запрос: поиск идёт по всем актуальным записям.")
+        self.hint = QLabel(
+            "Показаны все записи выбранного раздела. Введите запрос, чтобы "
+            "сузить список: регистр не важен."
+        )
         self.hint.setObjectName("hint")
         root.addWidget(self.hint)
+        # Сразу показываем все записи выбранного раздела (по умолчанию «Все»).
+        from PyQt5.QtCore import QTimer
+        QTimer.singleShot(0, self.run_search)
 
     # ------------------------------------------------------------------ #
     #  Поиск
     # ------------------------------------------------------------------ #
     def run_search(self) -> None:
-        """Запускает поиск в фоновом потоке."""
+        """Запускает поиск в фоновом потоке (пустой запрос — все записи)."""
         text = self.search.text().strip()
-        if not text:
-            self.model.set_rows([])
-            self.hint.setText("Введите запрос.")
-            return
         if self._task is not None:
             return  # предыдущий запрос ещё выполняется
 
@@ -133,7 +136,12 @@ class SearchTab(QWidget):
         self.search_button.setEnabled(True)
         self.model.set_rows(list(rows or []))
         fit_columns(self.view)
-        self.hint.setText(f"Найдено записей: {self.model.rowCount()}")
+        text = self.search.text().strip()
+        self.hint.setText(
+            f"Найдено записей: {self.model.rowCount()}"
+            if text
+            else f"Показаны все записи раздела: {self.model.rowCount()}"
+        )
 
     def _on_failed(self, message: str) -> None:
         """Ошибка поиска: показываем и разблокируем кнопку."""

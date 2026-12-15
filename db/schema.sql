@@ -99,7 +99,7 @@ CREATE TABLE IF NOT EXISTS devices_data (
     location_attr_id INTEGER,
     web_url_attr_id INTEGER,
     page_count    INTEGER,
-    cartridge_model_attr_id INTEGER,
+    cartridge_id  INTEGER,
     diagonal      REAL,
     phone_number_attr_id INTEGER,
     imei_attr_id  INTEGER,
@@ -261,11 +261,12 @@ CREATE INDEX IF NOT EXISTS ix_service_jobs_device
 -- замена картриджа пишется в журнал обслуживания с моделью и датой.
 CREATE TABLE IF NOT EXISTS cartridges (
     cartridge_id  INTEGER PRIMARY KEY AUTOINCREMENT,
-    model         TEXT NOT NULL UNIQUE,
+    model         TEXT NOT NULL,
     printer_model TEXT,
     comment       TEXT,
     created_at    TEXT NOT NULL DEFAULT '',
-    created_by    TEXT
+    created_by    TEXT,
+    deleted       INTEGER NOT NULL DEFAULT 0
 );
 
 -- 14b. Совместимые картриджи конкретного принтера ----------------------
@@ -336,6 +337,21 @@ CREATE TABLE IF NOT EXISTS filter_state (
     updated_at  TEXT NOT NULL,
     PRIMARY KEY (entity, login)
 );
+
+-- 17c. Сохранённые условия поиска ----------------------------------------
+-- Именованные наборы условий привязаны к логину: у каждого пользователя свои.
+CREATE TABLE IF NOT EXISTS saved_filters (
+    filter_id   INTEGER PRIMARY KEY AUTOINCREMENT,
+    entity      TEXT NOT NULL,
+    login       TEXT NOT NULL,
+    name        TEXT NOT NULL,
+    values_json TEXT NOT NULL DEFAULT '{}',
+    created_at  TEXT NOT NULL,
+    updated_at  TEXT NOT NULL,
+    UNIQUE (entity, login, name)
+);
+CREATE INDEX IF NOT EXISTS ix_saved_filters_owner
+    ON saved_filters(entity, login);
 
 -- ============================================================
 -- 18. Нормализованный слой атрибутов

@@ -132,7 +132,14 @@ def options_for(database, entity: str, item: Field,
     if item.source == "rooms":
         return [(room, room) for room in _rooms(database)]
     if item.source == "cartridges":
-        values = _distinct(database, "cartridges", "model")
+        try:
+            rows = database.query(
+                "SELECT model FROM cartridges WHERE deleted = 0"
+                " AND TRIM(model) <> '' ORDER BY model"
+            )
+            values = [str(row["model"]) for row in rows]
+        except Exception:  # noqa: BLE001 - старая база без таблицы
+            values = []
         values += [v for v in _distinct(database, view_name(entity),
                                          item.name)
                    if v not in values]
@@ -230,6 +237,15 @@ def _combo(choice: Choice, text: str) -> str:
     )
 
 
+def split_filter_operator(text: str) -> tuple[str, str]:
+    """Отделяет оператор сравнения от значения: «>5000» → (>, 5000)."""
+    value = str(text or "").strip()
+    for operator in (">=", "<=", ">", "<", "="):
+        if value.startswith(operator):
+            return operator, value[len(operator):].strip()
+    return "", value
+
+
 def filter_html(action: str, choices: list[Choice], values: dict,
                 hidden: dict | None = None, key: str = "") -> str:
     """Карточка фильтров: поля со списками и кнопки.
@@ -240,10 +256,27 @@ def filter_html(action: str, choices: list[Choice], values: dict,
     inputs = []
     for choice in choices:
         text = str(values.get(choice.name) or "")
+        operator_html = ""
+        if choice.kind in ("int", "float"):
+            operator, text = split_filter_operator(text)
+            operator = operator or "="
+            options = "".join(
+                f"<option value='{esc(code)}'"
+                f"{' selected' if code == operator else ''}>{esc(label)}</option>"
+                for code, label in (
+                    ("=", "="), (">", "больше"), ("<", "меньше"),
+                    (">=", "≥"), ("<=", "≤"),
+                )
+            )
+            operator_html = (
+                f"<select name='op_{esc(choice.name)}'"
+                " title='Условие сравнения числа'>" + options + "</select>"
+            )
         inputs.append(
             "<div>"
             f"<label for='{_input_id(choice.name)}'>{esc(choice.label)}</label>"
-            f"{_combo(choice, text)}"
+            f"<div class='filter-line'>{operator_html}"
+            f"{_combo(choice, text)}</div>"
             "</div>"
         )
     extra = "".join(
@@ -339,13 +372,21 @@ def parse_form(form, fields: list[Choice]) -> dict:
 
 
 def filter_values(query) -> dict[str, str]:
-    """Значения фильтров из строки запроса: f_поле=значение."""
+    """Значения фильтров из строки запроса: f_поле=значение (и оператор)."""
     result = {}
     for name in query.keys():
-        if name.startswith("f_"):
-            value = str(query.get(name) or "").strip()
-            if value:
-                result[name[2:]] = value
+        if not name.startswith("f_"):
+            continue
+        field = name[2:]
+        value = str(query.get(name) or "").strip()
+        if not value:
+            continue
+        operator = str(query.get(f"op_{field}") or "").strip()
+        if operator and operator != "=" and not value.startswith(operator):
+            value = f"{operator}{value}"
+        elif operator == "=":
+            _op, value = split_filter_operator(value)
+        result[field] = value
     return result
 
 

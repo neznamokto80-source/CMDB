@@ -41,7 +41,9 @@ from ui.dialogs.reminder_dialog import ReminderDialog
 from ui.dialogs.web_server_dialog import WebServerDialog
 from ui.tabs.assignments_tab import AssignmentsTab
 from ui.tabs.audit_tab import AuditTab
+from ui.tabs.cartridges_tab import CartridgesTab
 from ui.tabs.computers_tab import ComputersTab
+from ui.tabs.dictionary_tab import DictionaryTab
 from ui.tabs.laptops_tab import LaptopsTab
 from ui.tabs.inventory_tab import InventoryTab
 from ui.tabs.links_tab import LinksTab
@@ -55,10 +57,10 @@ from ui.tabs.settings_tab import SettingsTab
 from ui.tabs.software_tab import SoftwareTab
 from ui.tabs.statuses_tab import StatusesTab
 from ui.tabs.users_tab import UsersTab
-from ui.tabs.values_tab import ValuesTab
 from ui.tabs.workplaces_tab import WorkplacesTab
 from ui.themes import DEFAULT_THEME, THEMES
 from ui.widgets.status_bar import AppStatusBar
+from db.attrs import ATTRS, DICT_MENU_CODES, DICT_TITLES
 from utils.export import ExportUnavailable, default_name, export_workbook
 from utils.fields import ENTITY_LABELS_PLURAL, FIELDS
 from utils.paths import app_dir
@@ -169,7 +171,13 @@ class MainWindow(QMainWindow):
         self.statuses_tab = StatusesTab(self.services, self.config, self)
         self.audit_tab = AuditTab(self.services, self.config, self)
         self.quality_tab = QualityTab(self.services, self.config, self)
-        self.values_tab = ValuesTab(self.services, self.config, self)
+        self.cartridges_tab = CartridgesTab(self.services, self.config, self)
+        # Свой раздел-справочник для значений, которые не правятся в
+        # карточках пользователей и техники (модели, помещения, ОС…).
+        self.dictionary_tabs = [
+            DictionaryTab(self.services, code, self.config, self)
+            for code in DICT_MENU_CODES
+        ]
         self.inventory_tab = InventoryTab(self.services, self.config, self)
         self.reports_tab = ReportsTab(self.services, self.config, self)
         self.software_tab = SoftwareTab(self.services, self.config, self)
@@ -192,20 +200,25 @@ class MainWindow(QMainWindow):
         sections = (
             (self.search_tab, "Поиск"),
             (self.workplaces_tab, "Рабочие места"),
-            (self.computers_tab, "ПК"),
-            (self.laptops_tab, "Ноутбуки"),
-            (self.printers_tab, "Принтеры"),
-            (self.monitors_tab, "Мониторы"),
-            (self.phones_tab, "Телефоны"),
             (self.assignments_tab, "Выдача"),
             (self.links_tab, "Размещение"),
             (self.inventory_tab, "Инвентаризация"),
             (self.reports_tab, "Отчёты"),
         )
-        reference_sections = (
+        # Все справочники, включая виды техники, картриджи и значения атрибутов.
+        reference_sections: list[tuple[QWidget, str]] = [
             (self.users_tab, "Пользователи"),
             (self.statuses_tab, "Статусы"),
-            (self.values_tab, "Значения"),
+            (self.cartridges_tab, "Картриджи"),
+            (self.computers_tab, "ПК"),
+            (self.laptops_tab, "Ноутбуки"),
+            (self.printers_tab, "Принтеры"),
+            (self.monitors_tab, "Мониторы"),
+            (self.phones_tab, "Телефоны"),
+        ]
+        reference_sections.extend(
+            (tab, DICT_TITLES.get(tab.code, ATTRS.get(tab.code, tab.code)))
+            for tab in self.dictionary_tabs
         )
         last_sections = (
             (self.software_tab, "Программы и лицензии"),
@@ -252,7 +265,9 @@ class MainWindow(QMainWindow):
 
         self.search_tab.openRequested.connect(self.open_record)
         self.quality_tab.openRequested.connect(self.open_record)
-        self.values_tab.recordsChanged.connect(self._on_values_changed)
+        self.cartridges_tab.recordsChanged.connect(self._on_values_changed)
+        for tab in self.dictionary_tabs:
+            tab.recordsChanged.connect(self._on_values_changed)
 
     def _build_menu(self) -> None:
         menu_bar = self.menuBar()
@@ -504,7 +519,9 @@ class MainWindow(QMainWindow):
         self.statuses_tab.refresh()
         self.audit_tab.refresh()
         self.quality_tab.refresh()
-        self.values_tab.refresh()
+        self.cartridges_tab.refresh()
+        for tab in self.dictionary_tabs:
+            tab.refresh()
         self.inventory_tab.refresh()
         self.reports_tab.refresh()
         self.settings_tab.refresh()
@@ -605,7 +622,12 @@ class MainWindow(QMainWindow):
         software_role = getattr(self.software_tab, "apply_role", None)
         if callable(software_role):
             software_role()
-        for widget in (self.statuses_tab, self.values_tab, self.settings_tab):
+        for widget in (
+            self.statuses_tab,
+            self.cartridges_tab,
+            *self.dictionary_tabs,
+            self.settings_tab,
+        ):
             index = self.stack.indexOf(widget)
             item = self._nav_items.get(index)
             if item is not None:

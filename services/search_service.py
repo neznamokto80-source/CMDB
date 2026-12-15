@@ -70,11 +70,13 @@ class SearchService:
         self.assignments = UserEquipmentRepository(database)
 
     def search(self, text: str, kind: str = "all", limit: int = 500) -> list[dict]:
-        """Ищет подстроку во всех значимых полях выбранных сущностей."""
+        """Ищет подстроку без учёта регистра во всех полях раздела.
+
+        Пустой запрос — показываются все записи выбранного раздела (или всех
+        разделов, если выбран «Все»).
+        """
         query = (text or "").strip()
-        if not query:
-            return []
-        like = f"%{query}%"
+        like = f"%{query.casefold()}%" if query else None
         results: list[dict] = []
 
         if kind in ("all", "workplaces"):
@@ -85,27 +87,35 @@ class SearchService:
             if kind in ("all", entity):
                 results.extend(self._devices(entity, label, fields, like, limit))
         if kind in ("all", "placements"):
-            results.extend(self._placements(query, limit))
+            results.extend(self._placements(like, limit))
         if kind in ("all", "assignments"):
-            results.extend(self._assignments(query, limit))
+            results.extend(self._assignments(like, limit))
 
         logger.info("Поиск «%s» (%s): найдено %s", query, kind, len(results))
         return results[:limit]
 
     # --- частные выборки ---------------------------------------------
-    def _workplaces(self, like: str, limit: int) -> list[dict]:
-        rows = self.db.query(
+    def _workplaces(self, like: str | None, limit: int) -> list[dict]:
+        sql = (
             "SELECT w.code, w.location, w.user_login, w.status, u.fio,"
             " (SELECT GROUP_CONCAT(e.equipment_no, ', ')"
             "   FROM workplace_equipment e"
             "   WHERE e.workplace_code = w.code AND e.valid_to IS NULL) AS devices"
             " FROM workplaces w"
             " LEFT JOIN users u ON u.login = w.user_login AND u.valid_to IS NULL"
-            " WHERE w.valid_to IS NULL AND (w.code LIKE ? OR w.location LIKE ?"
-            "   OR w.user_login LIKE ? OR u.fio LIKE ? OR devices LIKE ?)"
-            " ORDER BY w.code LIMIT ?",
-            (like, like, like, like, like, int(limit)),
+            " WHERE w.valid_to IS NULL"
         )
+        params: list = []
+        if like is not None:
+            sql += (
+                " AND (cf(w.code) LIKE ? OR cf(w.location) LIKE ?"
+                " OR cf(w.user_login) LIKE ? OR cf(u.fio) LIKE ?"
+                " OR cf(devices) LIKE ?)"
+            )
+            params.extend([like] * 5)
+        sql += " ORDER BY w.code LIMIT ?"
+        params.append(int(limit))
+        rows = self.db.query(sql, params)
         return [
             {
                 "kind": "Рабочее место",
@@ -117,14 +127,22 @@ class SearchService:
             for row in rows
         ]
 
-    def _users(self, like: str, limit: int) -> list[dict]:
-        rows = self.db.query(
+    def _users(self, like: str | None, limit: int) -> list[dict]:
+        sql = (
             "SELECT login, fio, position, department, phone, email"
-            " FROM users WHERE valid_to IS NULL AND (login LIKE ? OR fio LIKE ?"
-            "   OR position LIKE ? OR department LIKE ? OR phone LIKE ? OR email LIKE ?)"
-            " ORDER BY login LIMIT ?",
-            (like, like, like, like, like, like, int(limit)),
+            " FROM users WHERE valid_to IS NULL"
         )
+        params: list = []
+        if like is not None:
+            sql += (
+                " AND (cf(login) LIKE ? OR cf(fio) LIKE ?"
+                " OR cf(position) LIKE ? OR cf(department) LIKE ?"
+                " OR cf(phone) LIKE ? OR cf(email) LIKE ?)"
+            )
+            params.extend([like] * 6)
+        sql += " ORDER BY login LIMIT ?"
+        params.append(int(limit))
+        rows = self.db.query(sql, params)
         return [
             {
                 "kind": "Пользователь",
@@ -142,13 +160,18 @@ class SearchService:
         ]
 
     def _devices(self, entity: str, label: str, fields: tuple[str, ...],
-                 like: str, limit: int) -> list[dict]:
-        conditions = " OR ".join(f"{name} LIKE ?" for name in fields)
-        rows = self.db.query(
-            f"SELECT * FROM {entity} WHERE valid_to IS NULL AND ({conditions})"
-            " ORDER BY inventory_no LIMIT ?",
-            tuple([like] * len(fields)) + (int(limit),),
-        )
+                 like: str | None, limit: int) -> list[dict]:
+        sql = f"SELECT * FROM {entity} WHERE valid_to IS NULL"
+        params: list = []
+        if like is not None:
+            conditions = " OR ".join(
+                f"cf({name}) LIKE ?" for name in fields
+            )
+            sql += f" AND ({conditions})"
+            params.extend([like] * len(fields))
+        sql += " ORDER BY inventory_no LIMIT ?"
+        params.append(int(limit))
+        rows = self.db.query(sql, params)
         result = []
         for row in rows:
             keys = set(row.keys())
@@ -184,8 +207,10 @@ class SearchService:
             })
         return result
 
-    def _placements(self, query: str, limit: int) -> list[dict]:
-        rows = self.links.list_active(search=query, limit=limit)
+    def _placements(self, query: str | None, limit: int) -> list[dict]:
+        rows = self.links.list_active(
+            search="" if query is None else str(query), limit=limit
+        )
         return [
             {
                 "kind": "Размещение",
@@ -198,8 +223,10 @@ class SearchService:
             for row in rows
         ]
 
-    def _assignments(self, query: str, limit: int) -> list[dict]:
-        rows = self.assignments.list_active(search=query, limit=limit)
+    def _assignments(self, query: str | None, limit: int) -> list[dict]:
+        rows = self.assignments.list_active(
+            search="" if query is None else str(query), limit=limit
+        )
         return [
             {
                 "kind": "Выдача",

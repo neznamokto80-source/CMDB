@@ -62,6 +62,7 @@ REQUIRED_TABLES = (
     "license_devices",
     "cartridges",
     "printer_cartridges",
+    "saved_filters",
 )
 REQUIRED_VIEWS = (
     "computers",
@@ -168,6 +169,10 @@ def connect(
         check_same_thread=True,
     )
     conn.row_factory = sqlite3.Row
+    # Регистр без учёта языка: LIKE в SQLite не знает кириллицу.
+    conn.create_function(
+        "cf", 1, lambda value: "" if value is None else str(value).casefold()
+    )
     # На сетевой шаре WAL не используется: журнал в файле, а не в памяти.
     conn.execute(f"PRAGMA journal_mode={journal_mode}")
     conn.execute("PRAGMA synchronous=NORMAL" if journal_mode == "WAL" else "PRAGMA synchronous=FULL")

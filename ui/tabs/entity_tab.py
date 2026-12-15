@@ -460,11 +460,13 @@ class EntityTab(QWidget):
             self.add_button.setToolTip("Роль «Просмотр»: действия недоступны")
 
     def _saved_filters(self) -> list[dict]:
-        """Сохранённые условия этого раздела."""
-        if self.config is None:
+        """Сохранённые условия этого раздела текущего пользователя."""
+        try:
+            return self.services.saved_filters.list(
+                self.ENTITY, self.services.user
+            )
+        except Exception:  # noqa: BLE001 - сохранённые условия не ломают раздел
             return []
-        items = self.config.value("saved_filters", self.ENTITY, []) or []
-        return [item for item in items if isinstance(item, dict) and item.get("name")]
 
     def _build_filters_menu(self) -> QMenu:
         """Меню сохранённых условий."""
@@ -488,11 +490,42 @@ class EntityTab(QWidget):
                 lambda _checked=False, data=values: self._apply_saved_filter(data)
             )
         menu.addSeparator()
+        remove = menu.addAction("Удалить сохранённые условия…")
+        remove.setMenu(self._build_delete_filters_menu(menu))
         clear = menu.addAction("Сбросить условия")
         clear.triggered.connect(self.filters.reset)
 
+    def _build_delete_filters_menu(self, parent: QMenu) -> QMenu:
+        """Подменю удаления сохранённых наборов."""
+        menu = QMenu("Удалить сохранённые условия…", parent)
+        menu.aboutToShow.connect(lambda: self._fill_delete_filters_menu(menu))
+        return menu
+
+    def _fill_delete_filters_menu(self, menu: QMenu) -> None:
+        menu.clear()
+        items = self._saved_filters()
+        if not items:
+            action = menu.addAction("Сохранённых условий нет")
+            action.setEnabled(False)
+            return
+        for item in items:
+            name = str(item["name"])
+            action = menu.addAction(name)
+            action.triggered.connect(
+                lambda _checked=False, title=name: self._delete_saved_filter(title)
+            )
+
+    def _delete_saved_filter(self, name: str) -> None:
+        """Удаляет сохранённый набор условий текущего пользователя."""
+        try:
+            self.services.saved_filters.delete(
+                self.ENTITY, self.services.user, name
+            )
+        except Exception as exc:  # noqa: BLE001
+            QMessageBox.warning(self, "Условия", f"Не удалось удалить:\n{exc}")
+
     def save_filter(self) -> None:
-        """Сохраняет текущие условия под именем."""
+        """Сохраняет текущие условия под именем для текущего пользователя."""
         values = self.filters.values()
         if not values:
             QMessageBox.information(
@@ -505,14 +538,11 @@ class EntityTab(QWidget):
         name = str(name or "").strip()
         if not ok or not name:
             return
-        if self.config is None:
-            return
-        items = [item for item in self._saved_filters() if item.get("name") != name]
-        items.append({"name": name, "values": values})
-        self.config.set("saved_filters", self.ENTITY, items)
         try:
-            self.config.save()
-        except OSError as exc:
+            self.services.saved_filters.save(
+                self.ENTITY, self.services.user, name, values
+            )
+        except Exception as exc:  # noqa: BLE001
             QMessageBox.warning(self, "Условия", f"Не удалось сохранить:\n{exc}")
             return
         QMessageBox.information(self, "Условия", f"Условия «{name}» сохранены.")

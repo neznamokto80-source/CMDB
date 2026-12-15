@@ -78,6 +78,7 @@ class FilterPanel(QGroupBox):
         self.fields = tuple(fields)
         self.options_provider = options_provider
         self.combos: dict[str, QComboBox] = {}
+        self.operators: dict[str, QComboBox] = {}
         self._last: dict[str, str] = {}
 
         self._timer = QTimer(self)
@@ -145,7 +146,28 @@ class FilterPanel(QGroupBox):
             combo.activated.connect(lambda _index: self._on_choice())
             self.combos[field.name] = combo
             grid.addWidget(label, row, pair * 2)
-            grid.addWidget(combo, row, pair * 2 + 1)
+            if field.kind in ("int", "float"):
+                holder = QWidget(self)
+                line = QHBoxLayout(holder)
+                line.setContentsMargins(0, 0, 0, 0)
+                line.setSpacing(4)
+                operator = QComboBox(holder)
+                operator.setMinimumWidth(64)
+                operator.setToolTip("Условие сравнения числа")
+                for code, text in (
+                    ("=", "="),
+                    (">", "больше"),
+                    ("<", "меньше"),
+                    (">=", "≥"),
+                    ("<=", "≤"),
+                ):
+                    operator.addItem(text, code)
+                line.addWidget(operator)
+                line.addWidget(combo, 1)
+                self.operators[field.name] = operator
+                grid.addWidget(holder, row, pair * 2 + 1)
+            else:
+                grid.addWidget(combo, row, pair * 2 + 1)
 
         body.addLayout(grid)
 
@@ -245,13 +267,23 @@ class FilterPanel(QGroupBox):
         return text
 
     def values(self) -> dict[str, str]:
-        """Выбранные значения по полям: {поле: значение}."""
+        """Выбранные значения по полям: {поле: значение}.
+
+        У числовых полей перед значением ставится выбранный оператор:
+        «>5000», «<1000». Равенство «=» не пишется: значение хранится как есть.
+        """
         result: dict[str, str] = {}
         for field in self.fields:
             combo = self.combos[field.name]
             value = self._resolve(field, combo.currentText().strip())
-            if value:
-                result[field.name] = value
+            if not value:
+                continue
+            operator = self.operators.get(field.name)
+            if operator is not None:
+                code = str(operator.currentData() or "=")
+                if code and code != "=":
+                    value = f"{code}{value}"
+            result[field.name] = value
         return result
 
     def reset(self) -> None:
@@ -267,6 +299,11 @@ class FilterPanel(QGroupBox):
             if edit is not None:
                 edit.blockSignals(False)
             combo.blockSignals(False)
+            operator = self.operators.get(field.name)
+            if operator is not None:
+                operator.blockSignals(True)
+                operator.setCurrentIndex(0)
+                operator.blockSignals(False)
         self._last = {}
         self.filtersChanged.emit()
 
@@ -276,6 +313,18 @@ class FilterPanel(QGroupBox):
         for field in self.fields:
             combo = self.combos[field.name]
             value = str(values.get(field.name) or "")
+            operator = self.operators.get(field.name)
+            if operator is not None:
+                code = "="
+                for candidate in (">=", "<=", ">", "<", "="):
+                    if value.startswith(candidate):
+                        code = candidate
+                        value = value[len(candidate):].strip()
+                        break
+                operator.blockSignals(True)
+                index = operator.findData(code)
+                operator.setCurrentIndex(index if index >= 0 else 0)
+                operator.blockSignals(False)
             edit = combo.lineEdit()
             combo.blockSignals(True)
             if edit is not None:

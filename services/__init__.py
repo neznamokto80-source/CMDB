@@ -9,6 +9,7 @@ from __future__ import annotations
 from db.connection import Database
 from repositories.audit import AuditRepository
 from repositories.filter_state import FilterStateRepository
+from repositories.saved_filters import SavedFilterRepository
 from services.assignment_service import AssignmentService
 from services.attachment_service import AttachmentService
 from services.audit_export import AuditExportService
@@ -88,6 +89,8 @@ class AppServices:
         self.audit = AuditRepository(database)
         # Последние условия фильтра: раздел + логин, общие для программы и веба.
         self.filter_state = FilterStateRepository(database)
+        # Сохранённые пользователем условия поиска.
+        self.saved_filters = SavedFilterRepository(database)
         self.consistency = ConsistencyService(database)
         self.kit = KitService(database, self.user)
         self.quality = QualityService(database)

@@ -29,6 +29,9 @@
 для сброса забытого пароля у учётной записи.
 Версия 20 — совместимые картриджи принтера (таблица printer_cartridges) и
 настройка «разрешён сброс пароля администратором» у учётной записи.
+Версия 21 — убрана таблица attr_cartridge_model: принтер ссылается на
+модель картриджа из cartridges; у картриджей мягкое удаление, появилась
+таблица сохранённых условий поиска saved_filters (по пользователю).
 
 Каждый шаг — либо SQL-текст, либо функция(conn). Функции нужны там, где
 решение зависит от состояния БД: добавить колонку только при её отсутствии,
@@ -42,7 +45,7 @@ from typing import Callable
 
 logger = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 20
+SCHEMA_VERSION = 21
 
 
 def current_version(conn: sqlite3.Connection) -> int:
@@ -678,6 +681,29 @@ def _ids_by_key(
     return {str(value): int(mid) for value, mid in conn.execute(sql, params)}
 
 
+def _legacy_cartridge_id(
+    conn: sqlite3.Connection, model: str, author: str, moment: str
+) -> int | None:
+    """Модель картриджа старой базы → номер в таблице cartridges."""
+    text = str(model or "").strip()[:100]
+    if not text:
+        return None
+    row = conn.execute(
+        "SELECT cartridge_id FROM cartridges"
+        " WHERE model = ? AND deleted = 0 ORDER BY cartridge_id LIMIT 1",
+        (text,),
+    ).fetchone()
+    if row is not None:
+        return int(row[0])
+    cursor = conn.execute(
+        "INSERT INTO cartridges(model, printer_model, comment, created_at,"
+        " created_by, deleted) VALUES (?, '', 'Перенесено из старой базы',"
+        " ?, ?, 0)",
+        (text, moment, author),
+    )
+    return int(cursor.lastrowid)
+
+
 def _convert_rows(
     conn: sqlite3.Connection,
     entity: str,
@@ -733,6 +759,14 @@ def _convert_rows(
                 values.append(
                     resolve_value(conn, attr_map[name], note, type_code,
                                   author, made)
+                    if note else None
+                )
+            elif name == "cartridge_model" and entity == "printers":
+                # Старый текст картриджа принтера — сразу в cartridges.
+                note = str(text or "").strip()
+                columns.append("cartridge_id")
+                values.append(
+                    _legacy_cartridge_id(conn, note, author, made)
                     if note else None
                 )
             elif name in data:
@@ -1160,7 +1194,9 @@ def _migrate_v19(conn: sqlite3.Connection) -> None:
             " created_at, created_by)"
             " SELECT value_text, '', 'Перенесено из справочника',"
             " COALESCE(valid_from, ''), COALESCE(created_by, '')"
-            " FROM attr_cartridge_model WHERE valid_to IS NULL"
+            " FROM attr_cartridge_model a WHERE valid_to IS NULL"
+            " AND NOT EXISTS (SELECT 1 FROM cartridges c"
+            "   WHERE c.model = a.value_text)"
         )
     logger.info("Миграция v19: картриджи, обслуживание и ключевое слово")
 
@@ -1201,6 +1237,8 @@ def _migrate_v20(conn: sqlite3.Connection) -> None:
             "   ON car.id = d.cartridge_model_attr_id"
             " WHERE d.device_type = 'printer' AND d.valid_to IS NULL"
             "   AND length(trim(car.value_text)) > 0"
+            "   AND NOT EXISTS (SELECT 1 FROM cartridges c"
+            "     WHERE c.model = car.value_text)"
         )
         conn.execute(
             "INSERT OR IGNORE INTO printer_cartridges(device_id, cartridge_id,"
@@ -1229,6 +1267,134 @@ def _migrate_v20(conn: sqlite3.Connection) -> None:
     logger.info("Миграция v20: совместимые картриджи и сброс пароля")
 
 
+#: Версия 21: картриджи без attr_cartridge_model и сохранённые фильтры.
+_SCHEMA_V21_CARTRIDGES = """
+CREATE TABLE IF NOT EXISTS cartridges (
+    cartridge_id  INTEGER PRIMARY KEY AUTOINCREMENT,
+    model         TEXT NOT NULL,
+    printer_model TEXT,
+    comment       TEXT,
+    created_at    TEXT NOT NULL DEFAULT '',
+    created_by    TEXT,
+    deleted       INTEGER NOT NULL DEFAULT 0
+);
+"""
+
+_SCHEMA_V21_SAVED_FILTERS = """
+CREATE TABLE IF NOT EXISTS saved_filters (
+    filter_id   INTEGER PRIMARY KEY AUTOINCREMENT,
+    entity      TEXT NOT NULL,
+    login       TEXT NOT NULL,
+    name        TEXT NOT NULL,
+    values_json TEXT NOT NULL DEFAULT '{}',
+    created_at  TEXT NOT NULL,
+    updated_at  TEXT NOT NULL,
+    UNIQUE (entity, login, name)
+);
+CREATE INDEX IF NOT EXISTS ix_saved_filters_owner
+    ON saved_filters(entity, login);
+"""
+
+
+def _migrate_v21(conn: sqlite3.Connection) -> None:
+    """Удаляет attr_cartridge_model, привязывает принтер к cartridges.
+
+    Данные справочника картриджей переносятся в таблицу cartridges, ссылки
+    принтеров — в devices_data.cartridge_id и printer_cartridges. Удалённые
+    картриджи получают пометку deleted = 1 и не показываются в интерфейсе.
+    """
+    cart_sql = _table_sql(conn, "cartridges").upper()
+    cart_columns = _columns(conn, "cartridges")
+    if not cart_sql:
+        conn.executescript(_SCHEMA_V21_CARTRIDGES)
+    elif "DELETED" not in cart_columns or "UNIQUE" in cart_sql:
+        # Старая таблица имела UNIQUE(model) и не знала про удаление.
+        conn.executescript(
+            """
+            ALTER TABLE cartridges RENAME TO cartridges_old_v21;
+            CREATE TABLE cartridges (
+                cartridge_id  INTEGER PRIMARY KEY AUTOINCREMENT,
+                model         TEXT NOT NULL,
+                printer_model TEXT,
+                comment       TEXT,
+                created_at    TEXT NOT NULL DEFAULT '',
+                created_by    TEXT,
+                deleted       INTEGER NOT NULL DEFAULT 0
+            );
+            INSERT INTO cartridges(cartridge_id, model, printer_model,
+                                   comment, created_at, created_by, deleted)
+                SELECT cartridge_id, model, printer_model, comment,
+                       COALESCE(created_at, ''), created_by, 0
+                FROM cartridges_old_v21
+                WHERE cartridge_id IN (
+                    SELECT MIN(cartridge_id) FROM cartridges_old_v21
+                    GROUP BY model)
+                ORDER BY cartridge_id;
+            DROP TABLE cartridges_old_v21;
+            """
+        )
+    conn.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS ux_cartridges_model_current"
+        " ON cartridges(model) WHERE deleted = 0"
+    )
+
+    # Модели из старого справочника атрибутов переносим в cartridges.
+    if _table_exists(conn, "attr_cartridge_model"):
+        conn.execute(
+            "INSERT INTO cartridges(model, printer_model, comment, created_at,"
+            " created_by, deleted)"
+            " SELECT a.value_text, '', 'Перенесено из справочника',"
+            " COALESCE(MIN(a.valid_from), ''), COALESCE(MIN(a.created_by), ''), 0"
+            " FROM attr_cartridge_model a"
+            " WHERE length(trim(a.value_text)) > 0"
+            "   AND NOT EXISTS (SELECT 1 FROM cartridges c"
+            "     WHERE c.model = a.value_text AND c.deleted = 0)"
+            " GROUP BY a.value_text"
+        )
+
+    dev_columns = _columns(conn, "devices_data")
+    if "cartridge_id" not in dev_columns:
+        conn.execute("ALTER TABLE devices_data ADD COLUMN cartridge_id INTEGER")
+    if "cartridge_model_attr_id" in dev_columns and _table_exists(
+        conn, "attr_cartridge_model"
+    ):
+        conn.execute(
+            "UPDATE devices_data SET cartridge_id = ("
+            "  SELECT c.cartridge_id FROM attr_cartridge_model a"
+            "  JOIN cartridges c ON c.model = a.value_text AND c.deleted = 0"
+            "  WHERE a.id = devices_data.cartridge_model_attr_id"
+            "  ORDER BY c.cartridge_id LIMIT 1)"
+            " WHERE cartridge_id IS NULL"
+            "   AND cartridge_model_attr_id IS NOT NULL"
+        )
+
+    if _table_exists(conn, "printer_cartridges"):
+        conn.execute(
+            "INSERT OR IGNORE INTO printer_cartridges(device_id, cartridge_id,"
+            " created_at, created_by)"
+            " SELECT d.device_id, d.cartridge_id, COALESCE(d.valid_from, ''),"
+            " COALESCE(d.created_by, '')"
+            " FROM devices_data d"
+            " WHERE d.device_type = 'printer' AND d.valid_to IS NULL"
+            "   AND d.cartridge_id IS NOT NULL"
+        )
+
+    if "cartridge_model_attr_id" in dev_columns:
+        conn.execute(
+            "ALTER TABLE devices_data DROP COLUMN cartridge_model_attr_id"
+        )
+    if _table_exists(conn, "attr_cartridge_model"):
+        conn.execute("DROP TABLE attr_cartridge_model")
+    conn.execute(
+        "DELETE FROM attr_applies WHERE attr_table = 'attr_cartridge_model'"
+    )
+    conn.execute(
+        "DELETE FROM attr_registry WHERE attr_table = 'attr_cartridge_model'"
+    )
+    conn.executescript(_SCHEMA_V21_SAVED_FILTERS)
+    logger.info("Миграция v21: картриджи привязаны к cartridges, слой атрибутов очищен")
+
+
 MIGRATIONS: dict[int, str | Callable[[sqlite3.Connection], None]] = {
     2: _migrate_v2,
     3: _SCHEMA_V3_STATUSES,
@@ -1249,6 +1415,7 @@ MIGRATIONS: dict[int, str | Callable[[sqlite3.Connection], None]] = {
     18: _migrate_v18,
     19: _migrate_v19,
     20: _migrate_v20,
+    21: _migrate_v21,
 }
 
 

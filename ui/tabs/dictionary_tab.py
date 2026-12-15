@@ -1,0 +1,268 @@
+"""Вкладка справочника атрибута: значения, применимость и число записей.
+
+Одна вкладка открывается на один код атрибута (модели, кабинет, КЕ…).
+Значение можно добавить, изменить и удалить. Удаление мягкое: строка
+закрывается, остаётся в истории и не показывается в интерфейсе. Новое
+значение с тем же текстом получает новый номер.
+"""
+from __future__ import annotations
+
+from PyQt5.QtCore import Qt, pyqtSignal
+from PyQt5.QtWidgets import (
+    QAbstractItemView,
+    QCheckBox,
+    QDialog,
+    QDialogButtonBox,
+    QFormLayout,
+    QGridLayout,
+    QHBoxLayout,
+    QHeaderView,
+    QLabel,
+    QLineEdit,
+    QMessageBox,
+    QPushButton,
+    QTableWidget,
+    QTableWidgetItem,
+    QVBoxLayout,
+    QWidget,
+)
+
+from db.attrs import ATTRS, DICT_TITLES, ENTITY_TYPES
+from ui.tablefit import fit_columns
+from utils.errors import CmdbError
+
+#: Подписи типов для колонки «Применимо к».
+TYPE_LABELS = dict(ENTITY_TYPES)
+
+
+class DictionaryValueDialog(QDialog):
+    """Добавление и изменение значения справочника."""
+
+    def __init__(self, services, code: str, item: dict | None = None,
+                 parent=None):
+        super().__init__(parent)
+        self.services = services
+        self.code = code
+        self.item = item
+        title = DICT_TITLES.get(code, ATTRS.get(code, code))
+        self.setWindowTitle(
+            f"Изменение значения: {title}" if item else f"Новое значение: {title}"
+        )
+        self.setMinimumWidth(420)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(16, 16, 16, 16)
+        layout.setSpacing(10)
+
+        form = QFormLayout()
+        self.value_edit = QLineEdit(self)
+        self.value_edit.setPlaceholderText("Значение")
+        if item is not None:
+            self.value_edit.setText(str(item.get("value") or ""))
+        form.addRow("Значение *", self.value_edit)
+        layout.addLayout(form)
+
+        label = QLabel("Применимо к типам:")
+        layout.addWidget(label)
+        self._boxes: dict[str, QCheckBox] = {}
+        grid = QGridLayout()
+        selected = (
+            list(item.get("applies") or [])
+            if item is not None
+            else self.services.values_dict.default_applies(code)
+        )
+        for index, (entity_type, title_text) in enumerate(ENTITY_TYPES):
+            box = QCheckBox(title_text, self)
+            box.setChecked(entity_type in selected)
+            self._boxes[entity_type] = box
+            grid.addWidget(box, index // 3, index % 3)
+        layout.addLayout(grid)
+
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.Ok | QDialogButtonBox.Cancel, self
+        )
+        buttons.button(QDialogButtonBox.Ok).setText("Сохранить")
+        buttons.button(QDialogButtonBox.Ok).setObjectName("primary")
+        buttons.button(QDialogButtonBox.Cancel).setText("Отмена")
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+    def values(self) -> tuple[str, list[str]]:
+        """Введённый текст и отмеченные типы сущностей."""
+        text = self.value_edit.text().strip()
+        applies = [
+            code for code, box in self._boxes.items() if box.isChecked()
+        ]
+        return text, applies
+
+    def accept(self) -> None:  # noqa: D401 - имя из Qt
+        text, applies = self.values()
+        if not text:
+            QMessageBox.information(self, "Справочник", "Укажите значение.")
+            return
+        try:
+            if self.item is not None:
+                self.services.values_dict.update_code(
+                    self.code, int(self.item["value_id"]), text, applies
+                )
+            else:
+                self.services.values_dict.add_code(self.code, text, applies)
+        except CmdbError as exc:
+            QMessageBox.warning(self, "Справочник", str(exc))
+            return
+        QDialog.accept(self)
+
+
+class DictionaryTab(QWidget):
+    """Значения одного справочника атрибута."""
+
+    recordsChanged = pyqtSignal()
+
+    def __init__(self, services, code: str, config=None, parent=None):
+        super().__init__(parent)
+        self.services = services
+        self.code = code
+        self.config = config
+        self.items: list[dict] = []
+        self._build_ui()
+        self.refresh()
+
+    def _build_ui(self) -> None:
+        root = QVBoxLayout(self)
+        root.setContentsMargins(12, 12, 12, 12)
+        root.setSpacing(10)
+
+        self.title_label = QLabel(
+            f"Справочник: {DICT_TITLES.get(self.code, ATTRS.get(self.code, self.code))}"
+        )
+        self.title_label.setObjectName("section_title")
+        root.addWidget(self.title_label)
+
+        hint = QLabel(
+            "Значения подсказываются в формах и фильтрах. Удаление только "
+            "помечает значение удалённым в базе: в интерфейсе оно пропадает, "
+            "а новое значение с тем же текстом получит новый номер."
+        )
+        hint.setObjectName("hint")
+        hint.setWordWrap(True)
+        root.addWidget(hint)
+
+        actions = QHBoxLayout()
+        self.add_button = QPushButton("Добавить")
+        self.add_button.setObjectName("primary")
+        self.add_button.clicked.connect(self.open_create)
+        self.edit_button = QPushButton("Изменить")
+        self.edit_button.setObjectName("secondary")
+        self.edit_button.clicked.connect(self.open_edit)
+        self.delete_button = QPushButton("Удалить")
+        self.delete_button.setObjectName("danger")
+        self.delete_button.clicked.connect(self.open_delete)
+        refresh = QPushButton("Обновить")
+        refresh.setObjectName("secondary")
+        refresh.clicked.connect(self.refresh)
+        for button in (
+            self.add_button, self.edit_button, self.delete_button, refresh
+        ):
+            actions.addWidget(button)
+        actions.addStretch(1)
+        root.addLayout(actions)
+
+        self.table = QTableWidget(0, 3, self)
+        self.table.setHorizontalHeaderLabels(
+            ["Значение", "Применимо к", "Записей"]
+        )
+        self.table.setAlternatingRowColors(True)
+        self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.table.setSelectionMode(QAbstractItemView.SingleSelection)
+        self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.table.verticalHeader().setVisible(False)
+        self.table.horizontalHeader().setStretchLastSection(True)
+        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.Interactive)
+        self.table.doubleClicked.connect(lambda _index: self.open_edit())
+        root.addWidget(self.table, 1)
+
+        self.hint = QLabel("")
+        self.hint.setObjectName("hint")
+        root.addWidget(self.hint)
+
+    def refresh(self) -> None:
+        """Перечитывает значения справочника."""
+        try:
+            self.items = self.services.values_dict.items_by_code(self.code)
+        except Exception as exc:  # noqa: BLE001 - раздел не должен падать
+            self.items = []
+            self.hint.setText(f"Не удалось прочитать справочник: {exc}")
+            return
+        self.table.setRowCount(len(self.items))
+        for row, item in enumerate(self.items):
+            cells = (
+                str(item["value"]),
+                str(item.get("applies_text") or ""),
+                str(item["total"]),
+            )
+            for column, text in enumerate(cells):
+                cell = QTableWidgetItem(text)
+                if column == 0:
+                    cell.setData(Qt.UserRole, item)
+                if column == 2:
+                    cell.setTextAlignment(int(Qt.AlignRight | Qt.AlignVCenter))
+                self.table.setItem(row, column, cell)
+        fit_columns(self.table)
+        self.hint.setText(f"Значений в справочнике: {len(self.items)}.")
+
+    def selected_item(self) -> dict | None:
+        rows = self.table.selectionModel().selectedRows()
+        if not rows:
+            return None
+        cell = self.table.item(rows[0].row(), 0)
+        return cell.data(Qt.UserRole) if cell is not None else None
+
+    def _require_item(self) -> dict | None:
+        item = self.selected_item()
+        if item is None:
+            QMessageBox.information(
+                self, "Справочник", "Выберите значение в таблице."
+            )
+        return item
+
+    def open_create(self) -> None:
+        """Добавляет значение в справочник."""
+        if DictionaryValueDialog(self.services, self.code, None, self).exec_() == QDialog.Accepted:
+            self.refresh()
+            self.recordsChanged.emit()
+
+    def open_edit(self) -> None:
+        """Меняет текст и применимость значения."""
+        item = self._require_item()
+        if item is None:
+            return
+        if DictionaryValueDialog(self.services, self.code, item, self).exec_() == QDialog.Accepted:
+            self.refresh()
+            self.recordsChanged.emit()
+
+    def open_delete(self) -> None:
+        """Мягко удаляет значение: пометка в базе, не физическое удаление."""
+        item = self._require_item()
+        if item is None:
+            return
+        answer = QMessageBox.question(
+            self,
+            "Удалить значение",
+            f"Удалить значение «{item['value']}» из справочника?\n\n"
+            "Запись останется в базе помеченной как удалённая и не будет "
+            "показываться в интерфейсе.",
+        )
+        if answer != QMessageBox.Yes:
+            return
+        try:
+            self.services.values_dict.delete_code_by_id(
+                self.code, int(item["value_id"])
+            )
+        except CmdbError as exc:
+            QMessageBox.warning(self, "Справочник", str(exc))
+            return
+        self.refresh()
+        self.recordsChanged.emit()
+
+
+__all__ = ["DictionaryTab", "DictionaryValueDialog"]

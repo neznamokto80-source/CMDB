@@ -23,6 +23,7 @@ from db.attrs import (
     ENTITY_TYPE,
     FIELD_ATTRS,
     REF_FIELDS,
+    resolve_cartridge,
     resolve_value,
     store_record,
 )
@@ -267,6 +268,41 @@ class VersionedRepository:
         )
         return [dict(row) for row in rows]
 
+    def _filter_condition(
+        self, name: str, value: str, field: Field | None = None
+    ) -> tuple[str, list] | None:
+        """Условие фильтра по полю: текст — без учёта регистра, число — как число.
+
+        Для числового поля можно задать оператор прямо в значении: «>5000»,
+        «<1000», «>=10», «<=20», «=16». Без оператора — равно.
+        """
+        text = str(value or "").strip()
+        if not text:
+            return None
+        operand = text
+        operator = ""
+        for candidate in (">=", "<=", ">", "<", "="):
+            if text.startswith(candidate):
+                operator = candidate
+                operand = text[len(candidate):].strip()
+                break
+        numeric = bool(field is not None and field.kind in ("int", "float"))
+        if numeric or operator:
+            try:
+                number = float(operand.replace(",", "."))
+            except ValueError:
+                number = None
+            if number is not None:
+                sql_op = operator or "="
+                return (
+                    f"CAST({name} AS REAL) {sql_op} ?",
+                    [number],
+                )
+        return (
+            f"cf(CAST({name} AS TEXT)) LIKE ?",
+            [f"%{text.casefold()}%"],
+        )
+
     def list_current(
         self,
         search: str = "",
@@ -279,15 +315,18 @@ class VersionedRepository:
         filters — значения отдельных полей: {поле: значение}. Каждое условие
         сужает выборку (И): выбрали модель, затем процессор — в списке
         остаются только записи с обоими значениями. Неизвестное поле из
-        фильтра игнорируется.
+        фильтра игнорируется. Поиск и текстовые фильтры не зависят от
+        регистра, в том числе для кириллицы.
         """
         extra, params = self._type_filter()
         sql = f"SELECT * FROM {self.table} WHERE valid_to IS NULL" + extra
 
         text = (search or "").strip()
         if text:
-            like = f"%{text}%"
-            conditions = " OR ".join(f"{name} LIKE ?" for name in self.columns)
+            like = f"%{text.casefold()}%"
+            conditions = " OR ".join(
+                f"cf(CAST({name} AS TEXT)) LIKE ?" for name in self.columns
+            )
             sql += f" AND ({conditions})"
             params.extend([like] * len(self.columns))
 
@@ -296,11 +335,14 @@ class VersionedRepository:
             params.append(status)
 
         for name, value in (filters or {}).items():
-            text = str(value or "").strip()
-            if not text or name not in self.columns:
+            if name not in self.columns:
                 continue
-            sql += f" AND CAST({name} AS TEXT) LIKE ?"
-            params.append(f"%{text}%")
+            condition = self._filter_condition(name, value, self._fields.get(name))
+            if condition is None:
+                continue
+            clause, values = condition
+            sql += f" AND {clause}"
+            params.extend(values)
 
         sql += f" ORDER BY {self.key_field}"
         if limit:
@@ -350,11 +392,14 @@ class VersionedRepository:
         if extra:
             conditions.append(extra.replace(" AND ", ""))
         for name, value in (filters or {}).items():
-            text = str(value or "").strip()
-            if not text or name not in self.columns or name == column:
+            if name not in self.columns or name == column:
                 continue
-            conditions.append(f"CAST({name} AS TEXT) LIKE ?")
-            params.append(f"%{text}%")
+            condition = self._filter_condition(name, value, self._fields.get(name))
+            if condition is None:
+                continue
+            clause, values = condition
+            conditions.append(clause)
+            params.extend(values)
         params.append(int(limit))
         rows = self.db.query(
             f"SELECT {column} AS value, COUNT(*) AS total FROM {self.table}"
@@ -576,6 +621,13 @@ class VersionedRepository:
                 )
                 columns.append(f"{name}_attr_id")
                 params.append(value)
+            elif self.entity == "printers" and name == "cartridge_model":
+                # Картридж принтера хранится ссылкой на таблицу cartridges.
+                text = "" if raw is None else str(raw).strip()
+                columns.append("cartridge_id")
+                params.append(
+                    resolve_cartridge(conn, text, user, moment) if text else None
+                )
             else:
                 columns.append(name)
                 params.append(raw)

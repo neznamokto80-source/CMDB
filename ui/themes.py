@@ -71,7 +71,8 @@ QLineEdit, QComboBox, QDateEdit, QDateTimeEdit { background-color: #313244; colo
 QLineEdit:focus, QComboBox:focus, QDateEdit:focus, QDateTimeEdit:focus { border-color: #89b4fa; }
 QLineEdit:disabled, QComboBox:disabled { background-color: #181825; color: #6c7086; }
 QLineEdit[readOnly="true"] { background-color: #181825; color: #9399b2; }
-QComboBox::drop-down { border: none; width: 26px; }
+QComboBox::drop-down { border: none; width: 26px; background: transparent; }
+QComboBox::down-arrow { image: url(__ARROW__); width: 12px; height: 8px; }
 QComboBox QAbstractItemView { background-color: #313244; color: #cdd6f4; border: 1px solid #45475a;
     selection-background-color: #45475a; padding: 2px; }
 
@@ -206,7 +207,8 @@ QLineEdit, QComboBox, QDateEdit, QDateTimeEdit { background-color: #ffffff; colo
 QLineEdit:focus, QComboBox:focus, QDateEdit:focus, QDateTimeEdit:focus { border-color: #1e66f5; }
 QLineEdit:disabled, QComboBox:disabled { background-color: #eff1f5; color: #9ca0b0; }
 QLineEdit[readOnly="true"] { background-color: #f4f5f7; color: #7c7f93; }
-QComboBox::drop-down { border: none; width: 26px; }
+QComboBox::drop-down { border: none; width: 26px; background: transparent; }
+QComboBox::down-arrow { image: url(__ARROW__); width: 12px; height: 8px; }
 QComboBox QAbstractItemView { background-color: #ffffff; color: #4c4f69; border: 1px solid #ccd0da;
     selection-background-color: #e6e9ef; padding: 2px; }
 
@@ -295,6 +297,19 @@ QMessageBox { background-color: #eff1f5; }
 QMessageBox QLabel { color: #4c4f69; }
 QToolTip { background-color: #ffffff; color: #4c4f69; border: 1px solid #ccd0da; padding: 4px; }
 """
+
+# Путь к стрелке выпадающего списка: абсолютный, чтобы работал и в EXE.
+from utils.paths import resource_path  # noqa: E402
+
+
+def _arrow_url(name: str) -> str:
+    """Путь к картинке стрелки для QSS (пустая строка, если файла нет)."""
+    path = resource_path("assets", name)
+    return path.as_posix() if path.exists() else ""
+
+
+DARK_THEME = DARK_THEME.replace("__ARROW__", _arrow_url("arrow_down_light.png"))
+LIGHT_THEME = LIGHT_THEME.replace("__ARROW__", _arrow_url("arrow_down_dark.png"))
 
 # Готовые таблицы стилей: имя темы → QSS.
 THEMES = {

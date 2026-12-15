@@ -81,7 +81,7 @@ CREATE VIEW devices AS
            d.manufacture_date, d.inventory_date, ke.value_text AS ke,
            d.decommissioned_on, loc.value_text AS location,
            web.value_text AS web_url, d.page_count,
-           car.value_text AS cartridge_model, d.diagonal,
+           car.model AS cartridge_model, d.diagonal,
            phn.value_text AS phone_number, im.value_text AS imei,
            d.warranty_until, st.value_text AS storage_place,
            ru.login AS reserved_for,
@@ -106,7 +106,7 @@ CREATE VIEW devices AS
     LEFT JOIN attr_ke ke ON ke.id = d.ke_attr_id
     LEFT JOIN attr_room loc ON loc.id = d.location_attr_id
     LEFT JOIN attr_web_url web ON web.id = d.web_url_attr_id
-    LEFT JOIN attr_cartridge_model car ON car.id = d.cartridge_model_attr_id
+    LEFT JOIN cartridges car ON car.cartridge_id = d.cartridge_id
     LEFT JOIN attr_phone_number phn ON phn.id = d.phone_number_attr_id
     LEFT JOIN attr_imei im ON im.id = d.imei_attr_id
     LEFT JOIN attr_storage_place st ON st.id = d.storage_place_attr_id
@@ -185,7 +185,8 @@ CREATE VIEW v_printer_cartridges AS
     LEFT JOIN devices_data d
            ON d.device_id = pc.device_id AND d.valid_to IS NULL
     LEFT JOIN attr_inv_no inv ON inv.id = d.inventory_no_attr_id
-    LEFT JOIN cartridges c ON c.cartridge_id = pc.cartridge_id;
+    LEFT JOIN cartridges c ON c.cartridge_id = pc.cartridge_id
+         AND c.deleted = 0;
 
 CREATE VIEW inventory_checks AS
     SELECT c.check_id, c.session_id, c.device_id,
