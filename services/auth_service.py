@@ -572,9 +572,12 @@ class AuthService:
             )
         stored = str(row.get("reset_keyword_hash") or "")
         if not stored:
+            # Ответ и учёт попытки те же, что у неверного слова: наличие
+            # логина по ответу не определить.
+            self._register_failure(row, address,
+                                   reason="неверное ключевое слово сброса")
             raise ValidationError(
-                "reset_keyword",
-                "Ключевое слово не задано. Обратитесь к администратору.",
+                "reset_keyword", "Неверный логин или ключевое слово"
             )
         if self.is_locked(row):
             self.attempts.add(text_login, address, "locked",

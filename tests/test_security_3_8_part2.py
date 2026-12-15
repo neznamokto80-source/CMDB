@@ -120,6 +120,21 @@ def test_keyword_reset_forbids_recent_passwords(database):
     assert auth.authenticate("ivan", "Third-Pass-2026!") is not None
 
 
+def test_keyword_reset_message_does_not_reveal_login(database):
+    """Ответ при отсутствии ключевого слова не отличается от неверного входа."""
+    auth = AuthService(database, iterations=1000)
+    auth.add("ivan", OLD_PASSWORD, "editor")
+    with pytest.raises(ValidationError) as missing:
+        auth.reset_password_by_keyword("nobody", "word123", NEW_PASSWORD)
+    with pytest.raises(ValidationError) as no_keyword:
+        auth.reset_password_by_keyword("ivan", "word123", NEW_PASSWORD)
+    assert str(missing.value) == str(no_keyword.value)
+    assert "Ключевое слово не задано" not in str(no_keyword.value)
+    assert "Неверный логин или ключевое слово" in str(no_keyword.value)
+    assert int(auth.row_of("ivan")["failed_count"]) == 1
+    assert auth.authenticate("ivan", OLD_PASSWORD) is not None
+
+
 def test_wrong_keyword_locks_account_after_five_attempts(database):
     """Неверное ключевое слово считается как неверный пароль: блокировка."""
     auth = AuthService(database, iterations=1000)
