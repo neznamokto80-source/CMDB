@@ -151,6 +151,17 @@ def test_search_requires_query(services):
     assert services.search.search("  ") == []
 
 
+def test_broken_control_characters_are_rejected(services):
+    """Нуль-байт и другие управляющие символы не попадают в поля записи."""
+    with pytest.raises(ValidationError):
+        services.computers.create({
+            "inventory_no": "INV-CTRL-1",
+            "model": "Bad\x00Model",
+            "status": "active",
+        }, "tester")
+    assert services.computers.get_current("INV-CTRL-1") is None
+
+
 def test_consistency_report_is_clean_after_attach(services):
     """После корректной привязки нарушений нет."""
     make_workplace(services)
