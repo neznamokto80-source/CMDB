@@ -60,13 +60,21 @@ class AttributeValueRepository:
     #  Чтение
     # ------------------------------------------------------------------ #
     def list_values(self, entity: str, field: str) -> list[str]:
-        """Значения атрибута, применимые к типу сущности."""
+        """Значения атрибута, применимые к типу сущности.
+
+        У полей без общего справочника (числа, даты, комментарии, ссылки)
+        списка значений нет — это не ошибка.
+        """
+        code = code_for(str(entity), str(field))
+        if not code:
+            return []
         try:
-            code = self._code(entity, field)
             entity_type = ENTITY_TYPE.get(str(entity), "")
             return values_for(self.db.connection(), code, entity_type)
         except Exception as exc:  # noqa: BLE001 - справочник не должен ломать форму
-            logger.warning("Справочник %s.%s не прочитан: %s", entity, field, exc)
+            logger.debug(
+                "Справочник %s.%s не прочитан: %s", entity, field, exc
+            )
             return []
 
     def list_all(self) -> list[dict]:
