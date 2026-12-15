@@ -81,7 +81,74 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         metavar="N",
         help="создать N демонстрационных рабочих мест (например, 500)",
     )
-    return parser.parse_args(argv)
+    # Внутренний режим: собранный EXE запускает веб-сервер сам, без окна.
+    parser.add_argument(
+        "--serve-web",
+        action="store_true",
+        help="запустить веб-сервер без окна (внутренний режим)",
+    )
+    parser.add_argument(
+        "--host",
+        metavar="HOST",
+        help="адрес веб-сервера (для --serve-web)",
+    )
+    parser.add_argument(
+        "--port",
+        type=int,
+        metavar="PORT",
+        help="порт веб-сервера (для --serve-web)",
+    )
+    parser.add_argument(
+        "--ssl-certfile",
+        metavar="FILE",
+        default="",
+        help="сертификат TLS для веб-сервера",
+    )
+    parser.add_argument(
+        "--ssl-keyfile",
+        metavar="FILE",
+        default="",
+        help="ключ TLS для веб-сервера",
+    )
+    args = parser.parse_args(argv)
+    if args.serve_web:
+        if not args.host or not str(args.host).strip():
+            parser.error("--serve-web требует --host")
+        if args.port is None:
+            parser.error("--serve-web требует --port")
+        if not 1 <= args.port <= 65535:
+            parser.error("--port должен быть числом от 1 до 65535")
+        if bool(args.ssl_certfile) != bool(args.ssl_keyfile):
+            parser.error("--ssl-certfile и --ssl-keyfile задаются вместе")
+    return args
+
+
+def serve_web(args: argparse.Namespace) -> int:
+    """Внутренний режим: запускает uvicorn с приложением web.main:app.
+
+    Так собранный EXE запускает веб-версию: sys.executable — это сам
+    CMDB.exe, поэтому `-m uvicorn` не подходит.
+    """
+    import uvicorn
+
+    from utils.config import load_config
+    from web.main import app as web_app
+    from web.security import load_settings
+
+    # Ключ и настройки читаются так же, как при `python -m uvicorn`.
+    try:
+        load_settings(load_config())
+    except Exception as exc:  # noqa: BLE001 - причина важнее типа
+        print(f"Веб-сервер не запущен: {exc}", file=sys.stderr)
+        return 2
+    options: dict = {}
+    if args.ssl_certfile:
+        options["ssl_certfile"] = args.ssl_certfile
+    if args.ssl_keyfile:
+        options["ssl_keyfile"] = args.ssl_keyfile
+    print(f"Веб-сервер CMDB: {args.host}:{args.port}")
+    uvicorn.run(web_app, host=args.host, port=int(args.port), **options)
+    return 0
 
 
 def install_excepthook() -> None:
@@ -154,6 +221,10 @@ def show_startup_error(exc: BaseException) -> None:
 def main(argv: list[str] | None = None) -> int:
     """Запуск приложения. Возвращает код выхода."""
     args = parse_args(argv if argv is not None else sys.argv[1:])
+
+    # Внутренний режим веб-сервера: без окна, конфига приложения и Qt.
+    if args.serve_web:
+        return serve_web(args)
 
     # Конфиг читаем до логирования: из него берётся каталог журналов.
     try:
