@@ -135,6 +135,27 @@ def test_keyword_reset_message_does_not_reveal_login(database):
     assert auth.authenticate("ivan", OLD_PASSWORD) is not None
 
 
+def test_concurrent_wrong_keywords_lock_account(database):
+    """Одновременные неверные слова не теряют попытки и блокируют вход."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    auth = AuthService(database, iterations=1000)
+    auth.add("ivan", OLD_PASSWORD, "editor", reset_keyword="word123")
+
+    def attempt(_index: int) -> None:
+        try:
+            auth.reset_password_by_keyword("ivan", "wrong", NEW_PASSWORD)
+        except ValidationError:
+            pass
+        finally:
+            database.close()
+
+    with ThreadPoolExecutor(max_workers=10) as pool:
+        list(pool.map(attempt, range(10)))
+    row = auth.row_of("ivan")
+    assert auth.is_locked(row) is True
+
+
 def test_wrong_keyword_locks_account_after_five_attempts(database):
     """Неверное ключевое слово считается как неверный пароль: блокировка."""
     auth = AuthService(database, iterations=1000)

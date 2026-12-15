@@ -255,14 +255,32 @@ class AuthService:
         """Считает неудачу и блокирует после пятой."""
         login = str(row["login"])
         self.attempts.add(login, address, "fail", reason)
-        count = int(row.get("failed_count") or 0) + 1
-        if count >= MAX_FAILED_ATTEMPTS:
-            until = (datetime.now(timezone.utc) + timedelta(minutes=LOCK_MINUTES))
-            self.db.execute(
-                "UPDATE app_users SET failed_count = 0, locked_until = ?"
+        # Счётчик увеличивается атомарно в транзакции: одновременные
+        # попытки не должны терять неудачи и обходить блокировку.
+        locked = False
+        count = 0
+        with self.db.transaction() as conn:
+            conn.execute(
+                "UPDATE app_users SET failed_count = IFNULL(failed_count, 0) + 1"
                 " WHERE id = ?",
-                (until.strftime("%Y-%m-%dT%H:%M:%S.%fZ"), int(row["id"])),
+                (int(row["id"]),),
             )
+            current = conn.execute(
+                "SELECT failed_count FROM app_users WHERE id = ?",
+                (int(row["id"]),),
+            ).fetchone()
+            count = int(current["failed_count"]) if current else 0
+            if count >= MAX_FAILED_ATTEMPTS:
+                until = (datetime.now(timezone.utc)
+                         + timedelta(minutes=LOCK_MINUTES))
+                conn.execute(
+                    "UPDATE app_users SET failed_count = 0, locked_until = ?"
+                    " WHERE id = ?",
+                    (until.strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
+                     int(row["id"])),
+                )
+                locked = True
+        if locked:
             self.events.add(
                 EVENT_LOCKED, actor="system", target=login, address=address,
                 details=f"неудачных попыток: {count}, "
@@ -272,10 +290,6 @@ class AuthService:
             logger.warning("Учётная запись %s заблокирована на %s минут",
                            login, LOCK_MINUTES)
             return
-        self.db.execute(
-            "UPDATE app_users SET failed_count = ? WHERE id = ?",
-            (count, int(row["id"])),
-        )
         self.events.add(
             EVENT_LOGIN_FAILED, actor=login, target=login, address=address,
             details=f"{reason}, попытка {count} из {MAX_FAILED_ATTEMPTS}",
