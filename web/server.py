@@ -126,7 +126,10 @@ class WebServerController:
             return app_dir() / "data" / "cmdb.db"
 
     def url(self, host: str | None = None, port: int | None = None) -> str:
-        return normalize_url(host or self.host, port or self.port)
+        address = normalize_url(host or self.host, port or self.port)
+        if self.cert_file():
+            return address.replace("http://", "https://", 1)
+        return address
 
     # ------------------------------------------------------------------ #
     #  Состояние
@@ -149,7 +152,8 @@ class WebServerController:
     def local_status(self) -> dict:
         """Работает ли сервер на этом компьютере."""
         address = self.url()
-        answer = _http_json(address + "/health", timeout=2.5)
+        token = str(self._saved().get("token") or self.token)
+        answer = _http_json(address + "/health", token=token, timeout=2.5)
         owned = self.process is not None and self.process.poll() is None
         return {
             "running": bool(answer.get("ok")),
@@ -182,6 +186,13 @@ class WebServerController:
         status = self.local_status()
         if status["running"]:
             return {"ok": True, "message": f"Сервер уже работает: {status['url']}"}
+        if not self.cert_file() or not self.key_file():
+            return {
+                "ok": False,
+                "message": "HTTPS не настроен: задайте web.ssl_certfile и "
+                           "web.ssl_keyfile в config.json. Без HTTPS сервер "
+                           "не обслуживает запросы.",
+            }
 
         env = os.environ.copy()
         env["CMDB_WEB_DB"] = str(self.db_path)
@@ -220,7 +231,8 @@ class WebServerController:
             if self.process.poll() is not None:
                 return {"ok": False, "message":
                         "Сервер завершился. Причина в logs/web_server.log"}
-            answer = _http_json(self.url() + "/health", timeout=1.5)
+            answer = _http_json(self.url() + "/health", token=self.token,
+                                timeout=1.5)
             if answer.get("ok"):
                 return {"ok": True, "message": f"Сервер запущен: {self.url()}"}
             time.sleep(0.6)

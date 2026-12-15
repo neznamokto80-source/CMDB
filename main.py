@@ -13,6 +13,7 @@ import logging
 import sys
 import threading
 import traceback
+from pathlib import Path
 
 from PyQt5.QtCore import QTimer
 from PyQt5.QtWidgets import QApplication, QDialog, QMessageBox
@@ -199,12 +200,17 @@ def main(argv: list[str] | None = None) -> int:
         style.set_app_icon(app)
         style.apply_theme(app, config.theme)
 
-        # Права папок: без записи в папку базы работа невозможна.
+        # Права папок: база, программа, конфиг и ключ копий.
+        key_setting = str(config.value("security", "backup_key_file", "") or "")
+        key_path = (Path(key_setting) if key_setting
+                    else config.db_path.parent / "backup.key")
         folders = check_folders(
             app_dir(), config.db_path,
             require_readonly_app=bool(
                 config.value("security", "require_readonly_app_dir", False)
             ),
+            config_path=config.path,
+            key_path=key_path,
         )
         if not folders["ok"]:
             logger.error("Права папок не подходят: %s", folders["problems"])

@@ -7,6 +7,8 @@
     stats             показать счётчики актуальных записей
     check             проверить согласованность данных
     export ТАБЛИЦА    выгрузить текущие записи в CSV
+    backup            создать копию базы и вложений (для планировщика)
+    unlock ЛОГИН      снять блокировку учётной записи
 """
 from __future__ import annotations
 
@@ -17,6 +19,8 @@ from pathlib import Path
 
 from db.connection import Database, ensure_database
 from services import AppServices
+from services.auth_service import AuthService
+from services.backup_service import BackupService
 from services.consistency_service import ConsistencyService
 from utils.config import load_config
 from utils.demo import seed_demo
@@ -107,6 +111,55 @@ def cmd_export(database: Database, args) -> int:
     return 0
 
 
+def _flag(value, default: bool = True) -> bool:
+    """Флаг из config.json: bool или строка."""
+    if isinstance(value, bool):
+        return value
+    if value is None:
+        return default
+    return str(value).strip().lower() in ("1", "true", "yes", "да", "on")
+
+
+def _backup_service(config, database: Database) -> BackupService:
+    """Копии с настройками из config.json."""
+    key_setting = str(config.value("security", "backup_key_file", "") or "")
+    return BackupService(
+        database,
+        folder=config.backup_dir / "archives",
+        keep_daily=int(config.value("security", "backup_keep_daily", 30) or 30),
+        keep_update=int(config.value("security", "backup_keep_update", 5) or 5),
+        encrypt=_flag(config.value("security", "backup_encrypt", True)),
+        encryption=str(config.value(
+            "security", "backup_encryption", "aes"
+        ) or "aes"),
+        key_file=Path(key_setting) if key_setting else None,
+    )
+
+
+def cmd_backup(database: Database, args) -> int:
+    """Создаёт копию базы и вложений: для внешнего планировщика."""
+    config = load_config()
+    service = _backup_service(config, database)
+    kind = str(getattr(args, "kind", "daily") or "daily")
+    result = service.create(kind)
+    print(f"Копия создана: {result['path']} "
+          f"(шифрование: {result.get('encryption', 'none')})")
+    return 0
+
+
+def cmd_unlock(database: Database, args) -> int:
+    """Снимает блокировку учётной записи из командной строки."""
+    auth = AuthService(database)
+    result = auth.unlock_login(str(args.login), actor="cli")
+    print(f"Блокировка снята: {result['login']} ({result['role']})")
+    if result["only_admin"]:
+        print(
+            "Внимание: это единственный администратор. "
+            "Проверьте, кто пытался войти, и смените пароль."
+        )
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     """Парсер команд консольного режима."""
     parser = argparse.ArgumentParser(prog="cmdb-cli", description="CMDB: консольные операции")
@@ -123,6 +176,16 @@ def build_parser() -> argparse.ArgumentParser:
     export = subparsers.add_parser("export", help="выгрузить текущие записи в CSV")
     export.add_argument("entity", choices=EXPORT_ENTITIES)
     export.add_argument("--out", help="путь к файлу CSV")
+
+    backup = subparsers.add_parser(
+        "backup", help="создать копию базы и вложений"
+    )
+    backup.add_argument("--kind", choices=("daily", "update"), default="daily")
+
+    unlock = subparsers.add_parser(
+        "unlock", help="снять блокировку учётной записи"
+    )
+    unlock.add_argument("login", help="логин учётной записи")
     return parser
 
 
@@ -144,6 +207,8 @@ def main(argv: list[str] | None = None) -> int:
         "stats": cmd_stats,
         "check": cmd_check,
         "export": cmd_export,
+        "backup": cmd_backup,
+        "unlock": cmd_unlock,
     }
     handler = handlers[args.command]
     try:

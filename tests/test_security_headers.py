@@ -22,7 +22,7 @@ SECRET = "test-secret-key-0123456789"
 PASSWORD = "Chief-Pass-2026!"
 
 
-def _client(tmp_path, base_url: str = "http://testserver") -> TestClient:
+def _client(tmp_path, base_url: str = "https://testserver") -> TestClient:
     app = create_app(
         str(tmp_path / "cmdb.db"),
         settings=WebSettings(secret=SECRET, password_iterations=1000),
@@ -52,7 +52,7 @@ def test_headers_on_login_page(tmp_path):
     assert response.headers["Referrer-Policy"] == "no-referrer"
     assert "default-src 'self'" in response.headers["Content-Security-Policy"]
     assert "frame-ancestors 'none'" in response.headers["Content-Security-Policy"]
-    assert "Strict-Transport-Security" not in response.headers
+    assert "Strict-Transport-Security" in response.headers
 
 
 def test_headers_on_every_page(tmp_path):
@@ -91,3 +91,7 @@ def test_hsts_only_over_https(tmp_path):
     client = _client(tmp_path, base_url="https://testserver")
     response = client.get("/login")
     assert response.headers["Strict-Transport-Security"] == "max-age=31536000"
+    local_http = _client(tmp_path, base_url="http://127.0.0.1")
+    health = local_http.get("/health")
+    assert health.status_code == 200
+    assert "Strict-Transport-Security" not in health.headers

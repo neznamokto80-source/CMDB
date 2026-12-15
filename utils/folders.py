@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import logging
 import os
+import stat
 import tempfile
 from pathlib import Path
 
@@ -32,8 +33,21 @@ def is_writable(folder: Path) -> bool:
         return False
 
 
+def _open_to_others(path: Path) -> bool:
+    """Могут ли посторонние читать или менять файл (только POSIX)."""
+    if os.name == "nt":
+        return False
+    try:
+        mode = stat.S_IMODE(Path(path).stat().st_mode)
+    except OSError:
+        return False
+    return bool(mode & 0o077)
+
+
 def check_folders(app_dir: Path, db_path: Path,
-                  require_readonly_app: bool = False) -> dict:
+                  require_readonly_app: bool = False,
+                  config_path: Path | None = None,
+                  key_path: Path | None = None) -> dict:
     """Проверяет папки. Возвращает проблемы и предупреждения."""
     problems: list[str] = []
     warnings: list[str] = []
@@ -52,6 +66,37 @@ def check_folders(app_dir: Path, db_path: Path,
             problems.append(message)
         else:
             warnings.append(message)
+    # Папка конфига: файл настроек должен читаться и сохраняться.
+    if config_path is not None:
+        config_folder = Path(config_path).parent
+        if not os.access(config_folder, os.R_OK):
+            problems.append(
+                f"Нет доступа к папке конфига: {config_folder}. "
+                "Проверьте права на config.json."
+            )
+        elif _open_to_others(Path(config_path)):
+            warnings.append(
+                f"Файл конфига доступен посторонним: {config_path}. "
+                "Оставьте чтение только владельцу."
+            )
+    # Папка ключа копий: ключ должен читаться только владельцем.
+    if key_path is not None:
+        key_folder = Path(key_path).parent
+        if not os.access(key_folder, os.R_OK):
+            problems.append(
+                f"Нет доступа к папке ключа копий: {key_folder}. "
+                "Проверьте права на файл ключа."
+            )
+        elif Path(key_path).exists() and not os.access(key_path, os.R_OK):
+            problems.append(
+                f"Нет доступа к ключу копий: {key_path}. "
+                "Копии нельзя будет расшифровать."
+            )
+        elif Path(key_path).exists() and _open_to_others(Path(key_path)):
+            warnings.append(
+                f"Ключ копий доступен посторонним: {key_path}. "
+                "Оставьте права 600."
+            )
     for text in warnings:
         logger.warning("Права папок: %s", text)
     return {"ok": not problems, "problems": problems, "warnings": warnings}

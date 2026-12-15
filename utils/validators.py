@@ -180,6 +180,10 @@ def validate_text(value: str, field: str, label: str, max_len: int = 200,
         return None
     if len(text) > max_len:
         raise ValidationError(field, f"{label}: не длиннее {max_len} символов")
+    if any(ord(char) < 32 and char not in "\t\n\r" for char in text):
+        raise ValidationError(
+            field, f"{label}: недопустимые управляющие символы"
+        )
     return text
 
 

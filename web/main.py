@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import hmac
+import logging
 import os
 import re
 import shutil
@@ -20,6 +21,7 @@ import sys
 import tempfile
 import threading
 import time
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote, urlparse
@@ -33,6 +35,7 @@ from fastapi.responses import (
     Response,
 )
 
+from gui.version import APP_VERSION
 from repositories.auth_events import EVENT_LABELS, EVENT_REQUEST_BLOCKED
 from repositories.filter_state import FilterStateRepository
 from services import AppServices
@@ -58,10 +61,12 @@ from web import access, forms
 from web.db import database_path, open_database
 from web.security import (
     WebSettings,
+    client_address,
     csrf_valid,
     load_settings,
     new_csrf_token,
     origin_allowed,
+    plain_http_allowed,
     security_headers,
 )
 from web.ui import (
@@ -88,6 +93,8 @@ COOKIE_NAME = "cmdb_session"
 SESSION_TTL = 8 * 3600
 #: Ключ управления сервером для запуска с другого компьютера.
 ADMIN_TOKEN = os.environ.get("CMDB_WEB_ADMIN_TOKEN", "")
+
+logger = logging.getLogger(__name__)
 
 #: Роли.
 ROLES = ("admin", "editor", "viewer")
@@ -290,8 +297,17 @@ def _inject_csrf(text: str, token: str) -> str:
 
 
 def _client_address(request: Request) -> str:
-    """Адрес клиента: для журнала входов."""
-    return str(request.client.host) if request.client else ""
+    """Адрес клиента: для журнала входов.
+
+    `X-Forwarded-For` учитывается только от доверенного прокси из настроек.
+    Иначе заголовок может подставить кто угодно.
+    """
+    peer = str(request.client.host) if request.client else ""
+    settings: WebSettings = request.app.state.settings
+    return client_address(
+        peer, request.headers.get("x-forwarded-for", ""),
+        settings.trusted_proxies,
+    )
 
 
 def _origin_ok(request: Request) -> bool:
@@ -316,6 +332,27 @@ def _blocked(request: Request, account: dict | None, path: str,
         EVENT_REQUEST_BLOCKED, actor=str((account or {}).get("login") or ""),
         target=path, address=_client_address(request), details=details,
     )
+
+
+def run_daily_backup(service: BackupService) -> dict | None:
+    """Создаёт ежедневную копию, если она ещё не сделана за сутки."""
+    if not service.is_due():
+        return None
+    return service.create("daily")
+
+
+async def _daily_backup_loop(application: FastAPI) -> None:
+    """Фоновая задача веб-сервера: копия раз в сутки."""
+    while True:
+        try:
+            result = await asyncio.to_thread(
+                run_daily_backup, application.state.backup
+            )
+            if result:
+                logger.info("Ежедневная копия создана: %s", result.get("path"))
+        except Exception as exc:  # noqa: BLE001 - копия не должна ронять сервер
+            logger.warning("Ежедневная копия не создана: %s", exc)
+        await asyncio.sleep(3600)
 
 
 def create_app(path: str | None = None,
@@ -377,9 +414,27 @@ def create_app(path: str | None = None,
         database, "web", settings.attachments_quota_mb
     )
     application.state.backup = BackupService(
-        database, encrypt=settings.backup_encrypt
+        database, encrypt=settings.backup_encrypt,
+        encryption=settings.backup_encryption,
+        key_file=(Path(settings.backup_key_file)
+                  if settings.backup_key_file else None),
     )
     application.state.audit_export = AuditExportService(database)
+    application.state.health_token = settings.health_token
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        """Фоновые задачи: ежедневная копия базы и вложений."""
+        task = None
+        if settings.backup_daily:
+            task = asyncio.create_task(_daily_backup_loop(application))
+        try:
+            yield
+        finally:
+            if task is not None:
+                task.cancel()
+
+    application.router.lifespan_context = lifespan
 
     @application.middleware("http")
     async def security_middleware(request: Request, call_next):
@@ -387,11 +442,17 @@ def create_app(path: str | None = None,
         nonce = new_csrf_token()
         request.state.nonce = nonce
         https = request.url.scheme == "https"
-        client_host = str(request.client.host) if request.client else ""
-        if (settings.https_only and not https
-                and client_host not in ("127.0.0.1", "::1")):
-            return RedirectResponse(
-                str(request.url.replace(scheme="https")), status_code=307
+        host = request.url.hostname or ""
+        # Без TLS сервер не обслуживает HTTP: только /health с localhost.
+        if not https and not plain_http_allowed(request.url.path, host):
+            if settings.https_only and settings.ssl_certfile:
+                return RedirectResponse(
+                    str(request.url.replace(scheme="https")), status_code=307
+                )
+            return JSONResponse(
+                {"detail": "Служба работает только по HTTPS. "
+                           "Настройте сертификат и ключ в config.json."},
+                status_code=403,
             )
         account = current_account(request)
         if account is not None and (
@@ -427,8 +488,18 @@ def create_app(path: str | None = None,
     #  Служебные
     # ------------------------------------------------------------------ #
     @application.get("/health")
-    def health() -> JSONResponse:
-        """Состояние службы: схема, место, вложения, копия, антивирус."""
+    def health(request: Request) -> JSONResponse:
+        """Короткий ответ без входа; подробности — за входом или по ключу."""
+        token = str(request.headers.get("x-cmdb-token") or "")
+        allowed = bool(
+            (ADMIN_TOKEN and token
+             and hmac.compare_digest(token, ADMIN_TOKEN))
+            or (application.state.health_token and token
+                and hmac.compare_digest(token, application.state.health_token))
+        )
+        account = current_account(request)
+        if not allowed and (account is None or account.get("role") != "admin"):
+            return JSONResponse({"ok": True, "version": APP_VERSION})
         usage = application.state.attachments.usage()
         folder = application.state.attachments.folder
         try:
@@ -438,6 +509,7 @@ def create_app(path: str | None = None,
         return JSONResponse(
             {
                 "ok": True,
+                "version": APP_VERSION,
                 "database": str(application.state.db_path),
                 "schema_version": database.schema_version(),
                 "counts": database.stats(),
@@ -522,10 +594,10 @@ def create_app(path: str | None = None,
         if flags["must_change_password"] or flags["password_expired"]:
             target = "/password"
         response = RedirectResponse(target, status_code=303)
+        # Cookie всегда Secure: без HTTPS служба запросы не обслуживает.
         response.set_cookie(
             settings.cookie_name, token, httponly=True, samesite="lax",
-            secure=bool(settings.session_secure
-                        or request.url.scheme == "https"),
+            secure=True,
             max_age=settings.absolute_hours * 3600, path="/",
         )
         return response
@@ -630,6 +702,7 @@ def create_app(path: str | None = None,
                 auth.change_own_password(
                     str(account["login"]), "" if forced else old, new,
                     force=forced,
+                    except_id=str(account.get("session_id") or ""),
                 )
             except CmdbError as exc:
                 error = str(exc)
@@ -638,8 +711,6 @@ def create_app(path: str | None = None,
                 request, account, "Смена пароля",
                 _password_body(account, error), "/password", status=400,
             )
-        sessions.revoke_login(str(account["login"]),
-                              except_id=str(account.get("session_id") or ""))
         return RedirectResponse("/search", status_code=303)
 
     @application.get("/", response_class=HTMLResponse)
@@ -972,6 +1043,7 @@ def create_app(path: str | None = None,
             services_for(request, account).attachments.add(
                 entity, str(record[forms.key_field(entity)]), temp_name,
                 caption, str(account["login"]),
+                file_name=str(upload.filename),
             )
         except (CmdbError, ValueError):
             pass  # причину покажет список вложений
@@ -994,8 +1066,8 @@ def create_app(path: str | None = None,
         if account is None:
             return _login_redirect()
         row = database.query_one(
-            "SELECT entity, entity_key, file_name FROM attachments"
-            " WHERE attachment_id = ?", (int(attachment_id),),
+            "SELECT entity, entity_key, file_name, av_status, created_by"
+            " FROM attachments WHERE attachment_id = ?", (int(attachment_id),),
         )
         if row is None:
             return HTMLResponse("Вложение не найдено", status_code=404)
@@ -1003,6 +1075,30 @@ def create_app(path: str | None = None,
         record = _record(database, account, entity, str(row["entity_key"]))
         if record is None:
             return HTMLResponse("Вложение не найдено", status_code=404)
+        status = str(row["av_status"] or antivirus.STATUS_PENDING)
+        if status != antivirus.STATUS_CLEAN:
+            if status == antivirus.STATUS_INFECTED:
+                return HTMLResponse(
+                    "Вложение заражено и не отдаётся.", status_code=403
+                )
+            # Пока антивирус недоступен (например, Linux), свои файлы
+            # отдаются только автору и администратору.
+            if antivirus.available():
+                return HTMLResponse(
+                    "Вложение не проверено антивирусом. "
+                    "Скачивание запрещено до окончания проверки.",
+                    status_code=403,
+                )
+            author = str(row["created_by"] or "") == str(
+                account.get("login") or ""
+            )
+            if not author and str(account.get("role")) != "admin":
+                return HTMLResponse(
+                    "Вложение не проверено антивирусом. Пока проверка "
+                    "недоступна, его могут скачать только автор и "
+                    "администратор.",
+                    status_code=403,
+                )
         service = services_for(request, account).attachments
         try:
             path = service.path(int(attachment_id))
@@ -1616,6 +1712,7 @@ def create_app(path: str | None = None,
                 str(form.get("role") or "viewer"),
                 str(form.get("full_name") or ""),
                 str(form.get("department") or ""),
+                actor=str(account["login"]),
             )
         except CmdbError as exc:
             return RedirectResponse(f"/accounts?error={str(exc)}", status_code=303)
@@ -1633,7 +1730,8 @@ def create_app(path: str | None = None,
         role = str(form.get("role") or "")
         department = str(form.get("department") or "").strip()
         try:
-            auth.set_role(int(account_id), role)
+            auth.set_role(int(account_id), role,
+                          actor=str(account["login"]))
             database.execute(
                 "UPDATE app_users SET department = ? WHERE id = ?",
                 (department or None, int(account_id)),
@@ -1644,22 +1742,22 @@ def create_app(path: str | None = None,
 
     @application.post("/accounts/{account_id}/password")
     async def account_password(request: Request, account_id: int):
+        """Сброс пароля администратором: временный пароль и обязательная смена.
+
+        Свой пароль пользователь меняет только на странице «Смена пароля»:
+        там проверяется старый пароль. Здесь сброс доступен только
+        администратору.
+        """
         account = _login_or_none(request)
         if account is None:
             return _login_redirect()
-        if access.denied(account, "admin") \
-                and int(account_id) != int(account["id"]):
+        if access.denied(account, "admin"):
             return _denied(account)
         form = await request.form()
         text = str(form.get("password") or "")
         try:
-            # Сброс администратором: временный пароль и обязательная смена.
-            if access.allowed(account, "admin"):
-                auth.reset_password(int(account_id), text,
-                                    actor=str(account["login"]))
-            else:
-                auth.set_password(int(account_id), text,
-                                  actor=str(account["login"]))
+            auth.reset_password(int(account_id), text,
+                                actor=str(account["login"]))
         except CmdbError as exc:
             return RedirectResponse(f"/accounts?error={str(exc)}", status_code=303)
         return RedirectResponse("/accounts", status_code=303)

@@ -250,18 +250,37 @@ class AuthService:
         self.events.add(EVENT_LOGIN_FAILED, actor=login, target=login,
                         address=address, details=reason)
 
-    def _register_failure(self, row: dict, address: str) -> None:
+    def _register_failure(self, row: dict, address: str,
+                          reason: str = "неверный пароль") -> None:
         """Считает неудачу и блокирует после пятой."""
         login = str(row["login"])
-        self.attempts.add(login, address, "fail", "неверный пароль")
-        count = int(row.get("failed_count") or 0) + 1
-        if count >= MAX_FAILED_ATTEMPTS:
-            until = (datetime.now(timezone.utc) + timedelta(minutes=LOCK_MINUTES))
-            self.db.execute(
-                "UPDATE app_users SET failed_count = 0, locked_until = ?"
+        self.attempts.add(login, address, "fail", reason)
+        # Счётчик увеличивается атомарно в транзакции: одновременные
+        # попытки не должны терять неудачи и обходить блокировку.
+        locked = False
+        count = 0
+        with self.db.transaction() as conn:
+            conn.execute(
+                "UPDATE app_users SET failed_count = IFNULL(failed_count, 0) + 1"
                 " WHERE id = ?",
-                (until.strftime("%Y-%m-%dT%H:%M:%S.%fZ"), int(row["id"])),
+                (int(row["id"]),),
             )
+            current = conn.execute(
+                "SELECT failed_count FROM app_users WHERE id = ?",
+                (int(row["id"]),),
+            ).fetchone()
+            count = int(current["failed_count"]) if current else 0
+            if count >= MAX_FAILED_ATTEMPTS:
+                until = (datetime.now(timezone.utc)
+                         + timedelta(minutes=LOCK_MINUTES))
+                conn.execute(
+                    "UPDATE app_users SET failed_count = 0, locked_until = ?"
+                    " WHERE id = ?",
+                    (until.strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
+                     int(row["id"])),
+                )
+                locked = True
+        if locked:
             self.events.add(
                 EVENT_LOCKED, actor="system", target=login, address=address,
                 details=f"неудачных попыток: {count}, "
@@ -271,13 +290,9 @@ class AuthService:
             logger.warning("Учётная запись %s заблокирована на %s минут",
                            login, LOCK_MINUTES)
             return
-        self.db.execute(
-            "UPDATE app_users SET failed_count = ? WHERE id = ?",
-            (count, int(row["id"])),
-        )
         self.events.add(
             EVENT_LOGIN_FAILED, actor=login, target=login, address=address,
-            details=f"неверный пароль, попытка {count} из {MAX_FAILED_ATTEMPTS}",
+            details=f"{reason}, попытка {count} из {MAX_FAILED_ATTEMPTS}",
         )
 
     def _register_success(self, row: dict, password: str, address: str) -> None:
@@ -571,21 +586,28 @@ class AuthService:
             )
         stored = str(row.get("reset_keyword_hash") or "")
         if not stored:
+            # Ответ и учёт попытки те же, что у неверного слова: наличие
+            # логина по ответу не определить.
+            self._register_failure(row, address,
+                                   reason="неверное ключевое слово сброса")
             raise ValidationError(
-                "reset_keyword",
-                "Ключевое слово не задано. Обратитесь к администратору.",
+                "reset_keyword", "Неверный логин или ключевое слово"
+            )
+        if self.is_locked(row):
+            self.attempts.add(text_login, address, "locked",
+                              "сброс: учётная запись заблокирована")
+            raise ValidationError(
+                "reset_keyword", "Неверный логин или ключевое слово"
             )
         text_keyword = self._normalize_keyword(keyword)
         if not check_password(
             text_keyword, str(row.get("reset_keyword_salt") or ""), stored,
             self.iterations,
         ):
-            self.attempts.add(text_login, address, "fail",
-                              "сброс: неверное ключевое слово")
-            self.events.add(
-                EVENT_LOGIN_FAILED, actor=text_login, target=text_login,
-                address=address, details="неверное ключевое слово сброса",
-            )
+            # Неверное слово считается так же, как неверный пароль:
+            # после пяти попыток учётная запись блокируется.
+            self._register_failure(row, address,
+                                   reason="неверное ключевое слово сброса")
             raise ValidationError(
                 "reset_keyword", "Неверный логин или ключевое слово"
             )
@@ -593,6 +615,8 @@ class AuthService:
         single = not self.policy_required(user_id=int(row["id"]))
         if not single:
             password_policy.validate(text_password, text_login)
+            if text_password:
+                self._check_reuse(text_login, text_password)
         elif not text_password:
             digest, salt, iterations = "", "", 0
         if text_password:
@@ -646,7 +670,8 @@ class AuthService:
                 )
 
     def change_own_password(self, login: str, old_password: str,
-                            new_password: str, force: bool = False) -> None:
+                            new_password: str, force: bool = False,
+                            except_id: str = "") -> None:
         """Меняет свой пароль: сначала проверяется старый."""
         row = self.row_of(login)
         if row is None:
@@ -697,6 +722,7 @@ class AuthService:
                              iterations)
         self.events.add(EVENT_PASSWORD_CHANGED, actor=str(row["login"]),
                         target=str(row["login"]), details="свой пароль")
+        self.revoke_sessions(str(row["login"]), except_id)
         logger.info("Пароль учётной записи %s изменён", row["login"])
 
     def update_user(
@@ -717,16 +743,17 @@ class AuthService:
             self.set_role(user_id, role, actor=actor)
         if is_active is not None and bool(is_active) != bool(user["is_active"]):
             self.set_active(user_id, bool(is_active), actor=actor)
-        self.db.execute(
-            "UPDATE app_users SET full_name = ?, department = ?,"
-            " allow_admin_reset = ? WHERE id = ?",
-            (
-                str(full_name or "").strip()[:120] or None,
-                str(department or "").strip()[:120] or None,
-                1 if (allow_admin_reset is None or allow_admin_reset) else 0,
-                int(user_id),
-            ),
-        )
+        params: list = [
+            str(full_name or "").strip()[:120] or None,
+            str(department or "").strip()[:120] or None,
+        ]
+        sql = "UPDATE app_users SET full_name = ?, department = ?"
+        if allow_admin_reset is not None:
+            sql += ", allow_admin_reset = ?"
+            params.append(1 if allow_admin_reset else 0)
+        sql += " WHERE id = ?"
+        params.append(int(user_id))
+        self.db.execute(sql, tuple(params))
 
     def set_role(self, user_id: int, role: str, actor: str = "") -> None:
         """Меняет роль учётной записи."""
@@ -840,6 +867,25 @@ class AuthService:
         )
         self.events.add(EVENT_UNLOCKED, actor=str(actor or "system"),
                         target=str(user["login"]), details="разблокировка")
+
+    def unlock_login(self, login: str, actor: str = "cli") -> dict:
+        """Снимает блокировку по логину. Возвращает запись и признак «один админ»."""
+        user = self.row_of(login)
+        if user is None:
+            raise NotFoundError(f"Учётная запись «{login}» не найдена")
+        admins = int(
+            self.db.scalar(
+                "SELECT COUNT(*) FROM app_users"
+                " WHERE role = 'admin' AND is_active = 1",
+                default=0,
+            )
+        )
+        self.unlock(int(user["id"]), actor=str(actor or "cli"))
+        return {
+            "login": str(user["login"]),
+            "role": str(user["role"]),
+            "only_admin": str(user["role"]) == "admin" and admins <= 1,
+        }
 
 
 __all__ = [

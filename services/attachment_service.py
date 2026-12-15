@@ -204,9 +204,14 @@ class AttachmentService:
     def count(self, entity: str, key: str) -> int:
         return len(self.list(entity, key))
 
-    def add(self, entity: str, key: str, source, caption: str = "",
-            user: str | None = None) -> int:
-        """Копирует файл в каталог вложений и пишет строку в базу."""
+    def add(self, entity: str, key: str, source,
+            caption: str = "", user: str | None = None,
+            file_name: str | None = None) -> int:
+        """Копирует файл в каталог вложений и пишет строку в базу.
+
+        file_name — исходное имя для списка и скачивания; если не задано,
+        берётся имя файла source (при веб-загрузке это временный файл).
+        """
         text_key = str(key or "").strip().upper()
         if not text_key:
             raise ValidationError("key", "Вложение без записи не сохраняется")
@@ -251,6 +256,8 @@ class AttachmentService:
             )
 
         author = user or self.user
+        display_name = Path(str(file_name or source.name)).name.strip()
+        display_name = (display_name or source.name)[:200]
         try:
             with self.db.transaction() as conn:
                 cursor = conn.execute(
@@ -261,7 +268,7 @@ class AttachmentService:
                     (
                         str(entity),
                         text_key,
-                        source.name,
+                        display_name,
                         stored,
                         (caption or "").strip()[:200] or None,
                         int(size),

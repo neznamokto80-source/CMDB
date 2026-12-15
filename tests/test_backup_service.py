@@ -66,7 +66,7 @@ def test_encryption_roundtrip(database):
     """Архив шифруется ключом Windows и расшифровывается обратно."""
     if not dpapi.available():
         pytest.skip("DPAPI доступен только в Windows")
-    service = _service(database, encrypt=True)
+    service = _service(database, encrypt=True, encryption="dpapi")
     result = service.create("daily")
     assert result["encrypted"] is True
     path = next((database.path.parent / "archives").glob("*.zip.enc"))

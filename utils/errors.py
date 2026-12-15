@@ -35,6 +35,10 @@ class ValidationError(CmdbError):
         return f"{self.field}: {self.message}" if self.field else self.message
 
 
+class AccessDeniedError(CmdbError):
+    """Недостаточно прав для действия."""
+
+
 class NotFoundError(CmdbError):
     """Запись не найдена (нет активной версии по бизнес-ключу)."""
 

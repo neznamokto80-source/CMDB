@@ -95,7 +95,8 @@ class AppServices:
         self.kit = KitService(database, self.user)
         self.quality = QualityService(database)
         # Обслуживание, инвентаризация и отчёты: только чтение и журнал работ.
-        self.maintenance = MaintenanceService(database, self.user)
+        self.maintenance = MaintenanceService(database, self.user,
+                                                role=self.role)
         self.inventory = InventoryService(database, self.user)
         self.reports = ReportService(database, self.maintenance)
         # Напоминания о сроках: гарантия, ТО, инвентаризация.
@@ -103,6 +104,11 @@ class AppServices:
         # Отметки работы с общей базой: кто ещё открыл приложение сейчас.
         self.sessions = SessionService(database, self.user)
         # Копии базы с вложениями и выгрузка журнала: раз в сутки.
+        from pathlib import Path
+
+        key_setting = str(
+            config.value("security", "backup_key_file", "") or ""
+        ) if config else ""
         self.backup = BackupService(
             database,
             folder=(config.backup_dir / "archives") if config else None,
@@ -112,6 +118,10 @@ class AppServices:
                             or 5) if config else 5,
             encrypt=bool(config.value("security", "backup_encrypt", True))
             if config else True,
+            encryption=str(config.value(
+                "security", "backup_encryption", "aes"
+            ) or "aes") if config else "aes",
+            key_file=Path(key_setting) if key_setting else None,
         )
         self.audit_export = AuditExportService(
             database,
