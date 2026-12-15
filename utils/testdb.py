@@ -11,6 +11,7 @@ from pathlib import Path
 
 from db.attrs import ensure_attribute_layer
 from db.connection import Database, ensure_database
+from services.auth_service import AuthService
 from utils.demo import seed_demo
 from utils.paths import app_dir
 
@@ -37,6 +38,9 @@ def create_test_database(path: Path | str, count: int = 40) -> dict[str, int]:
         # Демо-данные пишутся напрямую в таблицы, поэтому слой атрибутов
         # наполняется отдельно: иначе справочники остались бы пустыми.
         ensure_attribute_layer(database.connection())
+        # В тестовой базе одна учётная запись — администратор admin.
+        # Пароль пустой: при первом входе приложение потребует его задать.
+        AuthService(database).ensure_bootstrap()
         logger.info("Тестовая БД создана: %s, записей %s", target, created)
         return created
     finally:
