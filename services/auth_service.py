@@ -653,7 +653,8 @@ class AuthService:
                 )
 
     def change_own_password(self, login: str, old_password: str,
-                            new_password: str, force: bool = False) -> None:
+                            new_password: str, force: bool = False,
+                            except_id: str = "") -> None:
         """Меняет свой пароль: сначала проверяется старый."""
         row = self.row_of(login)
         if row is None:
@@ -704,6 +705,7 @@ class AuthService:
                              iterations)
         self.events.add(EVENT_PASSWORD_CHANGED, actor=str(row["login"]),
                         target=str(row["login"]), details="свой пароль")
+        self.revoke_sessions(str(row["login"]), except_id)
         logger.info("Пароль учётной записи %s изменён", row["login"])
 
     def update_user(

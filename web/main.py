@@ -702,6 +702,7 @@ def create_app(path: str | None = None,
                 auth.change_own_password(
                     str(account["login"]), "" if forced else old, new,
                     force=forced,
+                    except_id=str(account.get("session_id") or ""),
                 )
             except CmdbError as exc:
                 error = str(exc)
@@ -710,8 +711,6 @@ def create_app(path: str | None = None,
                 request, account, "Смена пароля",
                 _password_body(account, error), "/password", status=400,
             )
-        sessions.revoke_login(str(account["login"]),
-                              except_id=str(account.get("session_id") or ""))
         return RedirectResponse("/search", status_code=303)
 
     @application.get("/", response_class=HTMLResponse)

@@ -87,6 +87,22 @@ def test_keyword_reset_policy_logs_and_revokes_sessions(database):
     assert int(row["must_change_password"]) == 0
 
 
+def test_own_password_change_revokes_web_sessions(database):
+    """Смена пароля в программе отзывает остальные веб-сеансы."""
+    sessions = WebSessionService(database, SECRET)
+    auth = AuthService(database, iterations=1000,
+                       revoke_sessions=sessions.revoke_login)
+    auth.add("ivan", OLD_PASSWORD, "editor")
+    first, _row = sessions.create("ivan", role="editor")
+    second, _row = sessions.create("ivan", role="editor")
+
+    auth.change_own_password("ivan", OLD_PASSWORD, NEW_PASSWORD)
+
+    assert sessions.get(first) is None
+    assert sessions.get(second) is None
+    assert auth.authenticate("ivan", NEW_PASSWORD) is not None
+
+
 def test_keyword_reset_forbids_recent_passwords(database):
     """Сброс по ключевому слову не принимает последние три пароля."""
     auth = AuthService(database, iterations=1000)
