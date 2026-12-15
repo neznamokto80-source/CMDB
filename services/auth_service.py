@@ -250,10 +250,11 @@ class AuthService:
         self.events.add(EVENT_LOGIN_FAILED, actor=login, target=login,
                         address=address, details=reason)
 
-    def _register_failure(self, row: dict, address: str) -> None:
+    def _register_failure(self, row: dict, address: str,
+                          reason: str = "неверный пароль") -> None:
         """Считает неудачу и блокирует после пятой."""
         login = str(row["login"])
-        self.attempts.add(login, address, "fail", "неверный пароль")
+        self.attempts.add(login, address, "fail", reason)
         count = int(row.get("failed_count") or 0) + 1
         if count >= MAX_FAILED_ATTEMPTS:
             until = (datetime.now(timezone.utc) + timedelta(minutes=LOCK_MINUTES))
@@ -277,7 +278,7 @@ class AuthService:
         )
         self.events.add(
             EVENT_LOGIN_FAILED, actor=login, target=login, address=address,
-            details=f"неверный пароль, попытка {count} из {MAX_FAILED_ATTEMPTS}",
+            details=f"{reason}, попытка {count} из {MAX_FAILED_ATTEMPTS}",
         )
 
     def _register_success(self, row: dict, password: str, address: str) -> None:
@@ -575,17 +576,21 @@ class AuthService:
                 "reset_keyword",
                 "Ключевое слово не задано. Обратитесь к администратору.",
             )
+        if self.is_locked(row):
+            self.attempts.add(text_login, address, "locked",
+                              "сброс: учётная запись заблокирована")
+            raise ValidationError(
+                "reset_keyword", "Неверный логин или ключевое слово"
+            )
         text_keyword = self._normalize_keyword(keyword)
         if not check_password(
             text_keyword, str(row.get("reset_keyword_salt") or ""), stored,
             self.iterations,
         ):
-            self.attempts.add(text_login, address, "fail",
-                              "сброс: неверное ключевое слово")
-            self.events.add(
-                EVENT_LOGIN_FAILED, actor=text_login, target=text_login,
-                address=address, details="неверное ключевое слово сброса",
-            )
+            # Неверное слово считается так же, как неверный пароль:
+            # после пяти попыток учётная запись блокируется.
+            self._register_failure(row, address,
+                                   reason="неверное ключевое слово сброса")
             raise ValidationError(
                 "reset_keyword", "Неверный логин или ключевое слово"
             )

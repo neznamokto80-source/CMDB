@@ -1740,22 +1740,22 @@ def create_app(path: str | None = None,
 
     @application.post("/accounts/{account_id}/password")
     async def account_password(request: Request, account_id: int):
+        """Сброс пароля администратором: временный пароль и обязательная смена.
+
+        Свой пароль пользователь меняет только на странице «Смена пароля»:
+        там проверяется старый пароль. Здесь сброс доступен только
+        администратору.
+        """
         account = _login_or_none(request)
         if account is None:
             return _login_redirect()
-        if access.denied(account, "admin") \
-                and int(account_id) != int(account["id"]):
+        if access.denied(account, "admin"):
             return _denied(account)
         form = await request.form()
         text = str(form.get("password") or "")
         try:
-            # Сброс администратором: временный пароль и обязательная смена.
-            if access.allowed(account, "admin"):
-                auth.reset_password(int(account_id), text,
-                                    actor=str(account["login"]))
-            else:
-                auth.set_password(int(account_id), text,
-                                  actor=str(account["login"]))
+            auth.reset_password(int(account_id), text,
+                                actor=str(account["login"]))
         except CmdbError as exc:
             return RedirectResponse(f"/accounts?error={str(exc)}", status_code=303)
         return RedirectResponse("/accounts", status_code=303)
