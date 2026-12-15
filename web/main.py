@@ -1711,6 +1711,7 @@ def create_app(path: str | None = None,
                 str(form.get("role") or "viewer"),
                 str(form.get("full_name") or ""),
                 str(form.get("department") or ""),
+                actor=str(account["login"]),
             )
         except CmdbError as exc:
             return RedirectResponse(f"/accounts?error={str(exc)}", status_code=303)
@@ -1728,7 +1729,8 @@ def create_app(path: str | None = None,
         role = str(form.get("role") or "")
         department = str(form.get("department") or "").strip()
         try:
-            auth.set_role(int(account_id), role)
+            auth.set_role(int(account_id), role,
+                          actor=str(account["login"]))
             database.execute(
                 "UPDATE app_users SET department = ? WHERE id = ?",
                 (department or None, int(account_id)),

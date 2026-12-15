@@ -378,6 +378,40 @@ def test_web_admin_password_reset_forces_change_and_revokes_session(tmp_path):
     assert "password_reset" in events
 
 
+def test_web_account_events_record_actor(tmp_path):
+    """Веб-маршруты учётных записей пишут автора события, а не system."""
+    client = _client(tmp_path)
+    database = client.app.state.database
+    auth = AuthService(database, iterations=1000)
+    _login(client, "admin", "")
+    token = _token(client, "admin")
+    assert client.post("/password", data={
+        "new_password": PASSWORD, "repeat_password": PASSWORD,
+        "csrf_token": token,
+    }).status_code == 303
+    token = _token(client, "admin")
+
+    assert client.post("/accounts", data={
+        "login": "newbie", "password": NEW_PASSWORD, "role": "viewer",
+        "csrf_token": token,
+    }).status_code == 303
+    created = next(
+        item for item in auth.events.list(limit=50)
+        if item["event_type"] == "account_created" and item["target"] == "newbie"
+    )
+    assert created["actor"] == "admin"
+
+    user_id = int(auth.row_of("newbie")["id"])
+    assert client.post(f"/accounts/{user_id}/role", data={
+        "role": "editor", "department": "ИТ", "csrf_token": token,
+    }).status_code == 303
+    changed = next(
+        item for item in auth.events.list(limit=50)
+        if item["event_type"] == "role_changed" and item["target"] == "newbie"
+    )
+    assert changed["actor"] == "admin"
+
+
 def test_editor_cannot_change_roles_or_delete_via_web(tmp_path):
     client = _client(tmp_path)
     database = client.app.state.database
