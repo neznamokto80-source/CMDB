@@ -165,7 +165,7 @@ def csrf_valid(expected: str, submitted: str) -> bool:
     return hmac.compare_digest(str(expected), str(submitted))
 
 
-#: Адреса, которым разрешён HTTP только для проверки /health.
+#: Локальные адреса, которым разрешён HTTP без TLS.
 LOCAL_HOSTS = ("127.0.0.1", "::1", "localhost")
 
 
@@ -201,9 +201,18 @@ def _plain_host(value: str) -> str:
     return text
 
 
+def is_local_host(host: str) -> bool:
+    """Локальный ли адрес: 127.0.0.1, ::1 или localhost."""
+    return _plain_host(host) in LOCAL_HOSTS
+
+
 def plain_http_allowed(path: str, host: str) -> bool:
-    """Разрешён ли HTTP без TLS: только /health с localhost."""
-    return str(path) == "/health" and _plain_host(host) in LOCAL_HOSTS
+    """Разрешён ли HTTP без TLS: только для локального адреса.
+
+    Локально (127.0.0.1, ::1, localhost) HTTP разрешён для всех страниц.
+    По сети и с внешнего адреса нужен HTTPS.
+    """
+    return is_local_host(host)
 
 
 def _host_of(value: str) -> str:
@@ -280,6 +289,7 @@ __all__ = [
     "client_address",
     "csrf_valid",
     "load_settings",
+    "is_local_host",
     "plain_http_allowed",
     "new_csrf_token",
     "origin_allowed",

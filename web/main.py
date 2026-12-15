@@ -443,7 +443,8 @@ def create_app(path: str | None = None,
         request.state.nonce = nonce
         https = request.url.scheme == "https"
         host = request.url.hostname or ""
-        # Без TLS сервер не обслуживает HTTP: только /health с localhost.
+        # Без TLS HTTP разрешён только для локального адреса (127.0.0.1, ::1,
+        # localhost). По сети сервер обслуживает запросы только по HTTPS.
         if not https and not plain_http_allowed(request.url.path, host):
             if settings.https_only and settings.ssl_certfile:
                 return RedirectResponse(
@@ -594,10 +595,11 @@ def create_app(path: str | None = None,
         if flags["must_change_password"] or flags["password_expired"]:
             target = "/password"
         response = RedirectResponse(target, status_code=303)
-        # Cookie всегда Secure: без HTTPS служба запросы не обслуживает.
+        # Secure — только при HTTPS. На локальном HTTP (127.0.0.1) браузер
+        # не примет cookie с Secure, и вход не сработает.
         response.set_cookie(
             settings.cookie_name, token, httponly=True, samesite="lax",
-            secure=True,
+            secure=request.url.scheme == "https",
             max_age=settings.absolute_hours * 3600, path="/",
         )
         return response
