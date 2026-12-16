@@ -124,10 +124,16 @@ def refresh_theme_widgets() -> None:
         if id(widget) in seen:
             continue
         seen.add(id(widget))
-        callback = getattr(widget, "refresh_theme", None)
+        try:
+            callback = getattr(widget, "refresh_theme", None)
+        except RuntimeError:
+            # Обёртка Qt уже удалена (deleteLater): пропускаем.
+            continue
         if callable(callback):
             try:
                 callback()
+            except RuntimeError:
+                continue
             except Exception:  # noqa: BLE001 - тема не должна ронять приложение
                 pass
 

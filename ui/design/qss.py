@@ -22,6 +22,12 @@ def _arrow_url(name: str) -> str:
     return path.as_posix() if path.exists() else ""
 
 
+def _asset_url(*parts: str) -> str:
+    """Путь к картинке из assets (пустая строка, если файла нет)."""
+    path = resource_path("assets", *parts)
+    return path.as_posix() if path.exists() else ""
+
+
 #: Единые высота и отступы полей ввода.
 FIELD_RULES = f"""
 QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox, QDateEdit, QDateTimeEdit {{
@@ -39,6 +45,12 @@ QWidget#content_area { background-color: $bg; }
 
 QListWidget#sidebar, QTreeWidget#sidebar {
     background-color: $sidebar; color: $sidebar_text;
+    border: none; border-right: 1px solid $sidebar_border;
+    padding: ${space_sm}px ${space_sm}px; outline: none;
+    font-size: ${font_body}px;
+}
+QListWidget#sidebar {
+    background-color: $sidebar; color: $sidebar_text;
     border: 1px solid $sidebar_border; border-radius: ${radius_lg}px;
     padding: ${space_sm}px; outline: none;
 }
@@ -52,15 +64,29 @@ QListWidget#sidebar::item:selected {
     font-weight: 600;
 }
 QTreeWidget#sidebar::item {
-    color: $sidebar_text; padding: 8px 6px;
+    color: $sidebar_text; padding: 8px 8px;
     border-radius: ${radius_lg}px; font-size: ${font_body}px;
+    margin: 1px 0;
 }
 QTreeWidget#sidebar::item:hover { background-color: $sidebar_hover; }
 QTreeWidget#sidebar::item:selected {
     background-color: $sidebar_selected; color: $sidebar_selected_text;
     font-weight: 600;
 }
+QTreeWidget#sidebar::item:disabled { color: $disabled_text; }
 QTreeWidget#sidebar::branch { background: transparent; }
+QTreeWidget#sidebar::branch:has-children:!has-siblings:closed,
+QTreeWidget#sidebar::branch:closed:has-children:has-siblings {
+    border-image: none; image: url($chevron_closed);
+}
+QTreeWidget#sidebar::branch:open:has-children:!has-siblings,
+QTreeWidget#sidebar::branch:open:has-children:has-siblings {
+    border-image: none; image: url($chevron_open);
+}
+QTreeWidget#sidebar[collapsed="true"]::item {
+    padding: 8px 6px;
+}
+QTreeWidget#sidebar[collapsed="true"]::branch { image: none; }
 
 QScrollArea { background-color: $bg; border: none; }
 QScrollArea > QWidget { background-color: $bg; }
@@ -318,6 +344,118 @@ QToolTip {
     border: 1px solid $tooltip_border; padding: 4px;
 }
 
+QFrame#top_bar, QWidget#top_bar {
+    background-color: $surface; color: $text;
+    border-bottom: 1px solid $border;
+}
+QFrame#top_bar QLabel, QFrame#topbar_brand QLabel, QFrame#user_chip QLabel {
+    background: transparent;
+}
+QFrame#topbar_brand, QFrame#user_chip { background: transparent; }
+QFrame#topbar_separator { background-color: $border; border: none; }
+QLabel#topbar_logo_text {
+    color: $accent; font-size: 20px; font-weight: 700; letter-spacing: 1px;
+}
+QLabel#topbar_logo_subtitle {
+    color: $text_muted; font-size: ${font_caption}px;
+}
+QLineEdit#global_search {
+    background-color: $surface_2; color: $input_text;
+    border: 1px solid $input_border; border-radius: ${radius_lg}px;
+    padding-left: 8px; padding-right: 8px;
+}
+QLineEdit#global_search:hover { border-color: $input_hover_border; }
+QLineEdit#global_search:focus {
+    border-color: $focus; background-color: $surface;
+}
+QLineEdit#global_search[readOnly="true"] {
+    background-color: $input_readonly_bg; color: $input_readonly_text;
+}
+QLabel#user_name { color: $text; font-size: ${font_small}px; font-weight: 600; }
+QLabel#user_role { color: $text_muted; font-size: ${font_caption}px; }
+QToolButton#icon_button {
+    background-color: transparent; color: $text;
+    border: 1px solid transparent; border-radius: ${radius_lg}px;
+    padding: 6px;
+}
+QToolButton#icon_button:hover {
+    background-color: $hover; border-color: $border;
+}
+QToolButton#icon_button:pressed { background-color: $pressed; }
+QToolButton#icon_button:focus { border-color: $focus; }
+QToolButton#icon_button:disabled { background-color: transparent; }
+QPushButton#ghost {
+    background-color: transparent; color: $text_muted;
+    border: 1px solid transparent; border-radius: ${radius_lg}px;
+    padding: 6px 12px; font-size: ${font_small}px;
+}
+QPushButton#ghost:hover {
+    background-color: $hover; color: $text; border-color: $border;
+}
+QPushButton#ghost:pressed { background-color: $pressed; }
+QPushButton#quick_action {
+    background-color: $button_bg; color: $button_text;
+    border: 1px solid $button_border; border-radius: ${radius_lg}px;
+    padding: 9px 12px; font-size: ${font_small}px; text-align: left;
+}
+QPushButton#quick_action:hover {
+    background-color: $button_hover; border-color: $accent;
+}
+QPushButton#quick_action:pressed { background-color: $button_pressed; }
+QPushButton#quick_action:focus { border-color: $focus; }
+QPushButton#quick_action:disabled {
+    background-color: $disabled_bg; color: $button_disabled_text;
+    border-color: $button_disabled_border;
+}
+QListWidget#search_popup {
+    background-color: $menu_bg; color: $menu_text;
+    border: 1px solid $menu_border; border-radius: ${radius_lg}px;
+    padding: 6px; outline: none;
+}
+QListWidget#search_popup::item {
+    padding: 8px 10px; border-radius: ${radius_md}px;
+}
+QListWidget#search_popup::item:hover,
+QListWidget#search_popup::item:selected {
+    background-color: $menu_selected_bg; color: $menu_selected_text;
+}
+QListWidget#search_popup::item:disabled { color: $text_muted; }
+QWidget#overview_page, QWidget#overview_scroll { background-color: $bg; }
+QLabel#page_title {
+    color: $text; font-size: ${font_title}px; font-weight: 700;
+}
+QLabel#page_subtitle { color: $text_muted; font-size: ${font_small}px; }
+QLabel#section_header {
+    color: $text; font-size: ${font_section}px; font-weight: 600;
+}
+QFrame#kpi_card {
+    background-color: $card_bg; border: 1px solid $card_border;
+    border-radius: ${radius_xl}px;
+}
+QFrame#kpi_card:hover { border-color: $border_strong; }
+QLabel#kpi_title {
+    color: $text_muted; font-size: ${font_small}px; font-weight: 500;
+}
+QLabel#kpi_value { color: $text; font-size: 26px; font-weight: 700; }
+QLabel#kpi_hint { color: $text_muted; font-size: ${font_caption}px; }
+QLabel#kpi_icon, QLabel#stat_icon { background: transparent; }
+QLabel#stat_label { color: $text; font-size: ${font_small}px; }
+QLabel#stat_count { color: $text; font-size: ${font_small}px; font-weight: 600; }
+QLabel#empty_state { color: $text_muted; font-size: ${font_body}px; padding: 16px; }
+QProgressBar#stat_bar {
+    background-color: $surface_2; border: none; border-radius: ${radius_sm}px;
+    height: 8px; text-align: center;
+}
+QProgressBar#stat_bar::chunk {
+    background-color: $accent; border-radius: ${radius_sm}px;
+}
+QProgressBar#stat_bar[status="active"]::chunk { background-color: $success; }
+QProgressBar#stat_bar[status="stock"]::chunk,
+QProgressBar#stat_bar[status="storage"]::chunk { background-color: $accent; }
+QProgressBar#stat_bar[status="repair"]::chunk { background-color: $warning; }
+QProgressBar#stat_bar[status="written_off"]::chunk { background-color: $danger; }
+QProgressBar#stat_bar[status="archived"]::chunk { background-color: $text_muted; }
+
 QWidget#avatar { border: 3px solid $accent; border-radius: 72px; background: transparent; }
 QLabel#avatar_fallback {
     background-color: $surface_2; color: $text; font-weight: 700;
@@ -357,6 +495,8 @@ def _template_values(palette: tokens.Palette, arrow: str) -> dict[str, str]:
             "radius_xl": str(tokens.RADIUS["xl"]),
             "space_sm": str(tokens.SPACING["sm"]),
             "arrow": arrow,
+            "chevron_closed": _asset_url("icons", palette.theme_id, "chevron-right.png"),
+            "chevron_open": _asset_url("icons", palette.theme_id, "chevron-down.png"),
         }
     )
     return values
