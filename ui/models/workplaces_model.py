@@ -14,6 +14,7 @@ class WorkplacesModel(DictTableModel):
         Column("user_fio", "Ответственный", 220),
         Column("user_login", "Логин", 110),
         Column("devices", "Техника", 220),
+        Column("is_draft", "Черновик", 90, "bool"),
         Column("status", "Статус", 110, "status"),
         Column("valid_from", "Действует с", 150, "datetime"),
     )

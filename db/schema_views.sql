@@ -42,7 +42,7 @@ DROP VIEW IF EXISTS v_user_equipment_history;
 CREATE VIEW workplaces AS
     SELECT w.row_id, w.workplace_id, c.value_text AS code,
            r.value_text AS location, u.login AS user_login,
-           w.status, w.comment, w.valid_from, w.valid_to, w.created_by
+           w.status, w.is_draft, w.comment, w.valid_from, w.valid_to, w.created_by
     FROM workplaces_data w
     LEFT JOIN attr_workplace_code c ON c.id = w.code_attr_id
     LEFT JOIN attr_room r ON r.id = w.location_attr_id
@@ -57,7 +57,7 @@ CREATE VIEW users AS
            d.value_text AS department, ph.value_text AS phone,
            e.value_text AS email, cb.value_text AS cabinet,
            k.value_text AS ke, pu.value_text AS profile_url,
-           u.status, u.comment, u.valid_from, u.valid_to, u.created_by
+           u.status, u.is_draft, u.comment, u.valid_from, u.valid_to, u.created_by
     FROM users_data u
     LEFT JOIN attr_login lg ON lg.id = u.login_attr_id
     LEFT JOIN attr_fio f ON f.id = u.fio_attr_id
@@ -74,8 +74,18 @@ CREATE VIEW devices AS
            inv.value_text AS inventory_no, nm.value_text AS name,
            md.value_text AS model, cp.value_text AS cpu,
            d.ram_gb, d.disk_gb, os.value_text AS os,
-           ip.value_text AS ip, sn.value_text AS serial_no,
+           ip.value_text AS ip, mac.value_text AS mac,
+           sn.value_text AS serial_no,
            ow.value_text AS owner,
+           (SELECT fios.value_text
+              FROM user_equipment_data uex
+              JOIN users_data udx ON udx.user_id = uex.user_id
+              JOIN attr_fio fios ON fios.id = udx.fio_attr_id
+             WHERE uex.device_id = d.device_id
+               AND uex.valid_to IS NOT NULL
+             ORDER BY uex.valid_to DESC, uex.row_id DESC,
+                      udx.valid_to IS NULL DESC, udx.row_id DESC
+             LIMIT 1) AS former_owner,
            COALESCE(wl.value_text, cb.value_text) AS cabinet,
            pu.value_text AS profile_url, hn.value_text AS host_name,
            d.manufacture_date, d.inventory_date, ke.value_text AS ke,
@@ -85,7 +95,7 @@ CREATE VIEW devices AS
            phn.value_text AS phone_number, im.value_text AS imei,
            d.warranty_until, st.value_text AS storage_place,
            ru.login AS reserved_for,
-           d.status, d.comment, d.valid_from, d.valid_to, d.created_by
+           d.status, d.is_draft, d.comment, d.valid_from, d.valid_to, d.created_by
     FROM devices_data d
     LEFT JOIN attr_inv_no inv ON inv.id = d.inventory_no_attr_id
     LEFT JOIN attr_name nm ON nm.id = d.name_attr_id
@@ -93,6 +103,7 @@ CREATE VIEW devices AS
     LEFT JOIN attr_cpu cp ON cp.id = d.cpu_attr_id
     LEFT JOIN attr_os os ON os.id = d.os_attr_id
     LEFT JOIN attr_ip ip ON ip.id = d.ip_attr_id
+    LEFT JOIN attr_mac mac ON mac.id = d.mac_attr_id
     LEFT JOIN attr_serial sn ON sn.id = d.serial_no_attr_id
     LEFT JOIN attr_fio ow ON ow.id = d.owner_attr_id
     LEFT JOIN attr_room cb ON cb.id = d.cabinet_attr_id

@@ -14,7 +14,9 @@ class MonitorsModel(DictTableModel):
         Column("model", "Модель", 220),
         Column("diagonal", "Диагональ, \"", 110, "float"),
         Column("serial_no", "Серийный №", 160),
+        Column("former_owner", "Бывший ответственный", 170),
         Column("cabinet", "Кабинет", 100),
+        Column("is_draft", "Черновик", 90, "bool"),
         Column("status", "Статус", 100, "status"),
         Column("valid_from", "Действует с", 150, "datetime"),
     )

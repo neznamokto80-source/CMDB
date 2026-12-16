@@ -78,14 +78,9 @@ class BulkActionDialog(QDialog):
         options: list[tuple[str, str]] = []
         if action == "place":
             try:
-                rows = self.services.workplaces.list_current(limit=2000)
+                options = list(self.services.workplaces.choices())
             except Exception:  # noqa: BLE001 - список подсказок
-                rows = []
-            options = [
-                (str(row.get("code") or ""), str(row.get("code") or ""))
-                for row in rows
-                if row.get("code")
-            ]
+                options = []
             self.hint.setText(
                 "Устройство будет поставлено на выбранное рабочее место. "
                 "Прежнее размещение закроется."

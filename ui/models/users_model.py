@@ -17,6 +17,7 @@ class UsersModel(DictTableModel):
         Column("ke", "КЕ", 60),
         Column("phone", "Телефон", 130),
         Column("email", "Почта", 180),
+        Column("is_draft", "Черновик", 90, "bool"),
         Column("status", "Статус", 100, "status"),
         Column("valid_from", "Действует с", 150, "datetime"),
     )

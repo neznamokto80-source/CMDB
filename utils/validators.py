@@ -221,6 +221,32 @@ def normalize_date(value: str, field: str, label: str) -> str | None:
     )
 
 
+def normalize_month(value: str, field: str, label: str) -> str | None:
+    """Месяц и год в едином виде: «2026-12».
+
+    Принимаются записи «12.2026», «12-2026», «2026-12», «2026-12-10».
+    Год без месяца («2021») остаётся как есть — старые данные не портятся.
+    """
+    text = (value or "").strip()
+    if not text:
+        return None
+    if re.fullmatch(r"\d{4}", text):
+        return text
+    match = re.fullmatch(r"(\d{4})-(\d{1,2})(?:-\d{2})?", text)
+    if match:
+        year, month = match.groups()
+        if 1 <= int(month) <= 12:
+            return f"{year}-{int(month):02d}"
+    match = re.fullmatch(r"(\d{1,2})[.\-/](\d{4})", text)
+    if match:
+        month, year = match.groups()
+        if 1 <= int(month) <= 12:
+            return f"{year}-{int(month):02d}"
+    raise ValidationError(
+        field, f"{label}: укажите месяц и год, например 12.2026"
+    )
+
+
 def validate_ip(value: str, field: str = "ip") -> str | None:
     """IPv4-адрес через ipaddress (пустое значение допустимо)."""
     text = (value or "").strip()

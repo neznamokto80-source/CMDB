@@ -14,12 +14,14 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field as dc_field
+from datetime import date
 
 from utils.fields import (
     ENTITY_KEYS,
     ENTITY_LABELS,
     ENTITY_TABLES,
     FIELDS,
+    LINK_FIELDS,
     Field,
     entity_status_scope,
     status_options,
@@ -127,8 +129,7 @@ def options_for(database, entity: str, item: Field,
     if item.name == "user_login" or item.reference == "users":
         return [(login, login) for login in _user_logins(database, scope)]
     if item.reference == "workplaces":
-        return [(code, code) for code in
-                _distinct(database, "workplaces", "code")]
+        return _workplace_choices(database)
     if item.source == "rooms":
         return [(room, room) for room in _rooms(database)]
     if item.source == "cartridges":
@@ -152,12 +153,72 @@ def options_for(database, entity: str, item: Field,
     return [(value, value) for value in values]
 
 
+def _workplace_choices(database) -> list[tuple[str, str]]:
+    """Рабочие места с ответственным: «код | ФИО ответственного»."""
+    try:
+        rows = database.query(
+            "SELECT w.code, COALESCE(u.fio, '') AS fio"
+            " FROM workplaces w"
+            " LEFT JOIN users u ON u.login = w.user_login AND u.valid_to IS NULL"
+            " WHERE w.valid_to IS NULL ORDER BY w.code"
+        )
+    except Exception:  # noqa: BLE001 - старая база без колонки
+        return [(code, code) for code in
+                _distinct(database, "workplaces", "code")]
+    result: list[tuple[str, str]] = []
+    for row in rows:
+        code = str(row["code"] or "")
+        if not code:
+            continue
+        who = str(row["fio"] or "").strip()
+        result.append((code, f"{code} | {who or '—'}"))
+    return result
+
+
+def link_choices(database, entity: str, workplace: str = "",
+                 user_login: str = "") -> list[Choice]:
+    """Поля связей техники: рабочее место и пользователь."""
+    fields = LINK_FIELDS.get(entity, ())
+    if not fields:
+        return []
+    result: list[Choice] = []
+    for item in fields:
+        if item.reference == "workplaces":
+            options = _workplace_choices(database)
+            value = workplace
+        else:
+            try:
+                rows = database.query(
+                    "SELECT login, fio FROM users WHERE valid_to IS NULL"
+                    " ORDER BY login"
+                )
+            except Exception:  # noqa: BLE001
+                rows = []
+            options = []
+            for row in rows:
+                login = str(row["login"] or "")
+                fio = str(row["fio"] or "").strip()
+                options.append((login, f"{login} — {fio}" if fio else login))
+            value = user_login
+        result.append(
+            Choice(
+                name=item.name,
+                label=item.label,
+                options=options,
+                kind="text",
+                hint=item.hint,
+                value=value,
+            )
+        )
+    return result
+
+
 def filter_fields(database, entity: str, scope: str | None = None,
                   condition: str = "", params: tuple = ()) -> list[Choice]:
     """Поля фильтра: список со значениями у каждого, кроме свободного текста."""
     result = []
     for item in FIELDS.get(entity, ()):
-        if item.name in SKIP_FILTERS or item.kind == "date":
+        if item.name in SKIP_FILTERS or item.kind in ("date", "month"):
             continue
         result.append(
             Choice(
@@ -172,10 +233,24 @@ def filter_fields(database, entity: str, scope: str | None = None,
 
 
 def form_fields(database, entity: str, values: dict | None = None) -> list[Choice]:
-    """Поля формы записи: те же, что в программе."""
+    """Поля формы записи: те же, что в программе.
+
+    Новая запись (values=None): даты сразу с сегодняшним числом,
+    месяц и год — с текущими месяцем и годом.
+    """
+    is_new = values is None
     values = values or {}
+    today = date.today()
     result = []
     for item in FIELDS.get(entity, ()):
+        text = "" if values.get(item.name) is None else str(values.get(item.name))
+        if not text and is_new:
+            if item.kind == "date":
+                text = today.isoformat()
+            elif item.kind == "month":
+                text = today.strftime("%Y-%m")
+        elif item.kind == "month" and len(text) >= 7:
+            text = text[:7]
         result.append(
             Choice(
                 name=item.name,
@@ -184,8 +259,7 @@ def form_fields(database, entity: str, values: dict | None = None) -> list[Choic
                 kind=item.kind,
                 required=item.required,
                 hint=item.hint,
-                value="" if values.get(item.name) is None
-                else str(values.get(item.name)),
+                value=text,
             )
         )
     return result
@@ -304,7 +378,7 @@ def filter_html(action: str, choices: list[Choice], values: dict,
 
 
 def form_html(action: str, choices: list[Choice], hidden: dict | None = None,
-              submit: str = "Сохранить") -> str:
+              submit: str = "Сохранить", drafts: bool = False) -> str:
     """Форма записи: поля по порядку, списки с подсказками."""
     parts = []
     for choice in choices:
@@ -324,8 +398,11 @@ def form_html(action: str, choices: list[Choice], hidden: dict | None = None,
             widget = f"<select id='{field_id}' name='{esc(choice.name)}'>{options}"
             widget += "</select>"
         elif choice.kind == "date":
-            widget = (f"<input id='{field_id}' name='{esc(choice.name)}'"
-                      f" value='{esc(choice.value)}' placeholder='ГГГГ-ММ-ДД'>")
+            widget = (f"<input type='date' id='{field_id}' name='{esc(choice.name)}'"
+                      f" value='{esc(choice.value)}'>")
+        elif choice.kind == "month":
+            widget = (f"<input type='month' id='{field_id}'"
+                      f" name='{esc(choice.name)}' value='{esc(choice.value)}'>")
         elif choice.kind in ("int", "float"):
             widget = (f"<input id='{field_id}' name='{esc(choice.name)}'"
                       f" value='{esc(choice.value)}' inputmode='numeric'>")
@@ -345,13 +422,18 @@ def form_html(action: str, choices: list[Choice], hidden: dict | None = None,
         f"<input type='hidden' name='{esc(name)}' value='{esc(value)}'>"
         for name, value in (hidden or {}).items()
     )
+    draft_button = (
+        "<button class='btn btn-secondary' name='draft' value='1'>"
+        "Сохранить черновик</button>" if drafts else ""
+    )
     return (
         f"<form method='post' action='{esc(action)}'>{extra}"
         "<div class='card'>"
         f"<div class='title'>Реквизиты</div><div class='grid'>{''.join(parts)}</div>"
         "</div>"
         f"<div class='actions'><button class='btn btn-primary'>{esc(submit)}"
-        "</button><button type='button' class='btn btn-ghost' data-back>"
+        f"</button>{draft_button}"
+        "<button type='button' class='btn btn-ghost' data-back>"
         "Отмена</button></div></form>"
     )
 
@@ -406,6 +488,7 @@ __all__ = [
     "form_fields",
     "form_html",
     "key_field",
+    "link_choices",
     "options_for",
     "parse_form",
     "view_name",

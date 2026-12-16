@@ -36,6 +36,8 @@
 дополняются, правка и удаление запрещены на уровне базы.
 Версия 23 — дополнительные поля значений справочников: комментарий,
 производитель, оператор, тип собственности.
+Версия 24 — MAC у ПК, черновики (is_draft) и дата производства только
+месяц и год.
 
 Каждый шаг — либо SQL-текст, либо функция(conn). Функции нужны там, где
 решение зависит от состояния БД: добавить колонку только при её отсутствии,
@@ -49,7 +51,7 @@ from typing import Callable
 
 logger = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 23
+SCHEMA_VERSION = 24
 
 
 def current_version(conn: sqlite3.Connection) -> int:
@@ -1436,6 +1438,35 @@ def _migrate_v23(conn: sqlite3.Connection) -> None:
     logger.info("Миграция v23: добавлено колонок справочников %s", added)
 
 
+def _migrate_v24(conn: sqlite3.Connection) -> None:
+    """MAC у ПК, признак черновика и дата производства «месяц.год»."""
+    additions = {
+        "devices_data": (
+            ("mac_attr_id", "INTEGER"),
+            ("is_draft", "INTEGER NOT NULL DEFAULT 0"),
+        ),
+        "workplaces_data": (("is_draft", "INTEGER NOT NULL DEFAULT 0"),),
+        "users_data": (("is_draft", "INTEGER NOT NULL DEFAULT 0"),),
+    }
+    for table, columns in additions.items():
+        if not _table_exists(conn, table):
+            continue
+        existing = _columns(conn, table)
+        for name, decl in columns:
+            if name in existing:
+                continue
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {decl}")
+    if _table_exists(conn, "devices_data"):
+        # 2021-12-10 -> 2021-12: у даты производства остаются месяц и год.
+        conn.execute(
+            "UPDATE devices_data SET manufacture_date = substr(manufacture_date, 1, 7)"
+            " WHERE manufacture_date IS NOT NULL"
+            " AND length(manufacture_date) > 7"
+            " AND manufacture_date LIKE '____-__%'"
+        )
+    logger.info("Миграция v24: MAC, черновики, дата производства месяц.год")
+
+
 MIGRATIONS: dict[int, str | Callable[[sqlite3.Connection], None]] = {
     2: _migrate_v2,
     3: _SCHEMA_V3_STATUSES,
@@ -1459,6 +1490,7 @@ MIGRATIONS: dict[int, str | Callable[[sqlite3.Connection], None]] = {
     21: _migrate_v21,
     22: _migrate_v22,
     23: _migrate_v23,
+    24: _migrate_v24,
 }
 
 

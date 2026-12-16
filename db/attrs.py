@@ -210,6 +210,7 @@ FIELD_ATTRS: dict[str, dict[str, str]] = {
         "os": "os",
         "serial_no": "serial",
         "ip": "ip",
+        "mac": "mac",
         "owner": "fio",
         "cabinet": "room",
         "profile_url": "profile_url",

@@ -30,6 +30,7 @@ from PyQt5.QtWidgets import (
     QHBoxLayout,
     QInputDialog,
     QLabel,
+    QLineEdit,
     QMessageBox,
     QScrollArea,
     QToolButton,
@@ -152,11 +153,21 @@ class EntityDialog(QDialog):
         save_button.setText("Сохранить")
         save_button.setObjectName("primary")
         self.buttons.button(QDialogButtonBox.Cancel).setText("Отмена")
+        self.draft_button = self.buttons.addButton(
+            "Сохранить черновик", QDialogButtonBox.ActionRole
+        )
+        self.draft_button.setToolTip(
+            "Сохранить неполную запись и вернуться к ней позже"
+        )
+        self.draft_button.clicked.connect(self.accept_draft)
         self.buttons.accepted.connect(self.accept)
         self.buttons.rejected.connect(self.reject)
         # Подсказка про дату: календарь открывается стрелкой у поля.
-        if any(field.kind == "date" for field in self.fields):
-            note = QLabel("Дату можно выбрать в календаре или ввести: 10.12.2026 или год (2021).")
+        if any(field.kind in ("date", "month") for field in self.fields):
+            note = QLabel(
+                "Дата подставляется сегодняшняя. Дата производства — "
+                "только месяц и год, например 12.2026."
+            )
             note.setObjectName("hint")
             note.setWordWrap(True)
             self.main_layout.addWidget(note)
@@ -196,14 +207,22 @@ class EntityDialog(QDialog):
     def _make_widget(self, field: Field) -> QWidget:
         """Создаёт виджет поля по его описанию."""
         if field.kind == "date":
-            # Календарь: дата как дата. Пустое значение — 01.01.2000.
+            # Календарь: по умолчанию текущая дата, а не 2000 год.
             edit = QDateEdit()
             edit.setCalendarPopup(True)
             edit.setDisplayFormat("dd.MM.yyyy")
             edit.setSpecialValueText("Не указана")
-            edit.setMinimumDate(QDate(2000, 1, 1))
-            edit.setDate(QDate(2000, 1, 1))
-            edit.setToolTip(field.hint or "Выберите дату или оставьте пустой")
+            edit.setMinimumDate(QDate(1970, 1, 1))
+            edit.setDate(QDate.currentDate())
+            edit.setToolTip(field.hint or "Выберите дату в календаре")
+            return edit
+        if field.kind == "month":
+            # Дата производства: только месяц и год, например 12.2026.
+            edit = QLineEdit()
+            edit.setPlaceholderText(field.hint or "ММ.ГГГГ")
+            edit.setMaxLength(10)
+            edit.setToolTip(field.hint or "Укажите месяц и год: 12.2026")
+            edit.setText(QDate.currentDate().toString("MM.yyyy"))
             return edit
         if field.kind == "combo":
             # Список статусов — из справочника, только для этого объекта.
@@ -304,8 +323,8 @@ class EntityDialog(QDialog):
             combo.clear()
             if name == "workplace_code":
                 combo.addItem("— не размещена —", "")
-                for code in self.services.workplaces.list_keys():
-                    combo.addItem(code, code)
+                for code, label in self.services.workplaces.choices():
+                    combo.addItem(label, code)
             else:
                 combo.addItem("— не выдана —", "")
                 for value, label in self.services.users.choices():
@@ -321,8 +340,8 @@ class EntityDialog(QDialog):
         combo.setEditable(False)
         if field.reference == "workplaces":
             combo.addItem("— не размещена —", "")
-            for code in self.services.workplaces.list_keys():
-                combo.addItem(code, code)
+            for code, label in self.services.workplaces.choices():
+                combo.addItem(label, code)
         else:
             combo.addItem("— не выдана —", "")
             for value, label in self.services.users.choices():
@@ -554,15 +573,22 @@ class EntityDialog(QDialog):
                 f"{ENTITY_LABELS[self.ENTITY]} «{key}» отсутствует в актуальных данных.",
             )
             return
+        if data.get("is_draft"):
+            self.setWindowTitle(self.windowTitle() + " — черновик")
         for field in self.fields:
             widget = self.widgets[field.name]
             value = data.get(field.name)
-            if isinstance(widget, QDateEdit):
+            if field.kind == "month" and not isinstance(widget, QDateEdit):
+                text = "" if value is None else str(value)
+                if len(text) >= 7 and text[4] == "-":
+                    text = f"{text[5:7]}.{text[:4]}"
+                widget.setText(text)
+            elif isinstance(widget, QDateEdit):
                 parsed = _parse_date_value(value)
                 if parsed is not None:
                     widget.setDate(parsed)
                 else:
-                    widget.setDate(QDate(2000, 1, 1))
+                    widget.setDate(QDate.currentDate())
             elif isinstance(widget, QComboBox) and not widget.isEditable():
                 # Статус по умолчанию — active, справочное поле — пусто.
                 default = "active" if field.kind == "combo" else ""
@@ -687,8 +713,12 @@ class EntityDialog(QDialog):
     # ------------------------------------------------------------------ #
     #  Сохранение
     # ------------------------------------------------------------------ #
-    def _save(self) -> bool:
-        """Пишет запись через сервис. False — диалог остаётся открытым."""
+    def _save(self, draft: bool = False) -> bool:
+        """Пишет запись через сервис. False — диалог остаётся открытым.
+
+        draft=True — сохранить как черновик: обязательные поля можно не
+        заполнять и вернуться к записи позже.
+        """
         for widget in self.widgets.values():
             style.clear_error(widget)
 
@@ -702,9 +732,10 @@ class EntityDialog(QDialog):
                     data,
                     self.services.user,
                     expected_valid_from=getattr(self, "_opened_valid_from", ""),
+                    draft=draft,
                 )
             else:
-                self.service.create(data, self.services.user)
+                self.service.create(data, self.services.user, draft=draft)
             self._apply_links(data)
         except ValidationError as exc:
             widget = self.widgets.get(exc.field)
@@ -735,5 +766,13 @@ class EntityDialog(QDialog):
         if self.missing:
             self.reject()
             return
-        if self._save():
+        if self._save(False):
+            QDialog.accept(self)
+
+    def accept_draft(self) -> None:
+        """Сохраняет неполную запись как черновик."""
+        if self.missing:
+            self.reject()
+            return
+        if self._save(True):
             QDialog.accept(self)

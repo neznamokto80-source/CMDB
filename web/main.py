@@ -146,7 +146,8 @@ TYPE_BY_ENTITY = {value: key for key, value in ENTITY_BY_TYPE.items()}
 #: Колонки таблицы списка: первые подходящие из набора полей.
 LIST_PRIORITY = (
     "name", "fio", "login", "code", "position", "department", "model",
-    "serial_no", "owner", "location", "phone", "email", "cabinet", "status",
+    "mac", "serial_no", "owner", "former_owner", "location", "phone", "email",
+    "cabinet", "status",
 )
 #: Сколько строк показывать за раз.
 PAGE_SIZE = 500
@@ -826,7 +827,7 @@ def create_app(path: str | None = None,
     #  Карточка записи
     # ------------------------------------------------------------------ #
     @application.get("/entity/{entity}/{key}", response_class=HTMLResponse)
-    def entity_card(request: Request, entity: str, key: str):
+    def entity_card(request: Request, entity: str, key: str, error: str = ""):
         account = _login_or_none(request)
         if account is None:
             return _login_redirect()
@@ -838,7 +839,7 @@ def create_app(path: str | None = None,
         return _page(
             request, account,
             f"{forms.entity_label(entity)} {record.get(forms.key_field(entity))}",
-            _card_body(request, account, entity, record),
+            _card_body(request, account, entity, record, error),
             f"/entity/{entity}",
             "Данные записи, история версий и вложения.",
         )
@@ -850,34 +851,47 @@ def create_app(path: str | None = None,
             return _login_redirect()
         if not can_edit(account):
             return _denied(account)
-        choices = forms.form_fields(database, entity)
+        if entity not in FIELDS:
+            return HTMLResponse("Раздел не найден", status_code=404)
+        choices = forms.form_fields(database, entity) + forms.link_choices(
+            database, entity
+        )
         form = await request.form()
         values = forms.parse_form(form, choices)
+        draft = str(form.get("draft") or "") in ("1", "true", "on")
         key_name = forms.key_field(entity)
         key = str(values.get(key_name) or "").strip().upper()
+        service = services_for(request, account).entity_service(entity)
+        if draft and not key:
+            prefix = number_prefix(request.app.state.config, entity)
+            key = service.repo.next_key(prefix)
+            values[key_name] = key
         if not key:
             return _page(
                 request, account, "Новая запись",
                 error_block("Укажите номер записи.")
                 + forms.form_html(f"/entity/{entity}",
                                   _with_values(choices, values),
-                                  submit="Сохранить"),
+                                  submit="Сохранить", drafts=True),
                 f"/entity/{entity}", status=400,
             )
+        login = str(account["login"])
         try:
-            services_for(request, account).entity_service(entity).create(
-                values, str(account["login"])
-            )
+            service.create(values, login, draft=draft)
         except CmdbError as exc:
             return _page(
                 request, account, "Новая запись",
                 error_block(str(exc))
                 + forms.form_html(f"/entity/{entity}",
                                   _with_values(choices, values),
-                                  submit="Сохранить"),
+                                  submit="Сохранить", drafts=True),
                 f"/entity/{entity}", status=400,
             )
-        return RedirectResponse(f"/entity/{entity}/{key}", status_code=303)
+        link_errors = _apply_links(service, entity, key, values, login)
+        target = f"/entity/{entity}/{key}"
+        if link_errors:
+            target += "?error=" + quote("; ".join(link_errors))
+        return RedirectResponse(target, status_code=303)
 
     @application.get("/entity/{entity}/new/form", response_class=HTMLResponse)
     def entity_new_form(request: Request, entity: str):
@@ -886,13 +900,19 @@ def create_app(path: str | None = None,
             return _login_redirect()
         if not can_edit(account):
             return _denied(account)
-        choices = forms.form_fields(database, entity)
+        if entity not in FIELDS:
+            return HTMLResponse("Раздел не найден", status_code=404)
+        choices = forms.form_fields(database, entity) + forms.link_choices(
+            database, entity
+        )
         return _page(
             request, account, "Новая запись: " + forms.entity_label(entity),
             error_block("")
-            + forms.form_html(f"/entity/{entity}", choices, submit="Создать"),
+            + forms.form_html(f"/entity/{entity}", choices, submit="Создать",
+                              drafts=True),
             f"/entity/{entity}",
-            "Пустые поля можно не заполнять: их проверит программа.",
+            "Пустые поля можно не заполнять: их проверит программа. "
+            "Неполную запись можно сохранить черновиком.",
         )
 
     @application.post("/entity/{entity}/{key}")
@@ -909,12 +929,15 @@ def create_app(path: str | None = None,
         choices = _edit_fields(database, entity, record)
         values = forms.parse_form(form, choices)
         values.pop(forms.key_field(entity), None)
+        draft = str(form.get("draft") or "") in ("1", "true", "on")
         expected = str(form.get("version") or "")
         action = f"/entity/{entity}/{record[forms.key_field(entity)]}"
+        service = services_for(request, account).entity_service(entity)
+        login = str(account["login"])
         try:
-            services_for(request, account).entity_service(entity).update(
-                str(record[forms.key_field(entity)]), values,
-                str(account["login"]), expected_valid_from=expected or None,
+            service.update(
+                str(record[forms.key_field(entity)]), values, login,
+                expected_valid_from=expected or None, draft=draft,
             )
         except StaleVersionError:
             fresh = _record(database, account, entity, key) or record
@@ -922,17 +945,25 @@ def create_app(path: str | None = None,
                 request, account, "Запись изменилась",
                 error_block("Запись изменил другой пользователь. Проверьте "
                             "текущие значения и сохраните снова.")
-                + forms.form_html(action, _edit_fields(database, entity, fresh)),
+                + forms.form_html(action, _edit_fields(database, entity, fresh),
+                                  drafts=True),
                 f"/entity/{entity}", status=409,
             )
         except CmdbError as exc:
             return _page(
                 request, account, "Не сохранено",
                 error_block(str(exc))
-                + forms.form_html(action, choices),
+                + forms.form_html(action, _with_values(choices, values),
+                                  drafts=True),
                 f"/entity/{entity}", status=400,
             )
-        return RedirectResponse(action, status_code=303)
+        link_errors = _apply_links(
+            service, entity, str(record[forms.key_field(entity)]), values, login
+        )
+        target = action
+        if link_errors:
+            target += "?error=" + quote("; ".join(link_errors))
+        return RedirectResponse(target, status_code=303)
 
     @application.post("/entity/{entity}/{key}/delete")
     def entity_delete(request: Request, entity: str, key: str):
@@ -2999,16 +3030,18 @@ def _search(database, account: dict, text: str) -> list[dict]:
                                   department_scope(account))
     device_sql = (
         "SELECT inventory_no, device_type, model, name, owner, cabinet,"
-        " serial_no FROM devices WHERE valid_to IS NULL" + condition
+        " serial_no, former_owner, mac FROM devices WHERE valid_to IS NULL"
+        + condition
     )
     device_params: list = list(params)
     if like is not None:
         device_sql += (
             " AND (cf(inventory_no) LIKE ? OR cf(model) LIKE ?"
             " OR cf(name) LIKE ? OR cf(serial_no) LIKE ?"
-            " OR cf(owner) LIKE ? OR cf(cabinet) LIKE ?)"
+            " OR cf(owner) LIKE ? OR cf(cabinet) LIKE ?"
+            " OR cf(former_owner) LIKE ? OR cf(mac) LIKE ?)"
         )
-        device_params.extend([like] * 6)
+        device_params.extend([like] * 8)
     device_rows = database.query(
         device_sql + " ORDER BY inventory_no LIMIT 200", tuple(device_params)
     )
@@ -3116,7 +3149,10 @@ def _list_body(database, entity: str, rows: list[dict], values: dict,
     table_rows = []
     for row in rows:
         key = str(row.get(key_name) or "")
-        cells = [f"<a href='/entity/{entity}/{esc(key)}'>{esc(key)}</a>"]
+        key_cell = f"<a href='/entity/{entity}/{esc(key)}'>{esc(key)}</a>"
+        if row.get("is_draft"):
+            key_cell += " " + chip("черновик", "warn")
+        cells = [key_cell]
         for name in names:
             cells.append(esc(_value_text(name, row.get(name))))
         table_rows.append(cells)
@@ -3168,13 +3204,94 @@ def _record(database, account: dict, entity: str, key: str) -> dict | None:
     return dict(row) if row else None
 
 
+def _apply_links(service, entity: str, key: str, values: dict,
+                 author: str) -> list[str]:
+    """Применяет рабочее место и пользователя после сохранения записи."""
+    equipment_type = TYPE_BY_ENTITY.get(entity)
+    if not equipment_type:
+        return []
+    errors: list[str] = []
+    workplace = str(values.get("workplace_code") or "").strip()
+    try:
+        current = service.links.owner_of(equipment_type, key)
+    except Exception:  # noqa: BLE001 - связь не ломает сохранение
+        current = None
+    current_code = str(current["workplace_code"]) if current else ""
+    if workplace.upper() != current_code.upper():
+        try:
+            if current:
+                service.links.detach_by_row(int(current["row_id"]), author)
+            if workplace:
+                service.links.attach(
+                    workplace, equipment_type, key, user=author
+                )
+        except CmdbError as exc:
+            errors.append(str(exc))
+    login = str(values.get("assigned_login") or "").strip().lower()
+    try:
+        links = service.user_links.users_of_device(equipment_type, key)
+    except Exception:  # noqa: BLE001
+        links = []
+    logins = [str(link["user_login"]) for link in links]
+    if login and login not in logins:
+        try:
+            service.user_links.attach(
+                login, equipment_type, key, "owner", "", author
+            )
+            for link in links:
+                service.user_links.detach_by_row(int(link["row_id"]), author)
+        except CmdbError as exc:
+            errors.append(str(exc))
+    elif not login and links:
+        try:
+            for link in links:
+                service.user_links.detach_by_row(int(link["row_id"]), author)
+        except CmdbError as exc:
+            errors.append(str(exc))
+    return errors
+
+
+def _link_values(database, entity: str, key: str) -> tuple[str, str]:
+    """Текущие связи записи: код рабочего места и логин пользователя."""
+    equipment_type = TYPE_BY_ENTITY.get(entity)
+    if not equipment_type or not key:
+        return "", ""
+    workplace = ""
+    login = ""
+    try:
+        row = database.query_one(
+            "SELECT workplace_code FROM workplace_equipment"
+            " WHERE equipment_type = ? AND equipment_no = ? AND valid_to IS NULL",
+            (equipment_type, key),
+        )
+        if row is not None:
+            workplace = str(row["workplace_code"] or "")
+        rows = database.query(
+            "SELECT user_login FROM user_equipment"
+            " WHERE equipment_type = ? AND equipment_no = ? AND valid_to IS NULL"
+            " ORDER BY CASE WHEN relation = 'owner' THEN 0 ELSE 1 END,"
+            " user_login",
+            (equipment_type, key),
+        )
+        if rows:
+            login = str(rows[0]["user_login"] or "")
+    except Exception:  # noqa: BLE001 - связи не ломают форму
+        pass
+    return workplace, login
+
+
 def _edit_fields(database, entity: str, record: dict) -> list[forms.Choice]:
-    """Поля формы правки: ключ не меняется."""
+    """Поля формы правки: ключ не меняется, связи показаны текущие."""
     key_name = forms.key_field(entity)
-    return [
+    choices = [
         choice for choice in forms.form_fields(database, entity, record)
         if choice.name != key_name
     ]
+    workplace, login = _link_values(
+        database, entity, str(record.get(key_name) or "")
+    )
+    choices += forms.link_choices(database, entity, workplace, login)
+    return choices
 
 
 def _with_values(choices: list[forms.Choice], values: dict) -> list[forms.Choice]:
@@ -3191,16 +3308,24 @@ def _with_values(choices: list[forms.Choice], values: dict) -> list[forms.Choice
 
 
 def _card_body(request: Request, account: dict, entity: str,
-               record: dict) -> str:
+               record: dict, error: str = "") -> str:
     """Карточка: форма, история и вложения."""
     database = request.app.state.database
     key = str(record[forms.key_field(entity)])
     parts = []
+    if error:
+        parts.append(error_block(error))
+    if record.get("is_draft"):
+        parts.append(
+            "<p class='muted'>Черновик: запись заполнена не полностью. "
+            "Дозаполните реквизиты и нажмите «Сохранить».</p>"
+        )
     if can_edit(account):
         parts.append(forms.form_html(
             f"/entity/{entity}/{key}",
             _edit_fields(database, entity, record),
             hidden={"version": record.get("valid_from") or ""},
+            drafts=True,
         ))
         if account.get("role") == "admin":
             parts.append(

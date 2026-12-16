@@ -18,7 +18,9 @@ class LaptopsModel(DictTableModel):
         Column("os", "ОС", 130),
         Column("ip", "IP-адрес", 120),
         Column("serial_no", "Серийный №", 140),
+        Column("former_owner", "Бывший ответственный", 170),
         Column("cabinet", "Кабинет", 100),
+        Column("is_draft", "Черновик", 90, "bool"),
         Column("status", "Статус", 100, "status"),
         Column("valid_from", "Действует с", 150, "datetime"),
     )

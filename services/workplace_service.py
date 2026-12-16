@@ -27,14 +27,17 @@ class WorkplaceService:
         self.links = LinkRepository(database)
 
     # --- запись -------------------------------------------------------
-    def create(self, entity: dict, user: str | None = None) -> int:
-        return self.repo.create(entity or {}, user or self.user)
+    def create(self, entity: dict, user: str | None = None,
+               draft: bool = False) -> int:
+        return self.repo.create(entity or {}, user or self.user, draft=draft)
 
     def update(self, business_key: str, changes: dict,
                user: str | None = None,
-               expected_valid_from: str | None = None) -> tuple[int, bool]:
+               expected_valid_from: str | None = None,
+               draft: bool | None = None) -> tuple[int, bool]:
         return self.repo.update(
-            business_key, changes or {}, user or self.user, expected_valid_from
+            business_key, changes or {}, user or self.user,
+            expected_valid_from, draft=draft,
         )
 
     def soft_delete(self, business_key: str, user: str | None = None) -> None:
@@ -67,12 +70,16 @@ class WorkplaceService:
         return self.repo.list_keys()
 
     def choices(self) -> list[tuple[str, str]]:
-        """Пары (код, подпись) для выпадающего списка рабочих мест."""
+        """Пары (код, подпись) для выпадающего списка рабочих мест.
+
+        Подпись — «рабочее место | ответственный»: при заведении техники
+        сразу видно, кто отвечает за выбранное РМ.
+        """
         result: list[tuple[str, str]] = []
         for row in self.repo.list_current("", "", None):
             code = str(row["code"])
-            location = str(row.get("location") or "").strip()
-            result.append((code, f"{code} — {location}" if location else code))
+            who = str(row.get("user_fio") or row.get("user_login") or "").strip()
+            result.append((code, f"{code} | {who or '—'}"))
         return result
 
     # --- карточка -----------------------------------------------------

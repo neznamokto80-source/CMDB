@@ -53,8 +53,8 @@ class LinkDialog(QDialog):
         form.setContentsMargins(16, 12, 16, 12)
 
         self.workplace_combo = QComboBox(self)
-        for code in services.workplaces.list_keys():
-            self.workplace_combo.addItem(code, code)
+        for code, label in services.workplaces.choices():
+            self.workplace_combo.addItem(label, code)
         if workplace_code:
             index = self.workplace_combo.findData(workplace_code.strip().upper())
             if index >= 0:

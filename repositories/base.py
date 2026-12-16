@@ -45,6 +45,9 @@ from utils.timeutil import next_after, now_utc, to_utc_iso
 
 logger = logging.getLogger(__name__)
 
+#: Поля только для чтения: значение собирает представление (история связей).
+READONLY_FIELDS: frozenset[str] = frozenset({"former_owner"})
+
 
 class VersionedRepository:
     """Общая часть репозиториев версионных сущностей."""
@@ -120,14 +123,18 @@ class VersionedRepository:
                 return candidate
             number += 1
 
-    def clean(self, values: dict, partial: bool = False) -> dict:
+    def clean(self, values: dict, partial: bool = False,
+              draft: bool = False) -> dict:
         """Проверяет и нормализует значения полей.
 
         partial=True — обновление: проверяются только переданные поля,
-        остальные берутся из текущей версии.
+        остальные берутся из текущей версии. draft=True — черновик:
+        обязательные текстовые поля можно не заполнять.
         """
         result: dict = {}
         for name in self.columns:
+            if name in READONLY_FIELDS:
+                continue
             field = self._fields[name]
             if name not in values:
                 if partial:
@@ -159,6 +166,8 @@ class VersionedRepository:
                 result[name] = validators.validate_mac(raw, name)
             elif field.kind == "date":
                 result[name] = validators.normalize_date(raw, name, field.label)
+            elif field.kind == "month":
+                result[name] = validators.normalize_month(raw, name, field.label)
             elif field.kind == "int":
                 result[name] = validators.validate_positive_int(
                     raw, name, field.label, max_value=1_000_000
@@ -172,7 +181,8 @@ class VersionedRepository:
                                                         field.max_len or 32)
             else:
                 result[name] = validators.validate_text(
-                    raw, name, field.label, field.max_len, field.required
+                    raw, name, field.label, field.max_len,
+                    field.required and not draft,
                 )
 
         if not partial and self.key_field not in result:
@@ -443,14 +453,19 @@ class VersionedRepository:
     # ------------------------------------------------------------------ #
     #  Запись
     # ------------------------------------------------------------------ #
-    def create(self, entity: dict | None = None, user: str = "", **values) -> int:
+    def create(self, entity: dict | None = None, user: str = "",
+               draft: bool = False, **values) -> int:
         """Создаёт первую версию записи. Возвращает row_id."""
         data = dict(entity or {})
         data.update(values)
-        cleaned = self.clean(data)
+        if draft and not str(data.get(self.key_field) or "").strip():
+            data[self.key_field] = self.next_key()
+        cleaned = self.clean(data, draft=draft)
+        cleaned["is_draft"] = 1 if draft else 0
         key = cleaned[self.key_field]
         moment = now_utc()
-        diff = diff_dicts(None, cleaned, self.columns)
+        diff_columns = tuple(self.columns) + ("is_draft",)
+        diff = diff_dicts(None, cleaned, diff_columns)
 
         with self.db.transaction() as conn:
             validators.validate_unique_current(
@@ -476,18 +491,20 @@ class VersionedRepository:
         changes: dict,
         user: str = "",
         expected_valid_from: str | None = None,
+        draft: bool | None = None,
     ) -> tuple[int, bool]:
         """Изменяет запись по SCD2. Возвращает (row_id, были ли изменения).
 
         expected_valid_from — версия, которую открыл пользователь. Сверка идёт
         внутри транзакции: если запись уже изменили, сохранение отменяется и
-        правка не затирает чужую.
+        правка не затирает чужую. draft=True — сохранить как черновик,
+        draft=False — снять признак черновика, None — не менять его.
         """
         key = self.normalize_key(business_key)
         prepared = dict(changes)
         # Бизнес-ключ меняется не правкой, а созданием новой записи.
         prepared.pop(self.key_field, None)
-        cleaned = self.clean(prepared, partial=True)
+        cleaned = self.clean(prepared, partial=True, draft=bool(draft))
 
         with self.db.transaction() as conn:
             current = self._current_row(conn, key)
@@ -507,9 +524,13 @@ class VersionedRepository:
 
             before = dict(current)
             merged = {name: before.get(name) for name in self.columns}
+            merged["is_draft"] = int(before.get("is_draft") or 0)
             merged.update(cleaned)
+            if draft is not None:
+                merged["is_draft"] = 1 if draft else 0
 
-            diff = diff_dicts(before, merged, self.columns)
+            diff_columns = tuple(self.columns) + ("is_draft",)
+            diff = diff_dicts(before, merged, diff_columns)
             if not diff:
                 return int(current["row_id"]), False
 
@@ -606,6 +627,8 @@ class VersionedRepository:
             columns.append(self.entity_id_column)
             params.append(self._entity_id(conn, values))
         for name in self.columns:
+            if name in READONLY_FIELDS:
+                continue
             raw = values.get(name)
             if name in ref_map:
                 # Ссылка на пользователя: хранится номер пользователя.
@@ -631,6 +654,8 @@ class VersionedRepository:
             else:
                 columns.append(name)
                 params.append(raw)
+        columns.append("is_draft")
+        params.append(1 if values.get("is_draft") else 0)
         columns += ["valid_from", "valid_to", "created_by"]
         params += [moment, None, user]
         return columns, params
