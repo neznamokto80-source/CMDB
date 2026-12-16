@@ -14,6 +14,7 @@ from PyQt5.QtCore import QAbstractTableModel, QModelIndex, Qt
 from PyQt5.QtGui import QColor
 
 from ui import style
+from ui.design.theme import theme_manager
 from utils.timeutil import to_local_text
 from utils.validators import EQUIPMENT_LABELS, RELATION_LABELS, STATUS_LABELS
 
@@ -40,6 +41,18 @@ class DictTableModel(QAbstractTableModel):
     def __init__(self, parent=None):
         super().__init__(parent)
         self._rows: list[dict] = []
+        theme_manager().themeChanged.connect(self._on_theme_changed)
+
+    def _on_theme_changed(self, *_args) -> None:
+        """Перерисовывает цвета ячеек (архивные строки) после смены темы."""
+        rows = self.rowCount()
+        columns = self.columnCount()
+        if rows > 0 and columns > 0:
+            self.dataChanged.emit(
+                self.index(0, 0),
+                self.index(rows - 1, columns - 1),
+                [Qt.ForegroundRole, Qt.BackgroundRole],
+            )
 
     # ------------------------------------------------------------------ #
     #  Данные
@@ -155,5 +168,5 @@ def status_color(value: str) -> QColor:
     if value == "written_off":
         return style.error_color()
     if value == "repair":
-        return QColor("#f9e2af") if style.is_dark() else QColor("#df8e1d")
+        return style.warning_color()
     return style.ok_color()

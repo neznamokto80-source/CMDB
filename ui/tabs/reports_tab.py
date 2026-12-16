@@ -29,6 +29,7 @@ from PyQt5.QtWidgets import (
 
 from services.report_service import REPORTS
 from utils.export import ExportUnavailable, default_name, export_csv, export_excel
+from ui.design.qss import print_css
 from ui.tablefit import fit_columns
 
 
@@ -212,12 +213,7 @@ class ReportsTab(QWidget):
 <html lang="ru"><head><meta charset="utf-8">
 <title>{html.escape(self.report['title'])}</title>
 <style>
- body {{ font-family: Arial, sans-serif; margin: 20px; }}
- h1 {{ font-size: 16px; }}
- table {{ border-collapse: collapse; width: 100%; font-size: 12px; }}
- th, td {{ border: 1px solid #888; padding: 4px 6px; }}
- th {{ background: #eee; }}
-</style></head><body>
+{print_css()}</style></head><body>
 <h1>{html.escape(self.report['title'])}</h1>
 <table><tr>{head}</tr>{body}</table>
 </body></html>

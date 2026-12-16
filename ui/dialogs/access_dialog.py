@@ -32,6 +32,7 @@ from PyQt5.QtWidgets import (
 
 from utils.access import ROLES, ROLE_LABELS
 from utils.errors import CmdbError
+from ui.design.widgets import set_state
 from ui.tablefit import fit_columns
 
 #: Колонки списка: подпись и ключ.
@@ -205,10 +206,10 @@ class UserEditDialog(QDialog):
         if self.no_password_check.isChecked():
             self.password_edit.setEnabled(False)
             self.repeat_edit.setEnabled(False)
-            self.password_status.setStyleSheet("color: #2e7d32;")
             self.password_status.setText(
                 "Пароль не задан: вход с пустым паролем разрешён."
             )
+            set_state(self.password_status, "ok")
             self.buttons.button(QDialogButtonBox.Ok).setEnabled(True)
             return
         self.password_edit.setEnabled(True)
@@ -219,24 +220,22 @@ class UserEditDialog(QDialog):
         problem = self._password_problem()
         if not adding and not password:
             if single:
-                self.password_status.setStyleSheet("color: #666666;")
                 self.password_status.setText(
                     "Пока пользователь один: пароль может быть простым или "
                     "пустым. Пустое поле пароль не меняет."
                 )
             else:
-                self.password_status.setStyleSheet("color: #666666;")
                 self.password_status.setText(
                     "Оставьте пустым, чтобы не менять пароль."
                 )
+            set_state(self.password_status, "muted")
         elif problem:
-            self.password_status.setStyleSheet("color: #d20f39;")
             self.password_status.setText("Пароль не подходит: " + problem)
+            set_state(self.password_status, "error")
         elif password != repeat:
-            self.password_status.setStyleSheet("color: #d20f39;")
             self.password_status.setText("Пароли не совпадают.")
+            set_state(self.password_status, "error")
         else:
-            self.password_status.setStyleSheet("color: #2e7d32;")
             if single:
                 self.password_status.setText(
                     "Пароль подходит. Пока пользователь один, политика не "
@@ -244,6 +243,7 @@ class UserEditDialog(QDialog):
                 )
             else:
                 self.password_status.setText("Пароль подходит.")
+            set_state(self.password_status, "ok")
         save = self.buttons.button(QDialogButtonBox.Ok)
         invalid = bool(problem) or (
             password != repeat and (bool(password) or bool(repeat))

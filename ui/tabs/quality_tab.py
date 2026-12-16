@@ -9,7 +9,6 @@
 from __future__ import annotations
 
 from PyQt5.QtCore import Qt, pyqtSignal
-from PyQt5.QtGui import QColor
 from PyQt5.QtWidgets import (
     QAbstractItemView,
     QHBoxLayout,
@@ -21,6 +20,8 @@ from PyQt5.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+from ui import style
+from ui.design.theme import theme_manager
 from ui.tablefit import fit_columns
 
 
@@ -36,6 +37,7 @@ class QualityTab(QWidget):
         self.config = config
         self.issues: list[dict] = []
         self._build_ui()
+        theme_manager().themeChanged.connect(self.refresh_theme)
         self.refresh()
 
     def _build_ui(self) -> None:
@@ -81,7 +83,7 @@ class QualityTab(QWidget):
         self.table.setRowCount(len(self.issues))
         for row, issue in enumerate(self.issues):
             problem = QTableWidgetItem(str(issue["problem"]))
-            problem.setForeground(QColor("#f38ba8"))
+            problem.setForeground(style.error_color())
             problem.setData(Qt.UserRole, str(issue["entity"]))
             self.table.setItem(row, 0, problem)
             self.table.setItem(row, 1, QTableWidgetItem(str(issue["object"])))
@@ -100,6 +102,14 @@ class QualityTab(QWidget):
                 "Проблем нет: серийные номера, рабочие места, ответственные и "
                 "даты инвентаризации заполнены."
             )
+
+    def refresh_theme(self, *_args) -> None:
+        """Обновляет цвет проблем после смены темы."""
+        color = style.error_color()
+        for row in range(self.table.rowCount()):
+            item = self.table.item(row, 0)
+            if item is not None:
+                item.setForeground(color)
 
     def _open_row(self, index) -> None:
         """Открывает карточку записи из строки отчёта."""

@@ -15,7 +15,6 @@ from __future__ import annotations
 from pathlib import Path
 
 from PyQt5.QtCore import Qt
-from PyQt5.QtGui import QColor
 from PyQt5.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
@@ -46,6 +45,8 @@ from utils.importer import (
     read_sheets,
 )
 from utils.paths import app_dir
+from ui import style
+from ui.design.theme import theme_manager
 from ui.tablefit import fit_columns
 
 # Сколько строк показывать в предварительной таблице.
@@ -77,6 +78,7 @@ class ImportDialog(QDialog):
         self.setWindowTitle("Импорт данных из CSV, Excel или ODS")
         self.resize(1080, 720)
         self._build_ui(entity)
+        theme_manager().themeChanged.connect(self.refresh_theme)
         self._update_summary()
 
     # ------------------------------------------------------------------ #
@@ -402,29 +404,54 @@ class ImportDialog(QDialog):
                 text = str(row.values.get(name, "") or "")
                 cell = QTableWidgetItem(text)
                 if name == key_field and not text:
-                    cell.setBackground(QColor("#f38ba8"))
+                    cell.setData(Qt.UserRole, "missing_key")
                 self.table.setItem(row_index, column, cell)
 
             if row.ok:
                 check = QTableWidgetItem(row.action_label)
                 if row.action == "same":
-                    check.setForeground(QColor("#a6adc8"))
+                    check.setData(Qt.UserRole, "same")
                 elif row.action == "update":
-                    check.setForeground(QColor("#89b4fa"))
+                    check.setData(Qt.UserRole, "update")
                     if row.changes:
                         check.setToolTip(
                             "Изменится: " + ", ".join(sorted(row.changes))
                         )
             else:
                 check = QTableWidgetItem("Ошибка: " + "; ".join(row.errors))
-                check.setForeground(QColor("#f38ba8"))
+                check.setData(Qt.UserRole, "error")
             self.table.setItem(row_index, len(columns) - 1, check)
+        self._recolor_items()
 
         fit_columns(self.table)
         for index in range(self.table.columnCount()):
             self.table.setColumnWidth(
                 index, max(80, min(320, self.table.columnWidth(index)))
             )
+
+    def _recolor_items(self) -> None:
+        """Раскрашивает ячейки предпросмотра цветами текущей темы."""
+        missing = style.error_color()
+        muted = style.muted_color()
+        accent = style.accent_color()
+        for row_index in range(self.table.rowCount()):
+            for column_index in range(self.table.columnCount()):
+                item = self.table.item(row_index, column_index)
+                if item is None:
+                    continue
+                tag = item.data(Qt.UserRole)
+                if tag == "missing_key":
+                    item.setBackground(missing)
+                elif tag == "same":
+                    item.setForeground(muted)
+                elif tag == "update":
+                    item.setForeground(accent)
+                elif tag == "error":
+                    item.setForeground(missing)
+
+    def refresh_theme(self, *_args) -> None:
+        """Перекрашивает предпросмотр после смены темы."""
+        self._recolor_items()
 
     # ------------------------------------------------------------------ #
     #  Итоги и загрузка
