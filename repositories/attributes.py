@@ -253,8 +253,8 @@ class AttributeValueRepository:
                         columns.append(column)
                         params.append(str(details.get(column) or "").strip()[:300] or None)
             cursor = conn.execute(
-                f"INSERT INTO {table}({", ".join(columns)})"
-                f" VALUES ({", ".join("?" for _ in columns)})",
+                f"INSERT INTO {table}({', '.join(columns)})"
+                f" VALUES ({', '.join('?' for _ in columns)})",
                 params,
             )
             attr_id = int(cursor.lastrowid)
@@ -332,8 +332,8 @@ class AttributeValueRepository:
                 insert_columns.append(column)
                 insert_params.append(new_details.get(column) or None)
             cursor = conn.execute(
-                f"INSERT INTO {table}({", ".join(insert_columns)})"
-                f" VALUES ({", ".join("?" for _ in insert_columns)})",
+                f"INSERT INTO {table}({', '.join(insert_columns)})"
+                f" VALUES ({', '.join('?' for _ in insert_columns)})",
                 insert_params,
             )
             new_id = int(cursor.lastrowid)
