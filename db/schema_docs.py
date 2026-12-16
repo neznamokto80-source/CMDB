@@ -59,6 +59,8 @@ DEVICE = {
     "storage_place_attr_id": "Место хранения: attr_storage_place.id",
     "reserved_for_id": "Зарезервировано для: users_data.user_id",
     "status": "Код статуса из справочника statuses",
+    "is_draft": "1 — черновик записи, 0 — готовая запись",
+    "mac_attr_id": "MAC-адрес: attr_mac.id",
 }
 
 DEVICE.update(VERSIONED)
@@ -72,6 +74,7 @@ WORKPLACE = {
     "location_attr_id": "Расположение: attr_room.id",
     "user_id": "Ответственный: users_data.user_id",
     "status": "Код статуса из справочника statuses",
+    "is_draft": "1 — черновик записи, 0 — готовая запись",
 }
 
 WORKPLACE.update(VERSIONED)
@@ -91,6 +94,7 @@ USER = {
     "ke_attr_id": "Номер КЕ: attr_ke.id",
     "profile_url_attr_id": "Ссылка на профиль: attr_profile_url.id",
     "status": "Код статуса из справочника statuses",
+    "is_draft": "1 — черновик записи, 0 — готовая запись",
 }
 
 USER.update(VERSIONED)
