@@ -1,9 +1,10 @@
 """
 Раздел «Программы и лицензии».
 
-Одна строка — одна лицензия: программа, ключ, сколько мест оплачено и сколько
-занято, срок действия. Устройства, где стоит лицензия, показываются в
-отдельной таблице снизу.
+Одна строка — программа с данными лицензии: ключ, места, срок действия.
+Программа без лицензии тоже видна в списке: ключ и места пустые, пока
+лицензию не заведут. Заведения, изменения и удаления — в отдельных окнах,
+как у техники. Устройства лицензии показываются в таблице снизу.
 
 Ключи видны только администратору: раздел читают все, меняет администратор.
 """
@@ -11,12 +12,9 @@ from __future__ import annotations
 
 from PyQt5.QtWidgets import (
     QAbstractItemView,
-    QComboBox,
     QHBoxLayout,
     QHeaderView,
-    QInputDialog,
     QLabel,
-    QLineEdit,
     QMessageBox,
     QPushButton,
     QSplitter,
@@ -27,9 +25,16 @@ from PyQt5.QtWidgets import (
 )
 from PyQt5.QtCore import Qt
 
-from services.license_service import KINDS
+from services.license_service import display_date
 from utils.errors import CmdbError
+from utils.timeutil import parse_iso
+from utils.validators import EQUIPMENT_LABELS
 from ui.tablefit import fit_columns
+from ui.dialogs.software_dialog import (
+    DeviceAssignDialog,
+    LicenseDialog,
+    SoftwareDialog,
+)
 
 #: Колонки лицензий: подпись и ключ.
 LICENSE_COLUMNS: tuple[tuple[str, str], ...] = (
@@ -47,6 +52,17 @@ DEVICE_COLUMNS: tuple[tuple[str, str], ...] = (
     ("inventory_no", "Инвентарный номер"),
     ("assigned_at", "Поставлено"),
 )
+
+
+def _assigned_text(value) -> str:
+    """Момент установки лицензии: ДД/ММ/ГГГГ ЧЧ:ММ."""
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    try:
+        return parse_iso(text).astimezone().strftime("%d/%m/%Y %H:%M")
+    except ValueError:
+        return text
 
 
 class SoftwareTab(QWidget):
@@ -84,6 +100,7 @@ class SoftwareTab(QWidget):
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.Interactive)
         self.table.setHorizontalHeaderLabels([label for _key, label in LICENSE_COLUMNS])
         self.table.itemSelectionChanged.connect(self._reload_devices)
+        self.table.doubleClicked.connect(lambda _index: self.edit_selected())
         splitter.addWidget(self.table)
 
         devices_page = QWidget(self)
@@ -103,13 +120,24 @@ class SoftwareTab(QWidget):
         splitter.setSizes([400, 200])
         root.addWidget(splitter, 1)
 
+        # Два ряда кнопок: программы и лицензии. Иначе текст обрезается.
         buttons = QHBoxLayout()
+        buttons.setSpacing(6)
         self.add_software_button = QPushButton("Добавить программу…")
         self.add_software_button.setObjectName("secondary")
         self.add_software_button.clicked.connect(self.add_software)
+        self.edit_software_button = QPushButton("Изменить программу…")
+        self.edit_software_button.setObjectName("secondary")
+        self.edit_software_button.clicked.connect(self.edit_software)
+        self.remove_software_button = QPushButton("Удалить программу")
+        self.remove_software_button.setObjectName("danger")
+        self.remove_software_button.clicked.connect(self.remove_software)
         self.add_license_button = QPushButton("Добавить лицензию…")
         self.add_license_button.setObjectName("primary")
         self.add_license_button.clicked.connect(self.add_license)
+        self.edit_license_button = QPushButton("Изменить лицензию…")
+        self.edit_license_button.setObjectName("secondary")
+        self.edit_license_button.clicked.connect(self.edit_license)
         self.assign_button = QPushButton("Установить на устройство…")
         self.assign_button.setObjectName("secondary")
         self.assign_button.clicked.connect(self.assign_device)
@@ -123,13 +151,24 @@ class SoftwareTab(QWidget):
         refresh.setObjectName("secondary")
         refresh.clicked.connect(self.refresh)
 
-        for button in (self.add_software_button, self.add_license_button,
-                       self.assign_button, self.unassign_button,
-                       self.remove_button):
+        for button in (
+            self.add_software_button, self.edit_software_button,
+            self.remove_software_button,
+        ):
             buttons.addWidget(button)
         buttons.addStretch(1)
         buttons.addWidget(refresh)
         root.addLayout(buttons)
+
+        license_buttons = QHBoxLayout()
+        license_buttons.setSpacing(6)
+        for button in (
+            self.add_license_button, self.edit_license_button,
+            self.assign_button, self.unassign_button, self.remove_button,
+        ):
+            license_buttons.addWidget(button)
+        license_buttons.addStretch(1)
+        root.addLayout(license_buttons)
 
         self.apply_role()
 
@@ -137,14 +176,50 @@ class SoftwareTab(QWidget):
     #  Данные
     # ------------------------------------------------------------------ #
     def refresh(self) -> None:
-        """Перечитывает лицензии и сводку."""
+        """Перечитывает программы, лицензии и сводку."""
         service = self.services.licenses
         try:
-            self.items = service.licenses()
+            licenses = service.licenses()
+            programs = service.software()
             stats = service.summary()
         except CmdbError as exc:
             QMessageBox.warning(self, "Лицензии", str(exc))
-            self.items, stats = [], {}
+            licenses, programs, stats = [], [], {}
+        by_software: dict[int, list[dict]] = {}
+        for license_item in licenses:
+            by_software.setdefault(int(license_item["software_id"]), []).append(
+                license_item
+            )
+        rows: list[dict] = []
+        for program in programs:
+            software_id = int(program["software_id"])
+            program_licenses = by_software.get(software_id) or []
+            if not program_licenses:
+                rows.append({
+                    "software_id": software_id,
+                    "software": str(program.get("name") or ""),
+                    "vendor": str(program.get("vendor") or ""),
+                    "kind": str(program.get("kind") or ""),
+                    "license_id": None,
+                    "license_key": "",
+                    "seats": "",
+                    "used": "",
+                    "free": "",
+                    "valid_until": "",
+                    "expired": False,
+                })
+            else:
+                for license_item in program_licenses:
+                    item = dict(license_item)
+                    item["software_id"] = software_id
+                    item["software"] = str(program.get("name") or "")
+                    item["kind"] = str(program.get("kind") or "")
+                    rows.append(item)
+        rows.sort(key=lambda item: (
+            str(item.get("software") or "").casefold(),
+            str(item.get("valid_until") or ""),
+        ))
+        self.items = rows
         if stats:
             self.summary.setText(
                 f"Программ: {stats['software']} · лицензий: {stats['licenses']} · "
@@ -154,20 +229,41 @@ class SoftwareTab(QWidget):
         self.table.setRowCount(len(self.items))
         for row, item in enumerate(self.items):
             values = dict(item)
-            if values.get("expired"):
-                values["valid_until"] = f"{values.get('valid_until')} (истекла)"
+            values["valid_until"] = display_date(item.get("valid_until") or "")
+            if item.get("expired"):
+                values["valid_until"] = f"{values['valid_until']} (истекла)"
             for column, (name, _label) in enumerate(LICENSE_COLUMNS):
-                self.table.setItem(
-                    row, column, QTableWidgetItem(str(values.get(name) or ""))
-                )
+                value = values.get(name)
+                cell = QTableWidgetItem("" if value is None else str(value))
+                if column == 0:
+                    cell.setData(Qt.UserRole, item)
+                self.table.setItem(row, column, cell)
         fit_columns(self.table)
         self._reload_devices()
 
-    def _selected_license(self) -> dict | None:
-        row = self.table.currentRow()
+    def _selected_item(self) -> dict | None:
+        rows = self.table.selectionModel().selectedRows()
+        if not rows:
+            return None
+        row = rows[0].row()
         if row < 0 or row >= len(self.items):
             return None
         return self.items[row]
+
+    def _selected_license(self) -> dict | None:
+        item = self._selected_item()
+        if item is None or not item.get("license_id"):
+            return None
+        return item
+
+    def _program_item(self, software_id: int) -> dict | None:
+        try:
+            for program in self.services.licenses.software():
+                if int(program["software_id"]) == int(software_id):
+                    return dict(program)
+        except CmdbError:
+            return None
+        return None
 
     def _reload_devices(self) -> None:
         """Показывает устройства выбранной лицензии."""
@@ -182,17 +278,25 @@ class SoftwareTab(QWidget):
         self.devices_table.setRowCount(len(devices) if devices else 0)
         for row, device in enumerate(devices):
             for column, (name, _label) in enumerate(DEVICE_COLUMNS):
+                value = device.get(name)
+                if name == "device_type":
+                    value = EQUIPMENT_LABELS.get(str(value or ""), value)
+                elif name == "assigned_at":
+                    value = _assigned_text(value)
                 self.devices_table.setItem(
-                    row, column, QTableWidgetItem(str(device.get(name) or ""))
+                    row, column, QTableWidgetItem(str(value or ""))
                 )
         fit_columns(self.devices_table)
 
     def apply_role(self) -> None:
         """Менять лицензии может администратор; читать может любой."""
         editable = bool(getattr(self.services, "can_admin", False))
-        for button in (self.add_software_button, self.add_license_button,
-                       self.assign_button, self.unassign_button,
-                       self.remove_button):
+        for button in (
+            self.add_software_button, self.edit_software_button,
+            self.remove_software_button, self.add_license_button,
+            self.edit_license_button, self.assign_button,
+            self.unassign_button, self.remove_button,
+        ):
             button.setEnabled(editable)
         self.table.setColumnHidden(
             LICENSE_COLUMNS.index(("license_key", "Ключ")), not editable
@@ -202,29 +306,53 @@ class SoftwareTab(QWidget):
     #  Действия
     # ------------------------------------------------------------------ #
     def add_software(self) -> None:
-        """Добавляет программу в справочник."""
-        name, ok = QInputDialog.getText(self, "Новая программа", "Название:")
-        if not ok or not str(name).strip():
+        """Добавляет программу: она сразу появляется в списке."""
+        if SoftwareDialog(self.services, None, self).exec_() == SoftwareDialog.Accepted:
+            self.refresh()
+
+    def edit_software(self) -> None:
+        """Изменяет выбранную программу в новом окне."""
+        item = self._selected_item()
+        if item is None:
+            QMessageBox.information(self, "Программы", "Выберите строку.")
             return
-        vendor, ok = QInputDialog.getText(self, "Новая программа", "Изготовитель:")
-        if not ok:
+        program = self._program_item(int(item["software_id"]))
+        if program is None:
+            QMessageBox.warning(self, "Программы", "Программа не найдена.")
             return
-        kind_label, ok = QInputDialog.getItem(
-            self, "Новая программа", "Вид:", [label for _value, label in KINDS],
-            0, False,
-        )
-        if not ok:
+        if SoftwareDialog(self.services, program, self).exec_() == SoftwareDialog.Accepted:
+            self.refresh()
+
+    def remove_software(self) -> None:
+        """Удаляет выбранную программу и её лицензии."""
+        item = self._selected_item()
+        if item is None:
+            QMessageBox.information(self, "Программы", "Выберите строку.")
             return
-        kind = next(value for value, label in KINDS if label == kind_label)
+        software_id = int(item["software_id"])
+        name = str(item.get("software") or "")
+        if QMessageBox.question(
+            self,
+            "Удаление программы",
+            f"Удалить программу «{name}» и все её лицензии?",
+        ) != QMessageBox.Yes:
+            return
         try:
-            self.services.licenses.add_software(str(name), str(vendor), kind)
+            self.services.licenses.remove_software(software_id)
         except CmdbError as exc:
-            QMessageBox.warning(self, "Программа не добавлена", str(exc))
+            QMessageBox.warning(self, "Не удалось удалить", str(exc))
             return
         self.refresh()
 
+    def edit_selected(self) -> None:
+        """Двойной клик: лицензия — окно лицензии, программа — окно программы."""
+        if self._selected_license() is not None:
+            self.edit_license()
+        else:
+            self.edit_software()
+
     def add_license(self) -> None:
-        """Добавляет лицензию выбранной или новой программе."""
+        """Добавляет лицензию в отдельном окне."""
         programs = self.services.licenses.software()
         if not programs:
             QMessageBox.information(
@@ -233,68 +361,32 @@ class SoftwareTab(QWidget):
                 "Сначала добавьте программу кнопкой «Добавить программу…».",
             )
             return
-        labels = [f"{item['name']} ({item['vendor'] or '—'})" for item in programs]
-        label, ok = QInputDialog.getItem(
-            self, "Новая лицензия", "Программа:", labels, 0, False
-        )
-        if not ok:
-            return
-        software_id = int(programs[labels.index(label)]["software_id"])
-        key, ok = QInputDialog.getText(self, "Новая лицензия", "Ключ (необязательно):")
-        if not ok:
-            return
-        seats, ok = QInputDialog.getInt(
-            self, "Новая лицензия", "Оплачено мест:", 1, 0, 100000
-        )
-        if not ok:
-            return
-        until, ok = QInputDialog.getText(
-            self, "Новая лицензия", "Действует до (ГГГГ-ММ-ДД):"
-        )
-        if not ok:
-            return
-        try:
-            self.services.licenses.add_license(
-                software_id, str(key), int(seats), str(until)
-            )
-        except CmdbError as exc:
-            QMessageBox.warning(self, "Лицензия не добавлена", str(exc))
-            return
-        self.refresh()
+        item = self._selected_item()
+        software_id = int(item["software_id"]) if item else None
+        if LicenseDialog(
+            self.services, None, software_id=software_id, parent=self
+        ).exec_() == LicenseDialog.Accepted:
+            self.refresh()
 
-    def assign_device(self) -> None:
-        """Ставит выбранную лицензию на устройство."""
+    def edit_license(self) -> None:
+        """Изменяет выбранную лицензию в отдельном окне."""
         item = self._selected_license()
         if item is None:
             QMessageBox.information(self, "Лицензии", "Выберите лицензию.")
             return
-        types = [
-            ("pc", "ПК"),
-            ("laptop", "Ноутбук"),
-            ("printer", "Принтер"),
-            ("monitor", "Монитор"),
-            ("phone", "Телефон"),
-        ]
-        type_label, ok = QInputDialog.getItem(
-            self, "Установить лицензию", "Вид техники:",
-            [label for _value, label in types], 0, False,
-        )
-        if not ok:
+        if LicenseDialog(self.services, item, parent=self).exec_() == LicenseDialog.Accepted:
+            self.refresh()
+
+    def assign_device(self) -> None:
+        """Ставит выбранную лицензию на устройство: номер из списка."""
+        item = self._selected_license()
+        if item is None:
+            QMessageBox.information(self, "Лицензии", "Выберите лицензию.")
             return
-        device_type = next(value for value, label in types if label == type_label)
-        number, ok = QInputDialog.getText(
-            self, "Установить лицензию", "Инвентарный номер:"
-        )
-        if not ok or not str(number).strip():
-            return
-        try:
-            self.services.licenses.assign(
-                int(item["license_id"]), device_type, str(number)
-            )
-        except CmdbError as exc:
-            QMessageBox.warning(self, "Лицензия не установлена", str(exc))
-            return
-        self.refresh()
+        if DeviceAssignDialog(
+            self.services, int(item["license_id"]), self
+        ).exec_() == DeviceAssignDialog.Accepted:
+            self.refresh()
 
     def unassign_device(self) -> None:
         """Снимает лицензию с выбранного устройства."""

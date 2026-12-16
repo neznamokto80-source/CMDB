@@ -12,6 +12,8 @@ from __future__ import annotations
 import html
 from dataclasses import dataclass, field as dc_field
 
+from db.attrs import DICT_MENU_CODES, DICT_TITLES
+
 #: Цвета из тёмной темы программы.
 BG = "#1e1e2e"
 BG_DEEP = "#181825"
@@ -38,6 +40,16 @@ a:hover {{ text-decoration: underline; }}
             position: sticky; top: 8px; }}
 .sidebar .group {{ color: {MUTED}; font-size: 11px; padding: 10px 12px 4px;
                    letter-spacing: 1px; text-transform: uppercase; }}
+/* Группа «Справочники»: по умолчанию скрыта, раскрывается по клику. */
+.nav-group {{ margin: 2px 0; }}
+.nav-group > summary {{ list-style: none; display: flex; align-items: center;
+    cursor: pointer; color: {MUTED}; font-size: 11px; padding: 10px 12px 4px;
+    letter-spacing: 1px; text-transform: uppercase; }}
+.nav-group > summary::-webkit-details-marker {{ display: none; }}
+.nav-group > summary::before {{ content: '▸'; display: inline-block;
+    width: 16px; color: {HINT}; }}
+.nav-group[open] > summary::before {{ content: '▾'; }}
+.nav-group > summary:hover {{ color: {ACCENT}; }}
 .sidebar a {{ display: block; color: {TEXT}; padding: 9px 12px;
               border-radius: 8px; margin: 1px 0; }}
 .sidebar a:hover {{ background: {SURFACE}; text-decoration: none; }}
@@ -69,6 +81,12 @@ details.panel:not([open]) {{ padding-bottom: 6px; }}
             grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); }}
 .filters label {{ display: block; color: {HINT}; font-size: 11px;
                   margin-bottom: 3px; }}
+/* Числовой фильтр: условие и поле в одной строке, как в программе. */
+.filter-line {{ display: flex; align-items: center; gap: 6px; }}
+.filter-line select {{ width: auto; flex: 0 0 auto; padding: 7px 10px;
+    min-width: 88px; }}
+.filter-line .combo {{ flex: 1; min-width: 0; }}
+.filter-line .combo input {{ width: 100%; }}
 .actions {{ display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0; }}
 input, select, textarea {{ background: {SURFACE}; color: {TEXT};
     border: 1px solid {BORDER}; border-radius: 6px; padding: 7px 10px;
@@ -107,6 +125,10 @@ input[type=checkbox] {{ width: auto; }}
 .btn-primary {{ background: {ACCENT}; color: #11111b; font-weight: 600; }}
 .btn-danger {{ background: {DANGER}; color: #11111b; font-weight: 600; }}
 .btn-ghost {{ background: transparent; border: 1px solid {BORDER}; }}
+.table-wrap {{ width: 100%; overflow-x: auto; border-radius: 10px; }}
+.row-actions {{ display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }}
+.row-actions form, td form {{ margin: 0; }}
+.row-actions .btn {{ padding: 6px 10px; font-size: 12px; white-space: nowrap; }}
 table {{ border-collapse: collapse; width: 100%; background: {BG_DEEP};
          border: 1px solid {SURFACE}; border-radius: 10px; overflow: hidden; }}
 th {{ background: {BG_DEEP}; color: {ACCENT}; font-weight: 700;
@@ -409,23 +431,25 @@ INVENTORY_SCRIPT = """
 SECTIONS: tuple[tuple[str, str, bool], ...] = (
     ("/search", "Поиск", False),
     ("/entity/workplaces", "Рабочие места", False),
+    ("/inventory", "Инвентаризация", False),
+    ("/reports", "Отчёты", False),
+    ("/reminders", "Напоминания", False),
+)
+#: Раздел «Справочники»: как в программе, скрыт по умолчанию.
+REFERENCE_SECTIONS: tuple[tuple[str, str, bool], ...] = (
+    ("/entity/users", "Пользователи", False),
+    ("/cartridges", "Картриджи", False),
     ("/entity/computers", "ПК", False),
     ("/entity/laptops", "Ноутбуки", False),
     ("/entity/printers", "Принтеры", False),
     ("/entity/monitors", "Мониторы", False),
     ("/entity/phones", "Телефоны", False),
-    ("/inventory", "Инвентаризация", False),
-    ("/reports", "Отчёты", False),
-)
-#: Раздел «Справочники»: раскрывается в программе, здесь идёт подряд.
-REFERENCE_SECTIONS: tuple[tuple[str, str, bool], ...] = (
-    ("/entity/users", "Пользователи", False),
-    ("/software", "Программы и лицензии", False),
 )
 #: Последние разделы.
 LAST_SECTIONS: tuple[tuple[str, str, bool], ...] = (
-    ("/reminders", "Напоминания", False),
+    ("/software", "Программы и лицензии", False),
     ("/audit", "Журнал изменений", False),
+    ("/settings", "Настройки", True),
     ("/accounts", "Учётные записи", True),
     ("/server", "Веб-сервер", True),
 )
@@ -463,11 +487,23 @@ def layout(title: str, account: dict | None, body: str, active: str = "",
         links = [_menu_link(href, label, active)
                  for href, label, admin_only in SECTIONS
                  if is_admin or not admin_only]
-        links.append("<div class='group'>Справочники</div>")
-        links += [_menu_link(href, label, active)
-                  for href, label, admin_only in REFERENCE_SECTIONS
-                  if is_admin or not admin_only]
-        links.append("<div class='group'>Служебное</div>")
+        reference_links = [
+            _menu_link(href, label, active)
+            for href, label, admin_only in REFERENCE_SECTIONS
+            if is_admin or not admin_only
+        ]
+        for code in DICT_MENU_CODES:
+            dict_title = DICT_TITLES.get(code, code)
+            reference_links.append(
+                _menu_link(f"/dictionary/{code}", dict_title, active)
+            )
+            if code == "model":
+                # Статусы — сразу под Моделями, как в программе.
+                reference_links.append(_menu_link("/statuses", "Статусы", active))
+        links.append(
+            "<details class='nav-group'><summary>Справочники</summary>"
+            + "".join(reference_links) + "</details>"
+        )
         links += [_menu_link(href, label, active)
                   for href, label, admin_only in LAST_SECTIONS
                   if is_admin or not admin_only]
@@ -536,7 +572,8 @@ def render_table(sheet: Table) -> str:
         )
     foot = f"<p class='foot'>{esc(sheet.foot)}</p>" if sheet.foot else ""
     return (
-        f"<table><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table>{foot}"
+        f"<div class='table-wrap'><table><thead><tr>{head}</tr></thead>"
+        f"<tbody>{body}</tbody></table></div>{foot}"
     )
 
 

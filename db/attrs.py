@@ -31,6 +31,9 @@ logger = logging.getLogger(__name__)
 
 __all__ = [
     "ATTRS",
+    "ATTR_EXTRA_COLUMNS",
+    "ATTR_EXTRA_FIELDS",
+    "ATTR_EXTRA_LABELS",
     "DICT_MENU_CODES",
     "DICT_MENU_HIDDEN",
     "DICT_TITLES",
@@ -74,7 +77,7 @@ ATTRS: dict[str, str] = {
     "mac": "MAC",
     "hostname": "Hostname",
     "imei": "IMEI",
-    "phone_number": "Телефон",
+    "phone_number": "Телефонный номер",
     "login": "Логин",
     "fio": "ФИО",
     "email": "Почта",
@@ -103,7 +106,7 @@ DICT_TITLES: dict[str, str] = {
     "mac": "MAC-адреса",
     "hostname": "Hostname",
     "imei": "IMEI",
-    "phone_number": "Телефоны",
+    "phone_number": "Телефонные номера",
     "login": "Логины",
     "fio": "ФИО",
     "email": "Почта",
@@ -112,7 +115,7 @@ DICT_TITLES: dict[str, str] = {
     "room": "Помещения",
     "name": "Названия",
     "cpu": "Процессоры",
-    "os": "Операционные системы",
+    "os": "ОС",
     "position": "Должности",
     "department": "Подразделения",
     "ke": "КЕ",
@@ -136,6 +139,8 @@ DICT_MENU_HIDDEN: frozenset[str] = frozenset({
     "inv_no",
     "serial",
     "barcode",
+    "ip",
+    "workplace_code",
     "hostname",
     "mac",
     "imei",
@@ -143,6 +148,29 @@ DICT_MENU_HIDDEN: frozenset[str] = frozenset({
     "profile_url",
     "web_url",
 })
+
+#: Дополнительные поля значений справочника: код атрибута → поля.
+ATTR_EXTRA_FIELDS: dict[str, tuple[str, ...]] = {
+    "model": ("comment", "manufacturer"),
+    "cpu": ("comment", "manufacturer"),
+    "os": ("comment", "manufacturer"),
+    "phone_number": ("comment", "operator"),
+    "room": ("comment", "ownership_type"),
+    "position": ("comment",),
+    "department": ("comment",),
+    "storage_place": ("comment",),
+}
+
+#: Подписи дополнительных полей значения справочника.
+ATTR_EXTRA_LABELS: dict[str, str] = {
+    "comment": "Комментарий",
+    "manufacturer": "Производитель",
+    "operator": "Оператор",
+    "ownership_type": "Тип собственности",
+}
+
+#: Дополнительные колонки значений справочников.
+ATTR_EXTRA_COLUMNS: tuple[str, ...] = tuple(ATTR_EXTRA_LABELS)
 
 #: Справочники атрибутов, у которых есть пункт в меню «Справочники».
 DICT_MENU_CODES: tuple[str, ...] = tuple(
@@ -255,6 +283,9 @@ CREATE TABLE IF NOT EXISTS {table} (
     valid_to    TEXT,
     created_by  TEXT,
     comment     TEXT,
+    manufacturer TEXT,
+    operator     TEXT,
+    ownership_type TEXT,
     CHECK (valid_to IS NULL OR valid_to > valid_from),
     CHECK (length(trim(value_text)) > 0)
 );
@@ -275,6 +306,12 @@ def ensure_attr_tables(conn: sqlite3.Connection) -> list[str]:
     for code in ATTRS:
         table = attr_table(code)
         if _table_exists(conn, table):
+            existing = _columns(conn, table)
+            for column in ATTR_EXTRA_COLUMNS:
+                if column not in existing:
+                    conn.execute(
+                        f"ALTER TABLE {table} ADD COLUMN {column} TEXT"
+                    )
             continue
         conn.executescript(_ATTR_TABLE_SQL.format(table=table))
         created.append(table)

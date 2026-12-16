@@ -199,13 +199,13 @@ def test_migration_makes_copy_before_triggers(tmp_path):
     path = tmp_path / "cmdb.db"
     ensure_database(path)
     db = Database(path)
-    db.execute("DELETE FROM schema_version WHERE version = 22")
+    db.execute("DELETE FROM schema_version WHERE version >= 22")
     for table in ("auth_events", "login_attempts"):
         db.execute(f"DROP TRIGGER IF EXISTS trg_{table}_no_update")
         db.execute(f"DROP TRIGGER IF EXISTS trg_{table}_no_delete")
     db.close()
     ensure_database(path)
-    copies = list((tmp_path / "backup").glob("cmdb_before_v22_*.db"))
+    copies = list((tmp_path / "backup").glob("cmdb_before_v*.db"))
     assert copies, "перед миграцией должна остаться копия базы"
     db = Database(path)
     try:

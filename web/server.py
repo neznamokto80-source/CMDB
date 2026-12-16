@@ -28,6 +28,7 @@ from pathlib import Path
 
 from utils.config import load_config
 from utils.paths import app_dir
+from web.install import ensure_web_dependencies
 from web.security import is_local_host
 
 #: Адрес и порт по умолчанию.
@@ -226,6 +227,12 @@ class WebServerController:
             }
         if local:
             use_tls = False
+
+        if not getattr(sys, "frozen", False):
+            # Из исходников uvicorn должен быть установлен: ставим сразу.
+            installed, detail = ensure_web_dependencies()
+            if not installed:
+                return {"ok": False, "message": detail}
 
         env = os.environ.copy()
         env["CMDB_WEB_DB"] = str(self.db_path)

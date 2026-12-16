@@ -32,7 +32,6 @@ from PyQt5.QtWidgets import (
 from services import AppServices
 from ui.dialogs.assignment_dialog import AssignmentDialog
 from ui.dialogs.attachments_dialog import AttachmentsDialog
-from ui.dialogs.kit_dialog import KitDialog
 from ui.dialogs.link_dialog import LinkDialog
 from ui.dialogs.maintenance_dialog import MaintenanceDialog
 from ui.dialogs.transfer_dialog import TransferDialog
@@ -473,15 +472,19 @@ class CardDialog(QDialog):
         row = QHBoxLayout()
         place_button = QPushButton("Разместить на РМ")
         place_button.setObjectName("primary")
+        place_button.setMinimumHeight(42)
+        place_button.setMinimumWidth(180)
+        place_button.setStyleSheet("font-size: 14px; padding: 10px 22px;")
         place_button.clicked.connect(self._open_link_dialog)
         detach_button = QPushButton("Снять с РМ")
         detach_button.setObjectName("danger")
+        detach_button.setMinimumHeight(42)
         detach_button.clicked.connect(self._detach_placement)
         row.addWidget(place_button)
         row.addWidget(detach_button)
         row.addStretch(1)
         self.place_layout.addLayout(row)
-        self._fill_kit(current)
+        self._fill_place_devices(current)
 
     # ------------------------------------------------------------------ #
     #  История
@@ -649,20 +652,36 @@ class CardDialog(QDialog):
         self.reload()
 
     # ------------------------------------------------------------------ #
-    #  Комплект техники
+    #  Техника на рабочем месте
     # ------------------------------------------------------------------ #
-    def _fill_kit(self, current: dict) -> None:
-        """Аксессуары основного устройства."""
+    def _fill_place_devices(self, current: dict) -> None:
+        """Вся техника, установленная на рабочем месте устройства."""
         if not self.equipment_type:
             return
-        self.place_layout.addWidget(QLabel("Комплект (аксессуары):"))
-        view = _table(("Тип", "Номер", "Комментарий", "Добавлен"), self)
-        parts = current.get("kit") or []
-        view.setRowCount(len(parts))
-        for row, link in enumerate(parts):
+        self.place_layout.addWidget(QLabel("Установленная техника на рабочем месте:"))
+        placement = current.get("placement")
+        if not placement:
+            note = QLabel(
+                "Устройство не размещено на РМ. Нажмите «Разместить на РМ», "
+                "чтобы увидеть установленную технику."
+            )
+            note.setObjectName("hint")
+            note.setWordWrap(True)
+            self.place_layout.addWidget(note)
+            return
+        workplace_code = str(placement.get("workplace_code") or "")
+        card = self.services.workplaces.card(workplace_code) if workplace_code else None
+        devices = (card or {}).get("devices") or []
+        view = _table(
+            ("Тип", "Инвентарный №", "Модель", "Комментарий", "Размещено с"),
+            self,
+        )
+        view.setRowCount(len(devices))
+        for row, link in enumerate(devices):
             values = (
-                EQUIPMENT_LABELS.get(str(link["part_type"]), ""),
-                str(link["part_no"]),
+                EQUIPMENT_LABELS.get(str(link["equipment_type"]), ""),
+                str(link["equipment_no"]),
+                str(link.get("model") or ""),
                 str(link.get("comment") or ""),
                 to_local_text(str(link.get("valid_from") or "")),
             )
@@ -675,47 +694,24 @@ class CardDialog(QDialog):
         self.place_layout.addWidget(view, 1)
 
         buttons = QHBoxLayout()
-        add_button = QPushButton("Добавить аксессуар")
-        add_button.setObjectName("secondary")
-        add_button.clicked.connect(self._open_kit_dialog)
-        remove_button = QPushButton("Убрать из комплекта")
+        add_button = QPushButton("Добавить устройство")
+        add_button.setObjectName("primary")
+        add_button.clicked.connect(
+            lambda: self._open_place_device_dialog(workplace_code)
+        )
+        remove_button = QPushButton("Удалить устройство из РМ")
         remove_button.setObjectName("danger")
-        remove_button.clicked.connect(lambda: self._detach_kit(view))
+        remove_button.clicked.connect(lambda: self._detach_workplace_device(view))
         buttons.addWidget(add_button)
         buttons.addWidget(remove_button)
         buttons.addStretch(1)
         self.place_layout.addLayout(buttons)
 
-    def _open_kit_dialog(self) -> None:
-        """Добавляет аксессуар в комплект."""
-        dialog = KitDialog(self.services, self.equipment_type, self.key, self)
+    def _open_place_device_dialog(self, workplace_code: str) -> None:
+        """Добавляет ещё одно устройство на то же рабочее место."""
+        dialog = LinkDialog(self.services, workplace_code, self)
         if dialog.exec_() == QDialog.Accepted:
             self.reload()
-
-    def _detach_kit(self, view: QTableWidget) -> None:
-        """Убирает выбранный аксессуар из комплекта."""
-        selected = view.selectionModel().selectedRows()
-        if not selected:
-            QMessageBox.information(self, "Комплект", "Выберите аксессуар.")
-            return
-        row = selected[0].row()
-        type_item = view.item(row, 0)
-        row_id = type_item.data(Qt.UserRole) if type_item is not None else None
-        if row_id is None:
-            return
-        number = view.item(row, 1).text() if view.item(row, 1) else ""
-        if QMessageBox.question(
-            self,
-            "Комплект",
-            f"Убрать {number} из комплекта? История сохранится.",
-        ) != QMessageBox.Yes:
-            return
-        try:
-            self.services.kit.detach_by_row(int(row_id))
-        except CmdbError as exc:
-            QMessageBox.warning(self, "Не удалось убрать", str(exc))
-            return
-        self.reload()
 
     # ------------------------------------------------------------------ #
     #  Обслуживание

@@ -27,7 +27,13 @@ from PyQt5.QtWidgets import (
     QWidget,
 )
 
-from db.attrs import ATTRS, DICT_TITLES, ENTITY_TYPES
+from db.attrs import (
+    ATTRS,
+    ATTR_EXTRA_FIELDS,
+    ATTR_EXTRA_LABELS,
+    DICT_TITLES,
+    ENTITY_TYPES,
+)
 from ui.tablefit import fit_columns
 from ui.widgets.search_widget import SearchLineEdit
 from utils.errors import CmdbError
@@ -60,6 +66,14 @@ class DictionaryValueDialog(QDialog):
         if item is not None:
             self.value_edit.setText(str(item.get("value") or ""))
         form.addRow("Значение *", self.value_edit)
+        self.extra_edits: dict[str, QLineEdit] = {}
+        for name in ATTR_EXTRA_FIELDS.get(code, ()):
+            edit = QLineEdit(self)
+            edit.setPlaceholderText("Необязательно")
+            if item is not None:
+                edit.setText(str(item.get(name) or ""))
+            self.extra_edits[name] = edit
+            form.addRow(ATTR_EXTRA_LABELS.get(name, name), edit)
         layout.addLayout(form)
 
         label = QLabel("Применимо к типам:")
@@ -96,18 +110,28 @@ class DictionaryValueDialog(QDialog):
         ]
         return text, applies
 
+    def details(self) -> dict[str, str]:
+        """Дополнительные поля значения: комментарий, производитель…"""
+        return {
+            name: edit.text().strip() for name, edit in self.extra_edits.items()
+        }
+
     def accept(self) -> None:  # noqa: D401 - имя из Qt
         text, applies = self.values()
         if not text:
             QMessageBox.information(self, "Справочник", "Укажите значение.")
             return
         try:
+            details = self.details()
             if self.item is not None:
                 self.services.values_dict.update_code(
-                    self.code, int(self.item["value_id"]), text, applies
+                    self.code, int(self.item["value_id"]), text, applies,
+                    details=details,
                 )
             else:
-                self.services.values_dict.add_code(self.code, text, applies)
+                self.services.values_dict.add_code(
+                    self.code, text, applies, details=details
+                )
         except CmdbError as exc:
             QMessageBox.warning(self, "Справочник", str(exc))
             return
@@ -173,10 +197,12 @@ class DictionaryTab(QWidget):
         actions.addStretch(1)
         root.addLayout(actions)
 
-        self.table = QTableWidget(0, 3, self)
-        self.table.setHorizontalHeaderLabels(
-            ["Значение", "Применимо к", "Записей"]
-        )
+        self.extra_fields = tuple(ATTR_EXTRA_FIELDS.get(self.code, ()))
+        headers = ["Значение"] + [
+            ATTR_EXTRA_LABELS.get(name, name) for name in self.extra_fields
+        ] + ["Применимо к", "Записей"]
+        self.table = QTableWidget(0, len(headers), self)
+        self.table.setHorizontalHeaderLabels(headers)
         self.table.setAlternatingRowColors(True)
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SingleSelection)
@@ -205,22 +231,20 @@ class DictionaryTab(QWidget):
                 item for item in items
                 if query in " ".join(
                     str(item.get(key) or "")
-                    for key in ("value", "applies_text")
+                    for key in ("value", "applies_text") + self.extra_fields
                 ).casefold()
             ]
         self.items = items
         self.table.setRowCount(len(self.items))
         for row, item in enumerate(self.items):
-            cells = (
-                str(item["value"]),
-                str(item.get("applies_text") or ""),
-                str(item["total"]),
-            )
+            cells = [str(item["value"])]
+            cells += [str(item.get(name) or "") for name in self.extra_fields]
+            cells += [str(item.get("applies_text") or ""), str(item["total"])]
             for column, text in enumerate(cells):
                 cell = QTableWidgetItem(text)
                 if column == 0:
                     cell.setData(Qt.UserRole, item)
-                if column == 2:
+                if column == len(cells) - 1:
                     cell.setTextAlignment(int(Qt.AlignRight | Qt.AlignVCenter))
                 self.table.setItem(row, column, cell)
         fit_columns(self.table)

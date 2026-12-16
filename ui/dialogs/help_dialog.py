@@ -11,7 +11,7 @@
 from __future__ import annotations
 
 from PyQt5.QtCore import Qt
-from PyQt5.QtGui import QPixmap
+from PyQt5.QtGui import QPixmap, QRegion
 from PyQt5.QtWidgets import (
     QDialog,
     QDialogButtonBox,
@@ -26,6 +26,37 @@ from gui.version import APP_NAME, APP_VERSION
 from ui import style
 from ui.widgets.tabs import ProjectTabWidget
 from utils.paths import app_dir
+
+
+class _AvatarLabel(QWidget):
+    """Круглый аватар с акцентной рамкой."""
+
+    def __init__(self, image_path, accent: str, parent=None):
+        super().__init__(parent)
+        self.setFixedSize(150, 150)
+        self.setStyleSheet(
+            f"_AvatarLabel {{ border: 3px solid {accent}; border-radius: 72px;"
+            " background: transparent; }"
+        )
+        inner = QLabel(self)
+        inner.setGeometry(3, 3, 144, 144)
+        inner.setAlignment(Qt.AlignCenter)
+        inner.setMask(QRegion(0, 0, 144, 144, QRegion.Ellipse))
+        image = QPixmap(str(image_path)) if image_path.exists() else QPixmap()
+        if not image.isNull():
+            scaled = image.scaled(
+                144, 144, Qt.KeepAspectRatioByExpanding,
+                Qt.SmoothTransformation,
+            )
+            x = max(0, (scaled.width() - 144) // 2)
+            y = max(0, (scaled.height() - 144) // 2)
+            inner.setPixmap(scaled.copy(x, y, 144, 144))
+        else:  # pragma: no cover - файл есть в проекте
+            inner.setText("CMDB")
+            inner.setStyleSheet(
+                "background: #313244; color: #cdd6f4; font-weight: 700;"
+            )
+
 
 GUIDE_HTML = """
 <h1>Руководство пользователя</h1>
@@ -453,64 +484,87 @@ class HelpDialog(QDialog):
         return page
 
     def _build_developer(self) -> QWidget:
-        """Вкладка «Разработчик»: автор, контакты, репозиторий."""
+        """Вкладка «Разработчик»: карточка автора, контакты, репозиторий."""
         page = QWidget(self)
-        layout = QVBoxLayout(page)
-        layout.setContentsMargins(16, 20, 16, 12)
-        layout.setSpacing(10)
+        outer = QVBoxLayout(page)
+        outer.setContentsMargins(24, 20, 24, 12)
+        outer.setSpacing(0)
 
-        avatar = QLabel(page)
-        avatar.setFixedSize(160, 160)
-        avatar.setAlignment(Qt.AlignCenter)
-        path = app_dir() / "assets" / "avatr.jpg"
-        if path.exists():
-            pixmap = QPixmap(str(path))
-            avatar.setPixmap(
-                pixmap.scaled(160, 160, Qt.KeepAspectRatio, Qt.SmoothTransformation)
-            )
-        else:  # pragma: no cover - файл есть в проекте
-            avatar.setText("CMDB")
+        card = QWidget(page)
+        card.setObjectName("developer_card")
+        dark = style.is_dark()
+        accent = "#89b4fa" if dark else "#1e66f5"
+        text = "#cdd6f4" if dark else "#4c4f69"
+        muted = "#a6adc8" if dark else "#6a6a6a"
+        card_bg = "#181825" if dark else "#ffffff"
+        border = "#313244" if dark else "#ccd0da"
+        card.setStyleSheet(
+            f"QWidget#developer_card {{ background-color: {card_bg};"
+            f" border: 1px solid {border}; border-radius: 14px; }}"
+        )
+        layout = QVBoxLayout(card)
+        layout.setContentsMargins(28, 24, 28, 22)
+        layout.setSpacing(8)
+
+        avatar = _AvatarLabel(app_dir() / "assets" / "avatr.jpg", accent, card)
         layout.addWidget(avatar, 0, Qt.AlignHCenter)
 
-        name = QLabel("Береговой Д. В.")
+        name = QLabel("Береговой Д. В.", card)
         name.setAlignment(Qt.AlignCenter)
-        name.setObjectName("card_title")
+        name.setStyleSheet(
+            f"font-size: 22px; font-weight: 700; color: {text};"
+            " background: transparent;"
+        )
         layout.addWidget(name)
 
-        role = QLabel("Разработчик приложения CMDB")
+        role = QLabel("Разработчик приложения CMDB", card)
         role.setAlignment(Qt.AlignCenter)
-        role.setObjectName("hint")
+        role.setStyleSheet(
+            f"font-size: 13px; color: {muted}; background: transparent;"
+        )
         layout.addWidget(role)
 
-        contacts = QLabel(page)
+        contacts = QLabel(card)
         contacts.setAlignment(Qt.AlignCenter)
         contacts.setTextInteractionFlags(Qt.TextSelectableByMouse)
         contacts.setOpenExternalLinks(True)
+        contacts.setStyleSheet(
+            f"font-size: 14px; color: {text}; background: transparent;"
+            " padding-top: 6px;"
+        )
+        link = f"color:{accent}; text-decoration:none;"
         contacts.setText(
-            "<p>Telegram: <b>@BDV_80</b><br>"
-            "Почта: <a href='mailto:beregovoid80@gmail.com'>beregovoid80@gmail.com</a><br>"
-            "Репозиторий: "
-            "<a href='https://github.com/neznamokto80-source/BO_API'>"
-            "github.com/neznamokto80-source/BO_API</a></p>"
+            f"<p style='margin:4px 0'>"
+            f"<span style='color:{accent}'>Telegram:</span> <b>@BDV_80</b></p>"
+            f"<p style='margin:4px 0'><span style='color:{accent}'>Почта:</span> "
+            f"<a href='mailto:beregovoid80@gmail.com' style='{link}'>"
+            "beregovoid80@gmail.com</a></p>"
+            f"<p style='margin:8px 0 2px 0; color:{accent}'>Репозиторий:</p>"
+            f"<p style='margin:2px 0'><a href='https://github.com/neznamokto80-source/CMDB'"
+            f" style='{link}'>github.com/neznamokto80-source/CMDB</a></p>"
         )
         layout.addWidget(contacts)
 
-        info = QLabel(page)
+        info = QLabel(card)
         info.setWordWrap(True)
-        info.setObjectName("hint")
+        info.setAlignment(Qt.AlignCenter)
+        info.setStyleSheet(
+            f"font-size: 12px; color: {muted}; background: transparent;"
+        )
         info.setText(
-            f"<p>{APP_NAME} {APP_VERSION} · ноябрь 2026</p>"
+            f"<p>{APP_NAME} {APP_VERSION} · декабрь 2026</p>"
             "<p>Python 3, PyQt5, SQLite. Учёт с историей изменений "
             "(SCD Type 2), сетевой режим БД, выдача техники пользователям.</p>"
             "<p>Сторонние библиотеки: PyQt5 (интерфейс), openpyxl (экспорт "
             "в Excel, необязательно). Логотип и оформление — автора проекта.</p>"
         )
-        info.setAlignment(Qt.AlignCenter)
         layout.addWidget(info)
-        layout.addStretch(1)
+
+        outer.addWidget(card)
+        outer.addStretch(1)
 
         copyright_label = QLabel("© 2026 Береговой Д. В.")
         copyright_label.setAlignment(Qt.AlignCenter)
-        copyright_label.setObjectName("hint")
-        layout.addWidget(copyright_label)
+        copyright_label.setStyleSheet(f"font-size: 11px; color: {muted};")
+        outer.addWidget(copyright_label)
         return page

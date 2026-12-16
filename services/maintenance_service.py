@@ -175,7 +175,7 @@ class MaintenanceService:
             item = dict(row)
             printers = by_cartridge.get(int(item["cartridge_id"]), [])
             item["printers"] = printers
-            item["printers_text"] = "; ".join(
+            item["printers_text"] = "\n".join(
                 self.printer_label(printer) for printer in printers
             )
             result.append(item)

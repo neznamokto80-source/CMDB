@@ -31,6 +31,7 @@ from PyQt5.QtWidgets import (
     QGroupBox,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QPushButton,
     QVBoxLayout,
     QWidget,
@@ -78,6 +79,7 @@ class FilterPanel(QGroupBox):
         self.fields = tuple(fields)
         self.options_provider = options_provider
         self.combos: dict[str, QComboBox] = {}
+        self.edits: dict[str, QLineEdit] = {}
         self.operators: dict[str, QComboBox] = {}
         self._last: dict[str, str] = {}
 
@@ -128,6 +130,40 @@ class FilterPanel(QGroupBox):
             row = index // PAIRS_PER_ROW
             pair = index % PAIRS_PER_ROW
             label = QLabel(field.label)
+            grid.addWidget(label, row, pair * 2)
+            if field.kind in ("int", "float"):
+                # Числовое поле — только ввод числа и условие сравнения:
+                # выпадающий список значений для пробега и ОЗУ не нужен.
+                holder = QWidget(self)
+                line = QHBoxLayout(holder)
+                line.setContentsMargins(0, 0, 0, 0)
+                line.setSpacing(4)
+                operator = QComboBox(holder)
+                operator.setMinimumWidth(88)
+                operator.setToolTip("Условие сравнения числа")
+                for code, text in (
+                    ("=", "="),
+                    (">", "больше"),
+                    ("<", "меньше"),
+                    (">=", "≥"),
+                    ("<=", "≤"),
+                ):
+                    operator.addItem(text, code)
+                number_edit = QLineEdit(holder)
+                number_edit.setMinimumWidth(110)
+                number_edit.setPlaceholderText("число")
+                number_edit.setClearButtonEnabled(True)
+                number_edit.setToolTip(
+                    "Введите число и выберите условие: равно, больше, меньше."
+                )
+                number_edit.textChanged.connect(lambda _text: self._timer.start())
+                number_edit.editingFinished.connect(self._on_field_left)
+                self.edits[field.name] = number_edit
+                self.operators[field.name] = operator
+                line.addWidget(operator)
+                line.addWidget(number_edit, 1)
+                grid.addWidget(holder, row, pair * 2 + 1)
+                continue
             combo = QComboBox(self)
             combo.setMinimumWidth(150)
             # Все поля с вводом: можно выбрать значение или набрать своё.
@@ -145,29 +181,7 @@ class FilterPanel(QGroupBox):
             edit.editingFinished.connect(self._on_field_left)
             combo.activated.connect(lambda _index: self._on_choice())
             self.combos[field.name] = combo
-            grid.addWidget(label, row, pair * 2)
-            if field.kind in ("int", "float"):
-                holder = QWidget(self)
-                line = QHBoxLayout(holder)
-                line.setContentsMargins(0, 0, 0, 0)
-                line.setSpacing(4)
-                operator = QComboBox(holder)
-                operator.setMinimumWidth(64)
-                operator.setToolTip("Условие сравнения числа")
-                for code, text in (
-                    ("=", "="),
-                    (">", "больше"),
-                    ("<", "меньше"),
-                    (">=", "≥"),
-                    ("<=", "≤"),
-                ):
-                    operator.addItem(text, code)
-                line.addWidget(operator)
-                line.addWidget(combo, 1)
-                self.operators[field.name] = operator
-                grid.addWidget(holder, row, pair * 2 + 1)
-            else:
-                grid.addWidget(combo, row, pair * 2 + 1)
+            grid.addWidget(combo, row, pair * 2 + 1)
 
         body.addLayout(grid)
 
@@ -226,7 +240,9 @@ class FilterPanel(QGroupBox):
         self._timer.stop()
         chosen = self.values()
         for field in self.fields:
-            combo = self.combos[field.name]
+            combo = self.combos.get(field.name)
+            if combo is None:
+                continue
             text = combo.currentText()
             others = {name: value for name, value in chosen.items()
                       if name != field.name}
@@ -274,8 +290,14 @@ class FilterPanel(QGroupBox):
         """
         result: dict[str, str] = {}
         for field in self.fields:
-            combo = self.combos[field.name]
-            value = self._resolve(field, combo.currentText().strip())
+            number_edit = self.edits.get(field.name)
+            if number_edit is not None:
+                value = number_edit.text().strip().replace(",", ".")
+            else:
+                combo = self.combos.get(field.name)
+                if combo is None:
+                    continue
+                value = self._resolve(field, combo.currentText().strip())
             if not value:
                 continue
             operator = self.operators.get(field.name)
@@ -286,11 +308,30 @@ class FilterPanel(QGroupBox):
             result[field.name] = value
         return result
 
+    def _reset_number(self, field_name: str) -> None:
+        """Очищает числовое поле и его условие."""
+        number_edit = self.edits.get(field_name)
+        if number_edit is not None:
+            number_edit.blockSignals(True)
+            number_edit.clear()
+            number_edit.blockSignals(False)
+        operator = self.operators.get(field_name)
+        if operator is not None:
+            operator.blockSignals(True)
+            operator.setCurrentIndex(0)
+            operator.blockSignals(False)
+
     def reset(self) -> None:
         """Снимает все условия поиска."""
         self._timer.stop()
         for field in self.fields:
-            combo = self.combos[field.name]
+            number_edit = self.edits.get(field.name)
+            if number_edit is not None:
+                self._reset_number(field.name)
+                continue
+            combo = self.combos.get(field.name)
+            if combo is None:
+                continue
             edit = combo.lineEdit()
             combo.blockSignals(True)
             if edit is not None:
@@ -299,11 +340,6 @@ class FilterPanel(QGroupBox):
             if edit is not None:
                 edit.blockSignals(False)
             combo.blockSignals(False)
-            operator = self.operators.get(field.name)
-            if operator is not None:
-                operator.blockSignals(True)
-                operator.setCurrentIndex(0)
-                operator.blockSignals(False)
         self._last = {}
         self.filtersChanged.emit()
 
@@ -311,11 +347,10 @@ class FilterPanel(QGroupBox):
         """Ставит сохранённые условия и пересчитывает таблицу."""
         self._timer.stop()
         for field in self.fields:
-            combo = self.combos[field.name]
             value = str(values.get(field.name) or "")
             operator = self.operators.get(field.name)
+            code = "="
             if operator is not None:
-                code = "="
                 for candidate in (">=", "<=", ">", "<", "="):
                     if value.startswith(candidate):
                         code = candidate
@@ -325,6 +360,15 @@ class FilterPanel(QGroupBox):
                 index = operator.findData(code)
                 operator.setCurrentIndex(index if index >= 0 else 0)
                 operator.blockSignals(False)
+            number_edit = self.edits.get(field.name)
+            if number_edit is not None:
+                number_edit.blockSignals(True)
+                number_edit.setText(value)
+                number_edit.blockSignals(False)
+                continue
+            combo = self.combos.get(field.name)
+            if combo is None:
+                continue
             edit = combo.lineEdit()
             combo.blockSignals(True)
             if edit is not None:
@@ -346,10 +390,14 @@ class FilterPanel(QGroupBox):
         for field in self.fields:
             if self.is_collapsed():
                 self.set_collapsed(False)
-            combo = self.combos[field.name]
-            combo.setFocus()
-            if combo.isEditable():
-                combo.lineEdit().selectAll()
+            widget = self.edits.get(field.name) or self.combos.get(field.name)
+            if widget is None:
+                continue
+            widget.setFocus()
+            if isinstance(widget, QLineEdit):
+                widget.selectAll()
+            elif widget.isEditable():
+                widget.lineEdit().selectAll()
             return
 
     # ------------------------------------------------------------------ #

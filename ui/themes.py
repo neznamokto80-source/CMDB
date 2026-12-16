@@ -12,7 +12,7 @@ TAB_FONT_SIZE = 11
 
 # Единая высота полей ввода: QSS-высота — это высота содержимого,
 # поэтому из итоговой вычитаются вертикальные паддинги и рамки.
-FIELD_HEIGHT = 30
+FIELD_HEIGHT = 38
 FIELD_PADDING_V = 8
 FIELD_BORDER = 1
 FIELD_CONTENT_HEIGHT = FIELD_HEIGHT - 2 * FIELD_PADDING_V - 2 * FIELD_BORDER

@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import logging
+from datetime import date, datetime
 
 from db.connection import Database
 from utils.errors import ConflictError, NotFoundError, ValidationError
@@ -26,6 +27,12 @@ KINDS: tuple[tuple[str, str], ...] = (
     ("other", "Другое"),
 )
 KIND_LABELS = dict(KINDS)
+
+#: Вид техники → таблица (представление) с инвентарными номерами.
+_DEVICE_VIEWS = {
+    "pc": "computers", "laptop": "laptops", "printer": "printers",
+    "monitor": "monitors", "phone": "phones",
+}
 
 
 class LicenseService:
@@ -88,6 +95,35 @@ class LicenseService:
         logger.info("Программа добавлена: %s", text)
         return software_id
 
+    def update_software(self, software_id: int, name: str, vendor: str = "",
+                        kind: str = "other", notes: str = "") -> bool:
+        """Меняет запись программы в справочнике."""
+        text = str(name or "").strip()
+        if not text:
+            raise ValidationError("name", "Укажите название программы")
+        if kind not in KIND_LABELS:
+            kind = "other"
+        vendor_text = str(vendor or "").strip()
+        if self.db.query_one(
+            "SELECT 1 FROM software WHERE software_id = ?", (int(software_id),)
+        ) is None:
+            raise NotFoundError("Программа не найдена")
+        duplicate = self.db.query_one(
+            "SELECT software_id FROM software WHERE name = ?"
+            " AND IFNULL(vendor, '') = ? AND software_id <> ?",
+            (text, vendor_text, int(software_id)),
+        )
+        if duplicate is not None:
+            raise ConflictError(f"Программа «{text}» уже есть в справочнике")
+        self.db.execute(
+            "UPDATE software SET name = ?, vendor = ?, kind = ?, notes = ?"
+            " WHERE software_id = ?",
+            (text, vendor_text or None, kind,
+             str(notes or "").strip()[:500] or None, int(software_id)),
+        )
+        logger.info("Программа изменена: %s", text)
+        return True
+
     def remove_software(self, software_id: int) -> None:
         """Убирает программу и её лицензии из учёта."""
         if self.db.query_one(
@@ -141,12 +177,9 @@ class LicenseService:
             "SELECT 1 FROM software WHERE software_id = ?", (int(software_id),)
         ) is None:
             raise NotFoundError("Программа не найдена")
-        try:
-            seats = int(seats)
-        except (TypeError, ValueError) as exc:
-            raise ValidationError("seats", "Число мест: нужно целое число") from exc
-        if seats < 0:
-            raise ValidationError("seats", "Число мест не может быть отрицательным")
+        key, seats, until, purchased, note = _license_fields(
+            license_key, seats, valid_until, purchase_date, notes
+        )
         author = user or self.user
         with self.db.transaction() as conn:
             cursor = conn.execute(
@@ -154,19 +187,45 @@ class LicenseService:
                 " valid_until, purchase_date, notes, created_at, created_by)"
                 " VALUES (?,?,?,?,?,?,?,?)",
                 (
-                    int(software_id),
-                    (license_key or "").strip()[:200] or None,
-                    seats,
-                    _date_or_none(valid_until),
-                    _date_or_none(purchase_date),
-                    (notes or "").strip()[:500] or None,
-                    now_utc(),
-                    author,
+                    int(software_id), key, seats, until, purchased, note,
+                    now_utc(), author,
                 ),
             )
             license_id = int(cursor.lastrowid)
         logger.info("Лицензия добавлена: %s, мест %s", license_id, seats)
         return license_id
+
+    def update_license(
+        self,
+        license_id: int,
+        software_id: int,
+        license_key: str = "",
+        seats: int = 1,
+        valid_until: str = "",
+        purchase_date: str = "",
+        notes: str = "",
+    ) -> bool:
+        """Меняет лицензию в новом окне."""
+        if self.db.query_one(
+            "SELECT 1 FROM licenses WHERE license_id = ?", (int(license_id),)
+        ) is None:
+            raise NotFoundError("Лицензия не найдена")
+        if self.db.query_one(
+            "SELECT 1 FROM software WHERE software_id = ?", (int(software_id),)
+        ) is None:
+            raise NotFoundError("Программа не найдена")
+        key, seats, until, purchased, note = _license_fields(
+            license_key, seats, valid_until, purchase_date, notes
+        )
+        self.db.execute(
+            "UPDATE licenses SET software_id = ?, license_key = ?,"
+            " seats = ?, valid_until = ?, purchase_date = ?, notes = ?"
+            " WHERE license_id = ?",
+            (int(software_id), key, seats, until, purchased, note,
+             int(license_id)),
+        )
+        logger.info("Лицензия изменена: %s", license_id)
+        return True
 
     def remove_license(self, license_id: int) -> None:
         """Удаляет лицензию вместе с привязками к устройствам."""
@@ -190,6 +249,21 @@ class LicenseService:
             (int(license_id),),
         )
         return [dict(row) for row in rows]
+
+    def device_numbers(self, device_type: str) -> list[str]:
+        """Инвентарные номера техники вида: для выпадающего списка."""
+        view = _DEVICE_VIEWS.get(str(device_type), "")
+        if not view:
+            return []
+        try:
+            rows = self.db.query(
+                f"SELECT inventory_no FROM {view}" 
+                " WHERE valid_to IS NULL ORDER BY inventory_no"
+            )
+        except Exception:  # noqa: BLE001 - старая база без представления
+            return []
+        return [str(row["inventory_no"]) for row in rows
+                if str(row["inventory_no"] or "").strip()]
 
     def assign(self, license_id: int, device_type: str, inventory_no: str,
                user: str | None = None) -> int:
@@ -268,18 +342,52 @@ class LicenseService:
         }
 
 
+def _clean_seats(seats) -> int:
+    """Число мест лицензии: целое и не меньше нуля."""
+    try:
+        value = int(seats)
+    except (TypeError, ValueError) as exc:
+        raise ValidationError("seats", "Число мест: нужно целое число") from exc
+    if value < 0:
+        raise ValidationError("seats", "Число мест не может быть отрицательным")
+    return value
+
+
+def _license_fields(license_key, seats, valid_until, purchase_date, notes):
+    """Поля лицензии, приведённые к виду для записи в базу."""
+    return (
+        (license_key or "").strip()[:200] or None,
+        _clean_seats(seats),
+        _date_or_none(valid_until),
+        _date_or_none(purchase_date),
+        (notes or "").strip()[:500] or None,
+    )
+
+
 def _date_or_none(value: str) -> str | None:
-    """Дата в виде ГГГГ-ММ-ДД или None."""
-    text = str(value or "").strip()[:10]
+    """Дата в виде ДД/ММ/ГГГГ (или ГГГГ-ММ-ДД) → ГГГГ-ММ-ДД или None."""
+    text = str(value or "").strip()
     if not text:
         return None
-    from datetime import datetime
+    for fmt in ("%d/%m/%Y", "%d.%m.%Y", "%Y-%m-%d"):
+        try:
+            return datetime.strptime(text[:10], fmt).strftime("%Y-%m-%d")
+        except ValueError:
+            continue
+    raise ValidationError(
+        "date", f"Дата «{text}»: нужен вид ДД/ММ/ГГГГ"
+    )
 
+
+def display_date(value: str) -> str:
+    """Дата срока для интерфейса: ГГГГ-ММ-ДД → ДД/ММ/ГГГГ."""
+    text = str(value or "").strip()[:10]
+    if not text:
+        return ""
     try:
-        datetime.strptime(text, "%Y-%m-%d")
-    except ValueError as exc:
-        raise ValidationError("date", f"Дата «{text}»: нужен вид ГГГГ-ММ-ДД") from exc
-    return text
+        return datetime.strptime(text, "%Y-%m-%d").strftime("%d/%m/%Y")
+    except ValueError:
+        return text
 
 
 def _is_expired(value: str) -> bool:
@@ -287,8 +395,6 @@ def _is_expired(value: str) -> bool:
     text = str(value or "").strip()[:10]
     if not text:
         return False
-    from datetime import date
-
     return text < date.today().isoformat()
 
 

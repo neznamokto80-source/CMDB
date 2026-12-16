@@ -34,6 +34,8 @@
 таблица сохранённых условий поиска saved_filters (по пользователю).
 Версия 22 — триггеры SQLite: журналы auth_events и login_attempts только
 дополняются, правка и удаление запрещены на уровне базы.
+Версия 23 — дополнительные поля значений справочников: комментарий,
+производитель, оператор, тип собственности.
 
 Каждый шаг — либо SQL-текст, либо функция(conn). Функции нужны там, где
 решение зависит от состояния БД: добавить колонку только при её отсутствии,
@@ -47,7 +49,7 @@ from typing import Callable
 
 logger = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 22
+SCHEMA_VERSION = 23
 
 
 def current_version(conn: sqlite3.Connection) -> int:
@@ -1417,6 +1419,23 @@ def _migrate_v22(conn: sqlite3.Connection) -> None:
     logger.info("Миграция v22: триггеры запрета правки журналов")
 
 
+def _migrate_v23(conn: sqlite3.Connection) -> None:
+    """Дополнительные поля значений справочников в таблицах attr_<код>."""
+    from db.attrs import ATTR_EXTRA_COLUMNS, ATTRS, attr_table
+
+    added = 0
+    for code in ATTRS:
+        table = attr_table(code)
+        if not _table_exists(conn, table):
+            continue
+        existing = _columns(conn, table)
+        for column in ATTR_EXTRA_COLUMNS:
+            if column not in existing:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} TEXT")
+                added += 1
+    logger.info("Миграция v23: добавлено колонок справочников %s", added)
+
+
 MIGRATIONS: dict[int, str | Callable[[sqlite3.Connection], None]] = {
     2: _migrate_v2,
     3: _SCHEMA_V3_STATUSES,
@@ -1439,6 +1458,7 @@ MIGRATIONS: dict[int, str | Callable[[sqlite3.Connection], None]] = {
     20: _migrate_v20,
     21: _migrate_v21,
     22: _migrate_v22,
+    23: _migrate_v23,
 }
 
 

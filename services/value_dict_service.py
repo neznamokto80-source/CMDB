@@ -10,6 +10,7 @@ from __future__ import annotations
 import logging
 
 from db.attrs import (
+    ATTR_EXTRA_COLUMNS,
     ATTRS,
     DICT_TITLES,
     ENTITY_TYPE,
@@ -155,6 +156,10 @@ class ValueDictService:
                     "total": self._usage_id(code, int(row["value_id"])),
                     "applies": applies,
                     "applies_text": self._applies_text(applies),
+                    **{
+                        name: str(row.get(name) or "")
+                        for name in ATTR_EXTRA_COLUMNS
+                    },
                 }
             )
         return result
@@ -163,19 +168,24 @@ class ValueDictService:
     #  Запись
     # ------------------------------------------------------------------ #
     def add_code(self, code: str, value: str,
-                 applies: list[str] | None = None) -> tuple[int, bool]:
+                 applies: list[str] | None = None,
+                 details: dict | None = None) -> tuple[int, bool]:
         """Добавляет значение в справочник атрибута."""
         self._require_admin()
         if applies is None:
             applies = self.default_applies(code)
-        return self.repo.add_code(code, value, applies, self.services.user)
+        return self.repo.add_code(
+            code, value, applies, self.services.user, details=details
+        )
 
     def update_code(self, code: str, attr_id: int, value: str,
-                    applies: list[str] | None = None) -> bool:
-        """Меняет значение справочника и его применимость."""
+                    applies: list[str] | None = None,
+                    details: dict | None = None) -> bool:
+        """Меняет значение справочника, его применимость и доп. поля."""
         self._require_admin()
         return self.repo.update_code(
-            code, int(attr_id), value, applies, self.services.user
+            code, int(attr_id), value, applies, self.services.user,
+            details=details,
         )
 
     def delete_code_by_id(self, code: str, attr_id: int) -> bool:

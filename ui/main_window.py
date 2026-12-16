@@ -145,7 +145,7 @@ class MainWindow(QMainWindow):
         # Боковое меню — дерево: раздел «Справочники» раскрывается.
         self.nav = QTreeWidget(central)
         self.nav.setObjectName("sidebar")
-        self.nav.setFixedWidth(200)
+        self.nav.setFixedWidth(260)
         self.nav.setHeaderHidden(True)
         self.nav.setRootIsDecorated(True)
         self.nav.setIndentation(12)
@@ -208,7 +208,6 @@ class MainWindow(QMainWindow):
         # Все справочники, включая виды техники, картриджи и значения атрибутов.
         reference_sections: list[tuple[QWidget, str]] = [
             (self.users_tab, "Пользователи"),
-            (self.statuses_tab, "Статусы"),
             (self.cartridges_tab, "Картриджи"),
             (self.computers_tab, "ПК"),
             (self.laptops_tab, "Ноутбуки"),
@@ -216,10 +215,13 @@ class MainWindow(QMainWindow):
             (self.monitors_tab, "Мониторы"),
             (self.phones_tab, "Телефоны"),
         ]
-        reference_sections.extend(
-            (tab, DICT_TITLES.get(tab.code, ATTRS.get(tab.code, tab.code)))
-            for tab in self.dictionary_tabs
-        )
+        for tab in self.dictionary_tabs:
+            reference_sections.append(
+                (tab, DICT_TITLES.get(tab.code, ATTRS.get(tab.code, tab.code)))
+            )
+            # Статусы — сразу под Моделями.
+            if tab.code == "model":
+                reference_sections.append((self.statuses_tab, "Статусы"))
         last_sections = (
             (self.software_tab, "Программы и лицензии"),
             (self.quality_tab, "Качество данных"),

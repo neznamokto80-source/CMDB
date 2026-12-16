@@ -272,11 +272,18 @@ def filter_html(action: str, choices: list[Choice], values: dict,
                 f"<select name='op_{esc(choice.name)}'"
                 " title='Условие сравнения числа'>" + options + "</select>"
             )
+            # Число — просто поле ввода без выпадающего списка, как в программе.
+            field_html = (
+                f"<input id='{_input_id(choice.name)}' "
+                f"name='f_{esc(choice.name)}' value='{esc(text)}'"
+                " inputmode='numeric' placeholder='число' autocomplete='off'>"
+            )
+        else:
+            field_html = _combo(choice, text)
         inputs.append(
             "<div>"
             f"<label for='{_input_id(choice.name)}'>{esc(choice.label)}</label>"
-            f"<div class='filter-line'>{operator_html}"
-            f"{_combo(choice, text)}</div>"
+            f"<div class='filter-line'>{operator_html}{field_html}</div>"
             "</div>"
         )
     extra = "".join(
@@ -286,7 +293,7 @@ def filter_html(action: str, choices: list[Choice], values: dict,
     return (
         f"<details class='panel' data-key='{esc(key)}'>"
         "<summary><span class='title'>Фильтры</span>"
-        "<span class='toggle-hint'>Свернуть</span></summary>"
+        "<span class='toggle-hint'>Развернуть</span></summary>"
         "<form method='get' action='" + esc(action) + "'>"
         + extra
         + "<div class='filters'>" + "".join(inputs) + "</div>"

@@ -146,8 +146,10 @@ def test_filters_have_value_lists(client, services):
     assert "combo-list" in page and "combo-item" in page
     assert "data-value='active'" in page, "значения статусов в списке"
     assert "Иванов Иван" in page and "Петров Пётр" in page
-    # Числовые поля тоже со списком: ОЗУ и ОС.
-    assert "data-value='16'" in page and "Windows 11" in page
+    # Числовое поле (ОЗУ) — просто ввод числа с условием, без списка;
+    # текстовое поле ОС — со списком значений.
+    assert "name='f_ram_gb'" in page and "data-value='16'" not in page
+    assert "Windows 11" in page
     # Поле заполнено кодом статуса, а человеку показывается подпись.
     page = client.get("/entity/computers?f_status=active").text
     assert "value='Активен'" in page

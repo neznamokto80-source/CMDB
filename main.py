@@ -129,7 +129,16 @@ def serve_web(args: argparse.Namespace) -> int:
     Так собранный EXE запускает веб-версию: sys.executable — это сам
     CMDB.exe, поэтому `-m uvicorn` не подходит.
     """
-    import uvicorn
+    try:
+        import uvicorn
+    except ModuleNotFoundError:
+        from web.install import ensure_web_dependencies
+
+        _installed, _detail = ensure_web_dependencies()
+        if not _installed:
+            print(_detail, file=sys.stderr)
+            return 2
+        import uvicorn
 
     from utils.config import load_config
     from web.main import app as web_app

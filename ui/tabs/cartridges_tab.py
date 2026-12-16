@@ -320,6 +320,8 @@ class CartridgesTab(QWidget):
                 if column == 2:
                     cell.setTextAlignment(int(Qt.AlignRight | Qt.AlignVCenter))
                 self.table.setItem(row, column, cell)
+        if self.items:
+            self.table.resizeRowsToContents()
         fit_columns(self.table)
         self.hint.setText(
             f"Найдено картриджей: {len(self.items)}."

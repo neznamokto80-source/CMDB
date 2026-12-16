@@ -26,17 +26,47 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote, urlparse
 
-from fastapi import Depends, FastAPI, HTTPException, Request
-from fastapi.responses import (
-    FileResponse,
-    HTMLResponse,
-    JSONResponse,
-    RedirectResponse,
-    Response,
-)
+# Запуск как файла: python web/main.py. Корень проекта — в sys.path до web.*.
+_ROOT = Path(__file__).resolve().parent.parent
+if str(_ROOT) not in sys.path:
+    sys.path.insert(0, str(_ROOT))
+
+try:
+    from fastapi import Depends, FastAPI, HTTPException, Request
+    from fastapi.responses import (
+        FileResponse,
+        HTMLResponse,
+        JSONResponse,
+        RedirectResponse,
+        Response,
+    )
+except ModuleNotFoundError:
+    # Библиотек ещё нет: ставим их сразу при первом запуске.
+    from web.install import ensure_web_dependencies
+
+    _installed, _detail = ensure_web_dependencies()
+    if not _installed:
+        raise SystemExit(_detail) from None
+    from fastapi import Depends, FastAPI, HTTPException, Request
+    from fastapi.responses import (
+        FileResponse,
+        HTMLResponse,
+        JSONResponse,
+        RedirectResponse,
+        Response,
+    )
 
 from gui.version import APP_VERSION
+from db.attrs import (
+    ATTR_EXTRA_FIELDS,
+    ATTR_EXTRA_LABELS,
+    ATTRS,
+    DICT_MENU_CODES,
+    DICT_TITLES,
+    ENTITY_TYPES,
+)
 from repositories.auth_events import EVENT_LABELS, EVENT_REQUEST_BLOCKED
+from services.license_service import display_date as license_date
 from repositories.filter_state import FilterStateRepository
 from services import AppServices
 from services import antivirus
@@ -55,7 +85,13 @@ from utils.config import load_config
 from utils.documents import inventory_protocol
 from utils.errors import CmdbError, StaleVersionError
 from utils.timeutil import to_local_text
-from utils.fields import FIELDS
+from utils.fields import ENTITY_LABELS, FIELDS
+from utils.numbering import (
+    NUMBERING_ENTITIES,
+    normalize_prefix,
+    number_prefix,
+    prefix_is_valid,
+)
 from utils.validators import STATUS_LABELS
 from web import access, forms
 from web.db import database_path, open_database
@@ -81,11 +117,6 @@ from web.ui import (
     login_layout,
     render_table,
 )
-
-# Запуск как файла: python web/main.py. Тогда корень проекта нужен в sys.path.
-_ROOT = Path(__file__).resolve().parent.parent
-if str(_ROOT) not in sys.path:
-    sys.path.insert(0, str(_ROOT))
 
 #: Имя cookie по умолчанию: настройка может задать своё.
 COOKIE_NAME = "cmdb_session"
@@ -358,8 +389,9 @@ async def _daily_backup_loop(application: FastAPI) -> None:
 def create_app(path: str | None = None,
                settings: WebSettings | None = None) -> FastAPI:
     """Собирает приложение. path — файл базы приложения (для проверки)."""
+    config = load_config()
     if settings is None:
-        settings = load_settings(load_config())
+        settings = load_settings(config)
 
     async def request_guard(request: Request) -> None:
         """Одна проверка на каждый изменяющий запрос.
@@ -396,6 +428,7 @@ def create_app(path: str | None = None,
     )
     database = open_database(path)
     application.state.settings = settings
+    application.state.config = config
     application.state.database = database
     application.state.db_path = database_path(path)
     sessions = WebSessionService(
@@ -1436,34 +1469,39 @@ def create_app(path: str | None = None,
         services = services_for(request, account)
         software = services.licenses.software()
         licenses = services.licenses.licenses()
-        software_rows = [
-            [
-                esc(item.get("name")),
-                esc(item.get("vendor")),
-                esc(item.get("kind_label")),
-                esc(item.get("licenses")),
-            ]
-            for item in software
-        ]
-        license_rows = [
-            [
-                esc(item.get("software")),
-                esc(item.get("license_key")),
-                esc(item.get("seats")),
-                esc(item.get("used")),
-                esc(item.get("free")),
-                esc(item.get("valid_until")),
-                chip("истекла", "danger") if item.get("expired")
-                else chip("действует", "ok"),
-            ]
-            for item in licenses
-        ]
+        by_software: dict[int, list[dict]] = {}
+        for item in licenses:
+            by_software.setdefault(int(item["software_id"]), []).append(item)
+        license_rows = []
+        for program in software:
+            software_id = int(program["software_id"])
+            items = by_software.get(software_id) or []
+            if not items:
+                # Программа без лицензии тоже видна в списке.
+                license_rows.append([
+                    esc(program.get("name")), esc(program.get("vendor")),
+                    esc(program.get("kind_label")), "", "", "", "", "", "",
+                ])
+                continue
+            for item in items:
+                until = license_date(str(item.get("valid_until") or ""))
+                license_rows.append([
+                    esc(program.get("name")),
+                    esc(program.get("vendor")),
+                    esc(program.get("kind_label")),
+                    esc(item.get("license_key")),
+                    esc(item.get("seats")),
+                    esc(item.get("used")),
+                    esc(item.get("free")),
+                    esc(until),
+                    chip("истекла", "danger") if item.get("expired")
+                    else chip("действует", "ok"),
+                ])
         form = ""
         if can_edit(account):
-            names = [(str(item.get("name")), str(item.get("name")))
-                     for item in software]
             datalist = "".join(
-                f"<option value='{esc(value)}'></option>" for value, _ in names
+                f"<option value='{esc(item.get('name'))}'></option>"
+                for item in software
             )
             form = (
                 "<div class='card'><div class='title'>Добавить</div>"
@@ -1491,20 +1529,18 @@ def create_app(path: str | None = None,
                 + "</select><label>Ключ</label><input name='license_key'>"
                 "<label>Мест</label><input name='seats' value='1'>"
                 "<label>Действует до</label><input name='valid_until' "
-                "placeholder='ГГГГ-ММ-ДД'>"
+                "placeholder='ДД/ММ/ГГГГ'>"
                 "<div class='actions'><button class='btn btn-primary'>"
                 "Добавить лицензию</button></div></form>"
                 "</div></div>"
             )
         body = (
             error_block(error)
-            + render_table(Table(["Программа", "Издатель", "Вид", "Лицензий"],
-                                 software_rows,
-                                 foot=f"Программ: {len(software_rows)}"))
-            + "<h2>Лицензии</h2>"
             + render_table(Table(
-                ["Программа", "Ключ", "Мест", "Занято", "Свободно", "До", "Срок"],
-                license_rows, (2, 3, 4), foot=f"Лицензий: {len(license_rows)}"))
+                ["Программа", "Издатель", "Вид", "Ключ", "Мест",
+                 "Занято", "Свободно", "Действует до", "Срок"],
+                license_rows, (4, 5, 6),
+                foot=f"Программ: {len(software)} · лицензий: {len(licenses)}"))
             + form
         )
         return _page(request, account, "Программы и лицензии", body,
@@ -1550,6 +1586,358 @@ def create_app(path: str | None = None,
         except (CmdbError, ValueError) as exc:
             return RedirectResponse(f"/software?error={str(exc)}", status_code=303)
         return RedirectResponse("/software", status_code=303)
+
+    # ------------------------------------------------------------------ #
+    #  Справочники значений, статусы и картриджи
+    # ------------------------------------------------------------------ #
+    def _dict_form(code: str, item: dict | None = None) -> str:
+        """Форма значения справочника: значение, доп. поля и применимость."""
+        extras = ATTR_EXTRA_FIELDS.get(code, ())
+        values = item or {}
+        inputs = (
+            "<label>Значение *</label>"
+            f"<input name='value' value='{esc(values.get('value') or '')}' required>"
+        )
+        for name in extras:
+            inputs += (
+                f"<label>{esc(ATTR_EXTRA_LABELS.get(name, name))}</label>"
+                f"<input name='{esc(name)}' "
+                f"value='{esc(values.get(name) or '')}'>"
+            )
+        selected = list(values.get("applies") or [])
+        checks = "".join(
+            f"<label style='display:inline-flex;gap:4px;align-items:center;"
+            f"margin-right:10px'><input type='checkbox' name='applies' "
+            f"value='{esc(entity_type)}' "
+            f"{'checked' if entity_type in selected else ''}> {esc(title)}</label>"
+            for entity_type, title in ENTITY_TYPES
+        )
+        return (
+            f"<div>{inputs}</div><div style='grid-column:1/-1'>"
+            f"<label>Применимо к</label><div class='actions'>{checks}</div></div>"
+        )
+
+    @application.get("/dictionary/{code}", response_class=HTMLResponse)
+    def dictionary_page(request: Request, code: str, edit: int = 0,
+                        new: int = 0, error: str = ""):
+        account = _login_or_none(request)
+        if account is None:
+            return _login_redirect()
+        if code not in DICT_MENU_CODES:
+            return HTMLResponse("Справочник не найден", status_code=404)
+        services = services_for(request, account)
+        items = services.values_dict.items_by_code(code)
+        extras = ATTR_EXTRA_FIELDS.get(code, ())
+        columns = ["Значение"] + [ATTR_EXTRA_LABELS.get(n, n) for n in extras]
+        columns += ["Применимо к", "Записей"]
+        rows = []
+        current = None
+        for item in items:
+            if edit and int(item["value_id"]) == int(edit):
+                current = item
+            cells = [esc(item.get("value"))]
+            cells += [esc(item.get(n) or "") for n in extras]
+            cells += [esc(item.get("applies_text")), esc(item.get("total"))]
+            if account.get("role") == "admin":
+                link = f"/dictionary/{code}?edit={item['value_id']}"
+                cells.append(
+                    "<div class='row-actions'>"
+                    f"<a class='btn btn-ghost' href='{link}'>Изменить</a>"
+                    f"<form method='post' action='/dictionary/{code}/"
+                    f"{item['value_id']}/delete'"
+                    " data-confirm='Удалить значение из справочника?'>"
+                    "<button class='btn btn-danger'>Удалить</button></form>"
+                    "</div>"
+                )
+            rows.append(cells)
+        if account.get("role") == "admin":
+            columns.append("")
+        form = ""
+        add_link = ""
+        if account.get("role") == "admin":
+            if current or new:
+                action = (f"/dictionary/{code}/{current['value_id']}"
+                          if current else f"/dictionary/{code}")
+                form = (
+                    f"<div class='card'><div class='title'>"
+                    f"{'Изменить значение' if current else 'Новое значение'}</div>"
+                    f"<form method='post' action='{action}' class='grid'>"
+                    + _dict_form(code, current)
+                    + "<div class='actions' style='grid-column:1/-1'>"
+                    "<button class='btn btn-primary'>Сохранить</button>"
+                    f"<a class='btn btn-ghost' href='/dictionary/{code}'>Отмена</a>"
+                    "</div></form></div>"
+                )
+            else:
+                add_link = (
+                    "<div class='actions'>"
+                    f"<a class='btn btn-primary' href='/dictionary/{code}?new=1'>"
+                    "Добавить</a></div>"
+                )
+        title = DICT_TITLES.get(code, ATTRS.get(code, code))
+        body = (
+            error_block(error)
+            + form + add_link
+            + render_table(Table(columns, rows,
+                                 foot=f"Значений: {len(items)}"))
+        )
+        return _page(request, account, title, body, f"/dictionary/{code}",
+                     "Справочник значений: добавление, изменение и удаление.")
+
+    @application.post("/dictionary/{code}")
+    async def dictionary_add(request: Request, code: str):
+        account = _login_or_none(request)
+        if account is None:
+            return _login_redirect()
+        if account.get("role") != "admin":
+            return _denied(account)
+        if code not in DICT_MENU_CODES:
+            return HTMLResponse("Справочник не найден", status_code=404)
+        form = await request.form()
+        detail_names = ATTR_EXTRA_FIELDS.get(code, ())
+        details = {name: str(form.get(name) or "") for name in detail_names}
+        applies = [str(v) for v in form.getlist("applies")]
+        try:
+            services_for(request, account).values_dict.add_code(
+                code, str(form.get("value") or ""), applies or None,
+                details=details,
+            )
+        except CmdbError as exc:
+            return RedirectResponse(
+                f"/dictionary/{code}?error={quote(str(exc))}", status_code=303
+            )
+        return RedirectResponse(f"/dictionary/{code}", status_code=303)
+
+    @application.post("/dictionary/{code}/{value_id}")
+    async def dictionary_update(request: Request, code: str, value_id: int):
+        account = _login_or_none(request)
+        if account is None:
+            return _login_redirect()
+        if account.get("role") != "admin":
+            return _denied(account)
+        if code not in DICT_MENU_CODES:
+            return HTMLResponse("Справочник не найден", status_code=404)
+        form = await request.form()
+        details = {
+            name: str(form.get(name) or "")
+            for name in ATTR_EXTRA_FIELDS.get(code, ())
+        }
+        applies = [str(v) for v in form.getlist("applies")]
+        try:
+            services_for(request, account).values_dict.update_code(
+                code, int(value_id), str(form.get("value") or ""),
+                applies, details=details,
+            )
+        except CmdbError as exc:
+            return RedirectResponse(
+                f"/dictionary/{code}?edit={value_id}&error={quote(str(exc))}",
+                status_code=303,
+            )
+        return RedirectResponse(f"/dictionary/{code}", status_code=303)
+
+    @application.post("/dictionary/{code}/{value_id}/delete")
+    def dictionary_delete(request: Request, code: str, value_id: int):
+        account = _login_or_none(request)
+        if account is None:
+            return _login_redirect()
+        if account.get("role") != "admin":
+            return _denied(account)
+        try:
+            services_for(request, account).values_dict.delete_code_by_id(
+                code, int(value_id)
+            )
+        except CmdbError as exc:
+            return RedirectResponse(
+                f"/dictionary/{code}?error={quote(str(exc))}", status_code=303
+            )
+        return RedirectResponse(f"/dictionary/{code}", status_code=303)
+
+    @application.get("/statuses", response_class=HTMLResponse)
+    def statuses_page(request: Request, edit: int = 0, new: int = 0,
+                      error: str = ""):
+        account = _login_or_none(request)
+        if account is None:
+            return _login_redirect()
+        services = services_for(request, account)
+        items = services.statuses.list_items()
+        scope_labels = {
+            "all": "Любой объект", "equipment": "Техника",
+            "user": "Пользователь", "workplace": "Рабочее место",
+        }
+        rows = []
+        current = None
+        for item in items:
+            if edit and int(item["status_id"]) == int(edit):
+                current = item
+            cells = [
+                esc(item.get("code")), esc(item.get("label")),
+                esc(scope_labels.get(str(item.get("applies_to")), item.get("applies_to"))),
+                esc(item.get("comment")), esc(item.get("usage")),
+            ]
+            if account.get("role") == "admin":
+                cells.append(
+                    "<div class='row-actions'>"
+                    f"<a class='btn btn-ghost' href='/statuses?edit={item['status_id']}'>"
+                    "Изменить</a>"
+                    f"<form method='post' action='/statuses/{item['status_id']}/delete'"
+                    " data-confirm='Удалить статус?'>"
+                    "<button class='btn btn-danger'>Удалить</button></form>"
+                    "</div>"
+                )
+            rows.append(cells)
+        columns = ["Код", "Название", "Применяется к", "Комментарий", "Записей"]
+        if account.get("role") == "admin":
+            columns.append("")
+        form = ""
+        add_link = ""
+        if account.get("role") == "admin":
+            if current or new:
+                action = f"/statuses/{current['status_id']}" if current else "/statuses"
+                options = "".join(
+                    f"<option value='{esc(code)}'"
+                    f"{' selected' if current and current.get('applies_to') == code else ''}>"
+                    f"{esc(label)}</option>"
+                    for code, label in scope_labels.items()
+                )
+                code_value = esc(current.get("code") if current else "")
+                form = (
+                    f"<div class='card'><div class='title'>"
+                    f"{'Изменить статус' if current else 'Новый статус'}</div>"
+                    f"<form method='post' action='{action}' class='grid'>"
+                    f"<div><label>Код *</label><input name='code' value='{code_value}'"
+                    f"{' readonly' if current else ''}></div>"
+                    "<div><label>Название *</label><input name='label' "
+                    f"value='{esc(current.get('label') if current else '')}'></div>"
+                    f"<div><label>Применяется к</label><select name='applies_to'>{options}"
+                    "</select></div><div><label>Комментарий</label>"
+                    "<input name='comment' "
+                    f"value='{esc(current.get('comment') if current else '')}'></div>"
+                    "<div class='actions' style='grid-column:1/-1'>"
+                    "<button class='btn btn-primary'>Сохранить</button>"
+                    "<a class='btn btn-ghost' href='/statuses'>Отмена</a>"
+                    "</div></form></div>"
+                )
+            else:
+                add_link = ("<div class='actions'><a class='btn btn-primary' "
+                            "href='/statuses?new=1'>Добавить</a></div>")
+        body = (error_block(error) + form + add_link
+                + render_table(Table(columns, rows,
+                                     foot=f"Статусов: {len(items)}")))
+        return _page(request, account, "Статусы", body, "/statuses",
+                     "Справочник статусов: код, название и область применения.")
+
+    @application.post("/statuses")
+    async def statuses_add(request: Request):
+        account = _login_or_none(request)
+        if account is None:
+            return _login_redirect()
+        if account.get("role") != "admin":
+            return _denied(account)
+        form = await request.form()
+        try:
+            services_for(request, account).statuses.create(
+                str(form.get("code") or ""), str(form.get("label") or ""),
+                str(form.get("applies_to") or "all"),
+                str(form.get("comment") or ""),
+            )
+        except CmdbError as exc:
+            return RedirectResponse(
+                f"/statuses?error={quote(str(exc))}", status_code=303
+            )
+        return RedirectResponse("/statuses", status_code=303)
+
+    @application.post("/statuses/{status_id}")
+    async def statuses_update(request: Request, status_id: int):
+        account = _login_or_none(request)
+        if account is None:
+            return _login_redirect()
+        if account.get("role") != "admin":
+            return _denied(account)
+        form = await request.form()
+        try:
+            services_for(request, account).statuses.update(
+                int(status_id), str(form.get("label") or ""),
+                str(form.get("applies_to") or "all"),
+                comment=str(form.get("comment") or ""),
+            )
+        except CmdbError as exc:
+            return RedirectResponse(
+                f"/statuses?edit={status_id}&error={quote(str(exc))}",
+                status_code=303,
+            )
+        return RedirectResponse("/statuses", status_code=303)
+
+    @application.post("/statuses/{status_id}/delete")
+    def statuses_delete(request: Request, status_id: int):
+        account = _login_or_none(request)
+        if account is None:
+            return _login_redirect()
+        if account.get("role") != "admin":
+            return _denied(account)
+        try:
+            services_for(request, account).statuses.delete(int(status_id))
+        except CmdbError as exc:
+            return RedirectResponse(
+                f"/statuses?error={quote(str(exc))}", status_code=303
+            )
+        return RedirectResponse("/statuses", status_code=303)
+
+    @application.get("/cartridges", response_class=HTMLResponse)
+    def cartridges_page(request: Request, new: int = 0, error: str = ""):
+        account = _login_or_none(request)
+        if account is None:
+            return _login_redirect()
+        services = services_for(request, account)
+        items = services.maintenance.cartridges()
+        rows = [
+            [esc(item.get("model")),
+             esc(item.get("printers_text")).replace("\n", "<br>"),
+             esc(item.get("usage")), esc(item.get("comment"))]
+            for item in items
+        ]
+        form = ""
+        add_link = ""
+        if account.get("role") == "admin":
+            if new:
+                form = (
+                    "<div class='card'><div class='title'>Новый картридж</div>"
+                    "<form method='post' action='/cartridges' class='grid'>"
+                    "<div><label>Модель картриджа *</label>"
+                    "<input name='model' required></div>"
+                    "<div><label>Комментарий</label><input name='comment'></div>"
+                    "<div class='actions' style='grid-column:1/-1'>"
+                    "<button class='btn btn-primary'>Добавить</button>"
+                    "<a class='btn btn-ghost' href='/cartridges'>Отмена</a>"
+                    "</div></form></div>"
+                )
+            else:
+                add_link = ("<div class='actions'><a class='btn btn-primary' "
+                            "href='/cartridges?new=1'>Добавить</a></div>")
+        body = (error_block(error) + form + add_link
+                + render_table(Table(
+                    ["Модель картриджа", "Принтеры", "Принтеров", "Комментарий"],
+                    rows, (2,), foot=f"Картриджей: {len(items)}")))
+        return _page(request, account, "Картриджи", body, "/cartridges",
+                     "Справочник моделей картриджей принтеров.")
+
+    @application.post("/cartridges")
+    async def cartridges_add(request: Request):
+        account = _login_or_none(request)
+        if account is None:
+            return _login_redirect()
+        if account.get("role") != "admin":
+            return _denied(account)
+        form = await request.form()
+        try:
+            services_for(request, account).maintenance.add_cartridge(
+                str(form.get("model") or ""), "",
+                str(form.get("comment") or ""), user=str(account["login"]),
+            )
+        except CmdbError as exc:
+            return RedirectResponse(
+                f"/cartridges?error={quote(str(exc))}", status_code=303
+            )
+        return RedirectResponse("/cartridges", status_code=303)
 
     # ------------------------------------------------------------------ #
     #  Журнал
@@ -1598,10 +1986,219 @@ def create_app(path: str | None = None,
                      "Кто, что и когда изменил.")
 
     # ------------------------------------------------------------------ #
+    #  Настройки
+    # ------------------------------------------------------------------ #
+    @application.get("/settings", response_class=HTMLResponse)
+    def settings_page(request: Request, error: str = "", saved: int = 0):
+        account = _login_or_none(request)
+        if account is None:
+            return _login_redirect()
+        if access.denied(account, "admin"):
+            return _denied(account)
+        cfg = application.state.config
+        summary = "; ".join(
+            f"{ENTITY_LABELS.get(entity, entity)} — {number_prefix(cfg, entity)}"
+            for entity in NUMBERING_ENTITIES
+        )
+        prefix_inputs = "".join(
+            f"<div><label>{esc(ENTITY_LABELS.get(entity, entity))}</label>"
+            f"<input name='prefix_{esc(entity)}' maxlength='16' "
+            f"value='{esc(number_prefix(cfg, entity))}'></div>"
+            for entity in NUMBERING_ENTITIES
+        )
+        mode = "сетевая" if getattr(cfg, "db_is_network", False) else "локальная"
+        writes = ("по очереди (замок)" if getattr(cfg, "serialize_writes", False)
+                  else "обычная")
+        backup_dir = str(cfg.value("database", "backup_dir", "data/backup") or "")
+        backup_on_start = " checked" if cfg.backup_on_start else ""
+        delimiter = esc(cfg.csv_delimiter[:1] or ";")
+        lenient = " checked" if cfg.lenient_codes else ""
+        checked_label = ("display:flex;gap:6px;align-items:center;color:inherit")
+        last_backup = application.state.backup.last()
+        backup_text = (
+            f"{esc(to_local_text(str(last_backup['created_at'])))}, "
+            f"{esc(last_backup['name'])}" if last_backup else "копий ещё нет"
+        )
+        body = error_block(error)
+        if saved:
+            body += ("<p>" + chip("Настройки сохранены" if saved == 1
+                                  else "Настройки сохранены. Копия создана", "ok")
+                     + "</p>")
+        body += card(
+            "База данных",
+            "<div class='grid'><div style='grid-column:1/-1'>"
+            "<label>Путь к файлу .db</label>"
+            f"<input value='{esc(cfg.db_path)}' readonly></div></div>"
+            f"<p class='muted'>Сейчас открыта база: "
+            f"{esc(application.state.db_path)}</p>"
+            "<div class='actions'><button class='btn btn-primary' disabled "
+            "title='Путь к базе меняется в программе'>"
+            "Применить и перезапустить</button></div>"
+            "<p class='muted'>Путь к базе меняется в программе. "
+            "После смены базы перезапустите её.</p>",
+        )
+        body += card(
+            "Префиксы номеров",
+            f"<p>Сейчас: {esc(summary)}.</p>"
+            "<p class='muted'>Пример: префикс «PC-» даёт номер PC-0001, "
+            "затем PC-0002. Номер выдаётся автоматически.</p>"
+            "<form method='post' action='/settings/prefixes'>"
+            f"<div class='grid'>{prefix_inputs}</div>"
+            "<div class='actions'><button class='btn btn-primary'>"
+            "Сохранить префиксы</button></div></form>",
+        )
+        body += card(
+            "Доступ и активные пользователи",
+            "<div class='grid'>"
+            f"<div><label>Пользователь</label>"
+            f"<input value='{esc(account.get('login'))}' readonly></div>"
+            f"<div><label>Роль</label>"
+            f"<input value='{esc(ROLE_LABELS.get(str(account.get('role')), ''))}'"
+            " readonly></div><div><label>База</label>"
+            f"<input value='База {esc(mode)}; запись: {esc(writes)}.' readonly>"
+            "</div></div>"
+            "<p class='muted'>Пользователи, роли и пароли меняются в разделе "
+            "«Учётные записи».</p>"
+            "<div class='actions'><a class='btn btn-ghost' href='/accounts'>"
+            "Учётные записи</a></div>",
+        )
+        body += card(
+            "Резервные копии",
+            "<form method='post' action='/settings/backup'>"
+            "<div class='grid'>"
+            "<div><label>Каталог копий</label>"
+            f"<input name='backup_dir' value='{esc(backup_dir)}' "
+            "placeholder='data/backup'></div>"
+            "<div><label>Хранить копий</label>"
+            f"<input name='backup_keep' value='{esc(cfg.backup_keep)}' "
+            "inputmode='numeric'></div>"
+            "<div><label>Копия при запуске</label>"
+            f"<label style='{checked_label}'>"
+            f"<input type='checkbox' name='backup_on_start' value='1'{backup_on_start}>"
+            " Делать копию при запуске</label></div></div>"
+            f"<p class='muted'>Последняя копия: {backup_text}</p>"
+            "<div class='actions'>"
+            "<button class='btn btn-primary' name='action' value='create'>"
+            "Создать копию сейчас</button>"
+            "<button class='btn btn-ghost' name='action' value='save'>"
+            "Сохранить</button></div></form>",
+        )
+        body += card(
+            "Импорт и экспорт",
+            "<form method='post' action='/settings/import-export'>"
+            "<div class='grid'>"
+            "<div><label>Разделитель CSV</label>"
+            f"<input name='delimiter' value='{delimiter}' maxlength='1' "
+            "title='Один символ: ; или ,'></div>"
+            "<div><label>Проверка кодов</label>"
+            f"<label style='{checked_label}'>"
+            f"<input type='checkbox' name='lenient_codes' value='1'{lenient}>"
+            " Мягкая проверка кодов и номеров</label></div></div>"
+            "<p class='muted'>Если выключено — строгая проверка: только буквы, "
+            "цифры, точка, слэш и дефис.</p>"
+            "<div class='actions'><button class='btn btn-primary'>"
+            "Сохранить</button></div></form>",
+        )
+        return _page(request, account, "Настройки", body, "/settings",
+                     "Настройки сохраняются в config.json рядом с программой.")
+
+    @application.post("/settings/prefixes")
+    async def settings_prefixes(request: Request):
+        account = _login_or_none(request)
+        if account is None:
+            return _login_redirect()
+        if access.denied(account, "admin"):
+            return _denied(account)
+        form = await request.form()
+        cfg = application.state.config
+        for entity in NUMBERING_ENTITIES:
+            text = normalize_prefix(str(form.get(f"prefix_{entity}") or ""))
+            if not prefix_is_valid(text):
+                return RedirectResponse(
+                    "/settings?error=" + quote("Префикс: недопустимые символы"),
+                    status_code=303,
+                )
+            cfg.set("numbering", entity, text)
+        try:
+            cfg.save()
+        except OSError as exc:
+            return RedirectResponse(
+                "/settings?error=" + quote(f"Не удалось сохранить: {exc}"),
+                status_code=303,
+            )
+        return RedirectResponse("/settings?saved=1", status_code=303)
+
+    @application.post("/settings/backup")
+    async def settings_backup(request: Request):
+        account = _login_or_none(request)
+        if account is None:
+            return _login_redirect()
+        if access.denied(account, "admin"):
+            return _denied(account)
+        form = await request.form()
+        cfg = application.state.config
+        keep_text = str(form.get("backup_keep") or "").strip()
+        try:
+            keep = max(1, int(keep_text)) if keep_text else 7
+        except ValueError:
+            return RedirectResponse(
+                "/settings?error=" + quote("Число копий должно быть числом"),
+                status_code=303,
+            )
+        cfg.set("database", "backup_dir",
+                str(form.get("backup_dir") or "").strip() or "data/backup")
+        cfg.set("database", "backup_keep", keep)
+        cfg.set("database", "backup_on_start", bool(form.get("backup_on_start")))
+        try:
+            cfg.save()
+        except OSError as exc:
+            return RedirectResponse(
+                "/settings?error=" + quote(f"Не удалось сохранить: {exc}"),
+                status_code=303,
+            )
+        if str(form.get("action") or "save") == "create":
+            try:
+                application.state.backup.create("daily")
+            except Exception as exc:  # noqa: BLE001 - показываем причину
+                return RedirectResponse(
+                    "/settings?error=" + quote(f"Не удалось создать копию: {exc}"),
+                    status_code=303,
+                )
+            return RedirectResponse("/settings?saved=2", status_code=303)
+        return RedirectResponse("/settings?saved=1", status_code=303)
+
+    @application.post("/settings/import-export")
+    async def settings_import_export(request: Request):
+        account = _login_or_none(request)
+        if account is None:
+            return _login_redirect()
+        if access.denied(account, "admin"):
+            return _denied(account)
+        form = await request.form()
+        cfg = application.state.config
+        delimiter = str(form.get("delimiter") or "").strip()
+        if len(delimiter) != 1:
+            return RedirectResponse(
+                "/settings?error=" + quote("Разделитель CSV — один символ: ; или ,"),
+                status_code=303,
+            )
+        cfg.set("export", "csv_delimiter", delimiter)
+        cfg.set("validation", "lenient_codes", bool(form.get("lenient_codes")))
+        try:
+            cfg.save()
+        except OSError as exc:
+            return RedirectResponse(
+                "/settings?error=" + quote(f"Не удалось сохранить: {exc}"),
+                status_code=303,
+            )
+        return RedirectResponse("/settings?saved=1", status_code=303)
+
+    # ------------------------------------------------------------------ #
     #  Учётные записи
     # ------------------------------------------------------------------ #
     @application.get("/accounts", response_class=HTMLResponse)
-    def accounts_page(request: Request, error: str = ""):
+    def accounts_page(request: Request, error: str = "", new: int = 0,
+                      edit: int = 0, password: int = 0):
         account = _login_or_none(request)
         if account is None:
             return _login_redirect()
@@ -1609,6 +2206,9 @@ def create_app(path: str | None = None,
             return _denied(account)
         auth: AuthService = application.state.auth
         users = auth.list_users()
+        by_id = {int(item["id"]): item for item in users}
+        current = by_id.get(int(edit)) if edit else None
+        password_user = by_id.get(int(password)) if password else None
         # У list_users нет хеша пароля: отдельно смотрим, задан ли пароль.
         has_password = {
             int(row["id"]): bool(row["password_hash"])
@@ -1637,6 +2237,13 @@ def create_app(path: str | None = None,
                 "останутся.'><button class='btn btn-danger'>Удалить"
                 "</button></form>"
             )
+            actions = (
+                "<div class='row-actions'>"
+                f"<a class='btn btn-ghost' href='/accounts?edit={item['id']}'>"
+                "Изменить</a>"
+                f"<a class='btn btn-ghost' href='/accounts?password={item['id']}'>"
+                "Пароль</a>" + lock_form + delete_form + "</div>"
+            )
             rows.append([
                 esc(item["login"]),
                 esc(item["full_name"]),
@@ -1646,40 +2253,74 @@ def create_app(path: str | None = None,
                      "ok" if has_password.get(int(item["id"])) else "warn"),
                 esc("да" if item["is_active"] else "нет"),
                 state,
-                f"<form method='post' action='/accounts/{item['id']}/role'>"
-                "<select name='role'>"
-                + "".join(
-                    f"<option value='{role}'"
-                    f"{' selected' if item['role'] == role else ''}>"
-                    f"{ROLE_LABELS[role]}</option>"
-                    for role in ROLES
-                )
-                + f"</select><input name='department' value='"
-                f"{esc(item['department'] or '')}' placeholder='подразделение'>"
-                "<button class='btn btn-ghost'>Сохранить</button></form>",
-                f"<form method='post' action='/accounts/{item['id']}/password'>"
-                "<input name='password' type='password' placeholder='новый пароль'>"
-                "<button class='btn btn-ghost'>Пароль</button></form>",
-                lock_form + delete_form,
+                actions,
             ])
+        form = ""
+        add_link = ""
+        if current is not None:
+            options = "".join(
+                f"<option value='{role}'"
+                f"{' selected' if current['role'] == role else ''}>"
+                f"{ROLE_LABELS[role]}</option>"
+                for role in ROLES
+            )
+            form = (
+                "<div class='card'><div class='title'>Изменить учётную запись"
+                "</div><form method='post' "
+                f"action='/accounts/{current['id']}/role' class='grid'>"
+                f"<div><label>Логин</label><input value='{esc(current['login'])}'"
+                " readonly></div>"
+                "<div><label>ФИО</label><input name='full_name' "
+                f"value='{esc(current.get('full_name') or '')}'></div>"
+                "<div><label>Подразделение</label><input name='department' "
+                f"value='{esc(current.get('department') or '')}'></div>"
+                f"<div><label>Роль</label><select name='role'>{options}</select></div>"
+                "<div class='actions' style='grid-column:1/-1'>"
+                "<button class='btn btn-primary'>Сохранить</button>"
+                "<a class='btn btn-ghost' href='/accounts'>Отмена</a>"
+                "</div></form></div>"
+            )
+        elif password_user is not None:
+            form = (
+                "<div class='card'><div class='title'>Новый пароль</div>"
+                "<form method='post' "
+                f"action='/accounts/{password_user['id']}/password' class='grid'>"
+                "<div><label>Учётная запись</label>"
+                f"<input value='{esc(password_user['login'])}' readonly></div>"
+                "<div><label>Новый пароль</label>"
+                "<input name='password' type='password'></div>"
+                "<div class='actions' style='grid-column:1/-1'>"
+                "<button class='btn btn-primary'>Сменить пароль</button>"
+                "<a class='btn btn-ghost' href='/accounts'>Отмена</a>"
+                "</div></form></div>"
+            )
+        elif new:
+            form = (
+                "<div class='card'><div class='title'>Новая учётная запись"
+                "</div><form method='post' action='/accounts' class='grid'>"
+                "<div><label>Логин</label><input name='login'></div>"
+                "<div><label>Пароль</label>"
+                "<input name='password' type='password'></div>"
+                "<div><label>ФИО</label><input name='full_name'></div>"
+                "<div><label>Подразделение</label>"
+                "<input name='department'></div>"
+                "<div><label>Роль</label><select name='role'>"
+                + "".join(f"<option value='{role}'>{ROLE_LABELS[role]}</option>"
+                          for role in ROLES)
+                + "</select></div><div class='actions' style='grid-column:1/-1'>"
+                "<button class='btn btn-primary'>Добавить</button>"
+                "<a class='btn btn-ghost' href='/accounts'>Отмена</a>"
+                "</div></form></div>"
+            )
+        else:
+            add_link = ("<div class='actions'><a class='btn btn-primary' "
+                        "href='/accounts?new=1'>Добавить</a></div>")
         body = (
             error_block(error)
-            + "<div class='card'><div class='title'>Новая учётная запись</div>"
-            "<form method='post' action='/accounts'><div class='grid'>"
-            "<div><label>Логин</label><input name='login'></div>"
-            "<div><label>Пароль</label><input name='password' type='password'>"
-            "</div>"
-            "<div><label>ФИО</label><input name='full_name'></div>"
-            "<div><label>Подразделение</label>"
-            "<input name='department'></div>"
-            "<div><label>Роль</label><select name='role'>"
-            + "".join(f"<option value='{role}'>{ROLE_LABELS[role]}</option>"
-                      for role in ROLES)
-            + "</select></div></div><div class='actions'>"
-            "<button class='btn btn-primary'>Добавить</button></div></form></div>"
+            + form + add_link
             + render_table(Table(
                 ["Логин", "ФИО", "Подразделение", "Роль", "Пароль", "Вход",
-                 "Состояние", "Роль и отдел", "Новый пароль", "Замок"], rows,
+                 "Состояние", "Действия"], rows,
                 foot="Логин один для браузера и программы."))
             + "<h2>События учётных записей</h2>"
             + render_table(Table(
@@ -1731,12 +2372,13 @@ def create_app(path: str | None = None,
         form = await request.form()
         role = str(form.get("role") or "")
         department = str(form.get("department") or "").strip()
+        full_name = str(form.get("full_name") or "").strip()
         try:
             auth.set_role(int(account_id), role,
                           actor=str(account["login"]))
             database.execute(
-                "UPDATE app_users SET department = ? WHERE id = ?",
-                (department or None, int(account_id)),
+                "UPDATE app_users SET department = ?, full_name = ? WHERE id = ?",
+                (department or None, full_name or None, int(account_id)),
             )
         except CmdbError as exc:
             return RedirectResponse(f"/accounts?error={str(exc)}", status_code=303)
@@ -2483,7 +3125,15 @@ app = _Server()
 
 
 if __name__ == "__main__":
-    import uvicorn
+    try:
+        import uvicorn
+    except ModuleNotFoundError:
+        from web.install import ensure_web_dependencies
+
+        _installed, _detail = ensure_web_dependencies()
+        if not _installed:
+            raise SystemExit(_detail) from None
+        import uvicorn
 
     _host, _port = "127.0.0.1", 8000
     _args = sys.argv[1:]

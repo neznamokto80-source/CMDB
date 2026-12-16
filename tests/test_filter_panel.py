@@ -27,10 +27,11 @@ def _panel(qapp) -> FilterPanel:
     return FilterPanel(FIELDS, lambda field, others: OPTIONS[field.name])
 
 
-def test_every_field_has_editable_list(qapp):
-    """У всех полей есть ввод и список значений."""
+def test_text_fields_have_editable_list_numeric_plain_input(qapp):
+    """У текстовых полей ввод и список значений, у чисел — просто поле."""
     panel = _panel(qapp)
-    assert set(panel.combos) == {"status", "os", "ram_gb"}
+    assert set(panel.combos) == {"status", "os"}
+    assert set(panel.edits) == {"ram_gb"}
     for combo in panel.combos.values():
         assert combo.isEditable(), "можно напечатать своё значение"
         assert combo.count() > 0, "список заполнен"
@@ -61,8 +62,17 @@ def test_typing_narrows_and_reset_clears(qapp):
     """Ввод в любом поле становится условием поиска."""
     panel = _panel(qapp)
     panel.combos["os"].setEditText("astra")
-    panel.combos["ram_gb"].setEditText("16")
+    panel.edits["ram_gb"].setText("16")
     # Часть подписи с единственным совпадением — уже готовое значение.
     assert panel.values() == {"os": "Astra Linux", "ram_gb": "16"}
     panel.reset()
     assert panel.values() == {}
+
+
+def test_numeric_operator_condition(qapp):
+    """Число с условием «больше» даёт условие >5000."""
+    panel = _panel(qapp)
+    operator = panel.operators["ram_gb"]
+    operator.setCurrentIndex(operator.findData(">"))
+    panel.edits["ram_gb"].setText("5000")
+    assert panel.values() == {"ram_gb": ">5000"}

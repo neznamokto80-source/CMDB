@@ -10,7 +10,8 @@ openpyxl>=3.1
 # Шифрование резервных копий (AES-256-GCM)
 cryptography>=41
 
-# Веб-версия (FastAPI и серверная СУБД) — отдельный набор: web/requirements.txt
+# Веб-версия (FastAPI и uvicorn) ставится сразу вместе с программой
+-r web/requirements.txt
 
 # Тесты (необязательно для работы приложения)
 pytest>=7.0

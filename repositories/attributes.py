@@ -15,6 +15,7 @@ from __future__ import annotations
 import logging
 
 from db.attrs import (
+    ATTR_EXTRA_COLUMNS,
     ATTRS,
     ENTITY_TYPE,
     FIELD_ATTRS,
@@ -125,21 +126,34 @@ class AttributeValueRepository:
         return None
 
     def items_by_code(self, code: str) -> list[dict]:
-        """Актуальные значения одного справочника."""
+        """Актуальные значения одного справочника с дополнительными полями."""
         if code not in ATTRS:
             raise ValidationError("code", f"Неизвестный справочник: {code}")
         conn = self.db.connection()
+        table = attr_table(code)
+        columns = {str(row[1]) for row in conn.execute(f"PRAGMA table_info({table})")}
+        extras = [
+            column for column in
+            ("comment", "manufacturer", "operator", "ownership_type")
+            if column in columns
+        ]
+        select = "id, value_text" + "".join(f", {name}" for name in extras)
+        rows = conn.execute(
+            f"SELECT {select} FROM {table}"  # sql-safe: колонки из схемы
+            " WHERE valid_to IS NULL ORDER BY value_text"
+        ).fetchall()
         result: list[dict] = []
-        for attr_id, value in current_values(conn, code):
-            result.append(
-                {
-                    "value_id": int(attr_id),
-                    "code": code,
-                    "title": ATTRS.get(code, code),
-                    "value": value,
-                    "applies": applies_types(conn, code, int(attr_id)),
-                }
-            )
+        for row in rows:
+            item = {
+                "value_id": int(row["id"]),
+                "code": code,
+                "title": ATTRS.get(code, code),
+                "value": str(row["value_text"]),
+                "applies": applies_types(conn, code, int(row["id"])),
+            }
+            for name in extras:
+                item[name] = str(row[name] or "")
+            result.append(item)
         return result
 
     def _repoint_records(
@@ -180,9 +194,31 @@ class AttributeValueRepository:
         for entity_type in types or []:
             link_value(conn, code, int(attr_id), str(entity_type))
 
+    def _write_details(
+        self, conn, table: str, attr_id: int, details: dict | None
+    ) -> None:
+        """Пишет дополнительные поля значения: комментарий, производитель…"""
+        if not details:
+            return
+        existing = {str(row[1]) for row in conn.execute(f"PRAGMA table_info({table})")}
+        updates = [
+            column for column in ATTR_EXTRA_COLUMNS
+            if column in details and column in existing
+        ]
+        if not updates:
+            return
+        values = [str(details.get(column) or "").strip()[:300] or None
+                  for column in updates]
+        conn.execute(
+            f"UPDATE {table} SET "
+            + ", ".join(f"{column} = ?" for column in updates)
+            + " WHERE id = ?",
+            (*values, int(attr_id)),
+        )
+
     def add_code(self, code: str, value: str,
                  applies: list[str] | None = None,
-                 user: str = "") -> tuple[int, bool]:
+                 user: str = "", details: dict | None = None) -> tuple[int, bool]:
         """Добавляет значение в справочник. Возвращает (id, создано ли)."""
         if code not in ATTRS:
             raise ValidationError("code", f"Неизвестный справочник: {code}")
@@ -200,11 +236,20 @@ class AttributeValueRepository:
                 attr_id = int(row[0])
                 if applies is not None:
                     self._set_applies(conn, code, attr_id, applies)
+                self._write_details(conn, table, attr_id, details)
                 return attr_id, False
+            columns = ["value_text", "valid_from", "created_by"]
+            params: list = [text, moment, user or None]
+            existing = {str(row[1]) for row in conn.execute(f"PRAGMA table_info({table})")}
+            if details:
+                for column in ATTR_EXTRA_COLUMNS:
+                    if column in details and column in existing:
+                        columns.append(column)
+                        params.append(str(details.get(column) or "").strip()[:300] or None)
             cursor = conn.execute(
-                f"INSERT INTO {table}(value_text, valid_from, created_by)"
-                " VALUES (?, ?, ?)",
-                (text, moment, user or None),
+                f"INSERT INTO {table}({", ".join(columns)})"
+                f" VALUES ({", ".join("?" for _ in columns)})",
+                params,
             )
             attr_id = int(cursor.lastrowid)
             self._set_applies(conn, code, attr_id, applies)
@@ -216,8 +261,8 @@ class AttributeValueRepository:
 
     def update_code(self, code: str, attr_id: int, value: str,
                     applies: list[str] | None = None,
-                    user: str = "") -> bool:
-        """Меняет текст и применимость значения; старое остаётся в истории."""
+                    user: str = "", details: dict | None = None) -> bool:
+        """Меняет текст, применимость и дополнительные поля значения."""
         if code not in ATTRS:
             raise ValidationError("code", f"Неизвестный справочник: {code}")
         text = str(value or "").strip()
@@ -226,8 +271,11 @@ class AttributeValueRepository:
         table = attr_table(code)
         moment = now_utc()
         with self.db.transaction() as conn:
+            columns = {str(row[1]) for row in conn.execute(f"PRAGMA table_info({table})")}
+            extras = [c for c in ATTR_EXTRA_COLUMNS if c in columns]
+            select = "id, value_text" + "".join(f", {c}" for c in extras)
             row = conn.execute(
-                f"SELECT id, value_text FROM {table}"
+                f"SELECT {select} FROM {table}"  # sql-safe: колонки из схемы
                 " WHERE id = ? AND valid_to IS NULL",
                 (int(attr_id),),
             ).fetchone()
@@ -236,13 +284,27 @@ class AttributeValueRepository:
             old_text = str(row["value_text"])
             old_types = applies_types(conn, code, int(attr_id))
             new_types = old_types if applies is None else list(applies)
+            old_details = {c: str(row[c] or "") for c in extras}
+            new_details = dict(old_details)
+            if details:
+                for column in extras:
+                    if column in details:
+                        new_details[column] = str(details.get(column) or "").strip()[:300]
+            details_changed = new_details != old_details
             if old_text == text:
-                if applies is None or sorted(new_types) == sorted(old_types):
+                if (applies is None or sorted(new_types) == sorted(old_types)) and not details_changed:
                     return False
-                self._set_applies(conn, code, int(attr_id), new_types)
+                if details_changed:
+                    self._write_details(conn, table, int(attr_id), new_details)
+                if applies is not None and sorted(new_types) != sorted(old_types):
+                    self._set_applies(conn, code, int(attr_id), new_types)
+                changes: dict = {}
+                if sorted(new_types) != sorted(old_types):
+                    changes["applies"] = [old_types, new_types]
+                if details_changed:
+                    changes["details"] = [old_details, new_details]
                 AuditRepository.write(
-                    conn, table, code, "UPDATE", moment, user,
-                    {"applies": [old_types, new_types]},
+                    conn, table, code, "UPDATE", moment, user, changes,
                 )
                 return True
             duplicate = conn.execute(
@@ -256,10 +318,15 @@ class AttributeValueRepository:
                 f"UPDATE {table} SET valid_to = ? WHERE id = ?",
                 (moment, int(attr_id)),
             )
+            insert_columns = ["value_text", "valid_from", "created_by"]
+            insert_params: list = [text, moment, user or None]
+            for column in extras:
+                insert_columns.append(column)
+                insert_params.append(new_details.get(column) or None)
             cursor = conn.execute(
-                f"INSERT INTO {table}(value_text, valid_from, created_by)"
-                " VALUES (?, ?, ?)",
-                (text, moment, user or None),
+                f"INSERT INTO {table}({", ".join(insert_columns)})"
+                f" VALUES ({", ".join("?" for _ in insert_columns)})",
+                insert_params,
             )
             new_id = int(cursor.lastrowid)
             self._set_applies(conn, code, new_id, new_types)

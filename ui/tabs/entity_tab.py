@@ -192,24 +192,33 @@ class EntityTab(QWidget):
         self.export_button.setObjectName("secondary")
         self.export_button.setMenu(self._build_export_menu())
 
+        # Кнопки в два ряда: в один ряд они не вмещаются и текст обрезается.
         for button in (
             self.add_button,
-            self.import_button,
             self.card_button,
             self.edit_button,
-            self.bulk_button,
-            self.bulk_action_button,
             self.delete_button,
             self.history_button,
             self.date_button,
+        ):
+            actions.addWidget(button)
+        actions.addStretch(1)
+        root.addLayout(actions)
+
+        tools = QHBoxLayout()
+        tools.setSpacing(6)
+        for button in (
+            self.import_button,
+            self.bulk_button,
+            self.bulk_action_button,
             self.doc_button,
             self.transfer_button,
             self.labels_button,
             self.export_button,
         ):
-            actions.addWidget(button)
-        actions.addStretch(1)
-        root.addLayout(actions)
+            tools.addWidget(button)
+        tools.addStretch(1)
+        root.addLayout(tools)
 
         # Таблица с сортировкой через прокси.
         self.view = QTableView(self)
