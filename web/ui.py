@@ -277,6 +277,13 @@ FILTER_SCRIPT = """
     });
   });
 
+  // Выбор вида техники сразу показывает номера этого вида.
+  document.querySelectorAll('select[data-submit]').forEach(function (select) {
+    select.addEventListener('change', function () {
+      if (select.form) select.form.submit();
+    });
+  });
+
   // Подтверждение удаления без встроенных обработчиков: CSP их запрещает.
   document.querySelectorAll('[data-confirm]').forEach(function (form) {
     form.addEventListener('submit', function (event) {

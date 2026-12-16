@@ -66,7 +66,7 @@ from db.attrs import (
     ENTITY_TYPES,
 )
 from repositories.auth_events import EVENT_LABELS, EVENT_REQUEST_BLOCKED
-from services.license_service import display_date as license_date
+from services.license_service import KINDS, display_date as license_date
 from repositories.filter_state import FilterStateRepository
 from services import AppServices
 from services import antivirus
@@ -84,7 +84,7 @@ from services.report_service import REPORTS, REPORT_LABELS
 from utils.config import load_config
 from utils.documents import inventory_protocol
 from utils.errors import CmdbError, StaleVersionError
-from utils.timeutil import to_local_text
+from utils.timeutil import parse_iso, to_local_text
 from utils.fields import ENTITY_LABELS, FIELDS
 from utils.numbering import (
     NUMBERING_ENTITIES,
@@ -92,7 +92,7 @@ from utils.numbering import (
     number_prefix,
     prefix_is_valid,
 )
-from utils.validators import STATUS_LABELS
+from utils.validators import EQUIPMENT_LABELS, STATUS_LABELS
 from web import access, forms
 from web.db import database_path, open_database
 from web.security import (
@@ -1461,90 +1461,345 @@ def create_app(path: str | None = None,
     # ------------------------------------------------------------------ #
     #  Программы и лицензии
     # ------------------------------------------------------------------ #
+    def _assigned_text(value) -> str:
+        """Момент установки лицензии: ДД/ММ/ГГГГ ЧЧ:ММ, как в программе."""
+        text = str(value or "").strip()
+        if not text:
+            return ""
+        try:
+            return parse_iso(text).astimezone().strftime("%d/%m/%Y %H:%M")
+        except ValueError:
+            return text
+
+    def _software_form(item: dict | None) -> str:
+        """Карточка программы: как окно «Программа» в приложении."""
+        values = item or {}
+        title = (f"Изменение программы: {values.get('name')}"
+                 if item else "Новая программа")
+        action = f"/software/{item['software_id']}" if item else "/software"
+        kind = str(values.get("kind") or "other")
+        options = "".join(
+            f"<option value='{esc(value)}'"
+            f"{' selected' if value == kind else ''}>{esc(label)}</option>"
+            for value, label in KINDS
+        )
+        return (
+            f"<div class='card'><div class='title'>{esc(title)}</div>"
+            f"<form method='post' action='{action}' class='grid'>"
+            "<div><label>Название *</label>"
+            f"<input name='name' value='{esc(values.get('name') or '')}'"
+            " placeholder='Например: Windows 11 Pro' required></div>"
+            "<div><label>Изготовитель</label>"
+            f"<input name='vendor' value='{esc(values.get('vendor') or '')}'"
+            " placeholder='Например: Microsoft'></div>"
+            f"<div><label>Вид</label><select name='kind'>{options}</select></div>"
+            "<div><label>Примечание</label>"
+            f"<input name='notes' value='{esc(values.get('notes') or '')}'"
+            " placeholder='Необязательно'></div>"
+            "<div class='actions' style='grid-column:1/-1'>"
+            "<button class='btn btn-primary'>Сохранить</button>"
+            "<a class='btn btn-ghost' href='/software'>Отмена</a>"
+            "</div></form></div>"
+        )
+
+    def _license_form(software: list[dict], item: dict | None,
+                      software_id: int = 0) -> str:
+        """Карточка лицензии: как окно «Лицензия» в приложении."""
+        values = item or {}
+        title = (f"Изменение лицензии: {values.get('software')}"
+                 if item else "Новая лицензия")
+        action = (f"/licenses/{item['license_id']}" if item else "/licenses")
+        current = int(values.get("software_id") or software_id or 0)
+        options = []
+        for program in software:
+            program_id = int(program["software_id"])
+            label = str(program.get("name") or "")
+            if program.get("vendor"):
+                label += f" ({program['vendor']})"
+            options.append(
+                f"<option value='{program_id}'"
+                f"{' selected' if program_id == current else ''}>"
+                f"{esc(label)}</option>"
+            )
+        seats = values.get("seats")
+        seats_text = str(1 if seats is None else seats)
+        until = license_date(str(values.get("valid_until") or ""))
+        purchase = str(values.get("purchase_date") or "")
+        hidden = (f"<input type='hidden' name='purchase_date' "
+                  f"value='{esc(purchase)}'>" if item else "")
+        cancel = (f"/software?license={item['license_id']}" if item
+                  else "/software")
+        return (
+            f"<div class='card'><div class='title'>{esc(title)}</div>"
+            f"<form method='post' action='{action}' class='grid'>{hidden}"
+            "<div><label>Программа *</label>"
+            f"<select name='software_id' required>{''.join(options)}</select></div>"
+            "<div><label>Ключ</label>"
+            "<input name='license_key' placeholder='Необязательно'"
+            f" value='{esc(values.get('license_key') or '')}'></div>"
+            "<div><label>Оплачено мест</label>"
+            f"<input name='seats' type='number' min='0' value='{esc(seats_text)}'>"
+            "</div>"
+            "<div><label>Действует до</label>"
+            "<input name='valid_until' placeholder='ДД/ММ/ГГГГ'"
+            f" value='{esc(until)}'></div>"
+            "<div><label>Примечание</label>"
+            "<input name='notes' placeholder='Необязательно'"
+            f" value='{esc(values.get('notes') or '')}'></div>"
+            "<p class='hint-line muted' style='grid-column:1/-1'>"
+            "Дата срока — в виде ДД/ММ/ГГГГ. Пустая дата — без срока.</p>"
+            "<div class='actions' style='grid-column:1/-1'>"
+            "<button class='btn btn-primary'>Сохранить</button>"
+            f"<a class='btn btn-ghost' href='{cancel}'>Отмена</a>"
+            "</div></form></div>"
+        )
+
+    def _assign_form(item: dict, device_type: str,
+                     numbers: list[str]) -> str:
+        """Карточка «Установить лицензию на устройство»: как в приложении."""
+        license_id = int(item["license_id"])
+        types = "".join(
+            f"<option value='{code}'"
+            f"{' selected' if code == device_type else ''}>{label}</option>"
+            for code, label in EQUIPMENT_LABELS.items()
+        )
+        hints = "".join(
+            f"<option value='{esc(number)}'></option>" for number in numbers
+        )
+        if numbers:
+            hint = (f"Свободных номеров: {len(numbers)}. "
+                    "Выберите устройство из списка.")
+        else:
+            hint = ("Устройств этого вида в базе нет. "
+                    "Добавьте технику или введите номер.")
+        return (
+            "<div class='card'><div class='title'>"
+            "Установить лицензию на устройство</div>"
+            "<p class='foot'>"
+            f"{esc(item.get('software'))} · свободно мест: "
+            f"{esc(item.get('free'))}</p>"
+            "<form method='get' action='/software' class='grid'>"
+            f"<input type='hidden' name='assign' value='{license_id}'>"
+            "<div><label>Вид техники</label>"
+            f"<select name='device_type' data-submit>{types}</select></div>"
+            "</form>"
+            f"<form method='post' action='/licenses/{license_id}/assign' "
+            "class='grid'>"
+            f"<input type='hidden' name='device_type' value='{esc(device_type)}'>"
+            "<div><label>Инвентарный номер</label>"
+            "<input name='inventory_no' list='device_numbers' "
+            "placeholder='Выберите из списка или введите' required>"
+            f"<datalist id='device_numbers'>{hints}</datalist></div>"
+            f"<p class='hint-line muted' style='grid-column:1/-1'>{esc(hint)}</p>"
+            "<div class='actions' style='grid-column:1/-1'>"
+            "<button class='btn btn-primary'>Установить</button>"
+            f"<a class='btn btn-ghost' href='/software?license={license_id}'>"
+            "Отмена</a>"
+            "</div></form></div>"
+        )
+
     @application.get("/software", response_class=HTMLResponse)
-    def software_page(request: Request, error: str = ""):
+    def software_page(request: Request, error: str = "", new: str = "",
+                      edit: int = 0, edit_license: int = 0, license: int = 0,
+                      assign: int = 0, device_type: str = "",
+                      software_id: int = 0):
         account = _login_or_none(request)
         if account is None:
             return _login_redirect()
         services = services_for(request, account)
+        editable = can_edit(account)
         software = services.licenses.software()
         licenses = services.licenses.licenses()
+        stats = services.licenses.summary()
         by_software: dict[int, list[dict]] = {}
         for item in licenses:
             by_software.setdefault(int(item["software_id"]), []).append(item)
-        license_rows = []
+        by_license = {int(item["license_id"]): item for item in licenses}
+        by_program = {int(item["software_id"]): item for item in software}
+
+        # Строки как в программе: программа без лицензии тоже видна.
+        entries: list[tuple[dict, dict | None]] = []
         for program in software:
-            software_id = int(program["software_id"])
-            items = by_software.get(software_id) or []
+            program_id = int(program["software_id"])
+            items = sorted(
+                by_software.get(program_id) or [],
+                key=lambda row: str(row.get("valid_until") or ""),
+            )
             if not items:
-                # Программа без лицензии тоже видна в списке.
-                license_rows.append([
-                    esc(program.get("name")), esc(program.get("vendor")),
-                    esc(program.get("kind_label")), "", "", "", "", "", "",
-                ])
-                continue
+                entries.append((program, None))
             for item in items:
+                entries.append((program, item))
+        entries.sort(key=lambda pair: (
+            str(pair[0].get("name") or "").casefold(),
+            str((pair[1] or {}).get("valid_until") or ""),
+        ))
+
+        columns = ["Программа", "Изготовитель"]
+        if editable:
+            columns.append("Ключ")
+        columns += ["Мест", "Занято", "Свободно", "Действует до", "Действия"]
+        rows = []
+        seen_programs: set[int] = set()
+        for program, item in entries:
+            program_id = int(program["software_id"])
+            name = esc(program.get("name"))
+            cells = [name, esc(program.get("vendor"))]
+            if editable:
+                cells.append(esc(item.get("license_key")) if item else "")
+            if item is not None:
                 until = license_date(str(item.get("valid_until") or ""))
-                license_rows.append([
-                    esc(program.get("name")),
-                    esc(program.get("vendor")),
-                    esc(program.get("kind_label")),
-                    esc(item.get("license_key")),
-                    esc(item.get("seats")),
-                    esc(item.get("used")),
-                    esc(item.get("free")),
-                    esc(until),
-                    chip("истекла", "danger") if item.get("expired")
-                    else chip("действует", "ok"),
-                ])
-        form = ""
-        if can_edit(account):
-            datalist = "".join(
-                f"<option value='{esc(item.get('name'))}'></option>"
-                for item in software
-            )
-            form = (
-                "<div class='card'><div class='title'>Добавить</div>"
-                "<div class='grid'>"
-                "<form method='post' action='/software' class='card'>"
-                "<label>Программа</label>"
-                "<input name='name' required list='software_names'>"
-                f"<datalist id='software_names'>{datalist}</datalist>"
-                "<label>Издатель</label><input name='vendor'>"
-                "<label>Вид</label><select name='kind'>"
-                "<option value='os'>Операционная система</option>"
-                "<option value='office'>Офисный пакет</option>"
-                "<option value='antivirus'>Антивирус</option>"
-                "<option value='utility'>Служебная программа</option>"
-                "<option value='other'>Другое</option></select>"
-                "<div class='actions'><button class='btn btn-primary'>"
-                "Добавить программу</button></div></form>"
-                "<form method='post' action='/licenses' class='card'>"
-                "<label>Программа</label><select name='software_id'>"
-                + "".join(
-                    f"<option value='{item['software_id']}'>"
-                    f"{esc(item.get('name'))}</option>"
-                    for item in software
+                if item.get("expired"):
+                    until += " (истекла)"
+                cells += [
+                    esc(item.get("seats")), esc(item.get("used")),
+                    esc(item.get("free")), esc(until),
+                ]
+            else:
+                cells += ["", "", "", ""]
+            buttons = []
+            if item is not None:
+                license_id = int(item["license_id"])
+                buttons.append(
+                    f"<a class='btn btn-ghost' "
+                    f"href='/software?license={license_id}'>Устройства</a>"
                 )
-                + "</select><label>Ключ</label><input name='license_key'>"
-                "<label>Мест</label><input name='seats' value='1'>"
-                "<label>Действует до</label><input name='valid_until' "
-                "placeholder='ДД/ММ/ГГГГ'>"
-                "<div class='actions'><button class='btn btn-primary'>"
-                "Добавить лицензию</button></div></form>"
-                "</div></div>"
+            if editable and item is None:
+                buttons.append(
+                    f"<a class='btn btn-ghost' "
+                    f"href='/software?new=license&software_id={program_id}'>"
+                    "Добавить лицензию</a>"
+                )
+            if editable and program_id not in seen_programs:
+                buttons.append(
+                    f"<a class='btn btn-ghost' href='/software?edit={program_id}'>"
+                    "Изменить программу</a>"
+                )
+                buttons.append(
+                    f"<form method='post' action='/software/{program_id}/delete'"
+                    f" data-confirm='Удалить программу «{name}» и все её лицензии?'>"
+                    "<button class='btn btn-danger'>Удалить программу"
+                    "</button></form>"
+                )
+            if editable and item is not None:
+                license_id = int(item["license_id"])
+                buttons.append(
+                    f"<a class='btn btn-ghost' "
+                    f"href='/software?edit_license={license_id}'>"
+                    "Изменить лицензию</a>"
+                )
+                buttons.append(
+                    f"<form method='post' action='/licenses/{license_id}/delete'"
+                    f" data-confirm='Удалить лицензию программы «{name}» "
+                    "и её привязки к устройствам?'>"
+                    "<button class='btn btn-danger'>Удалить лицензию"
+                    "</button></form>"
+                )
+            seen_programs.add(program_id)
+            cells.append(
+                f"<div class='row-actions'>{''.join(buttons)}</div>"
+                if buttons else ""
             )
+            rows.append(cells)
+
+        selected = by_license.get(int(license)) if license else None
+        current_program = by_program.get(int(edit)) if edit else None
+        current_license = (by_license.get(int(edit_license))
+                          if edit_license else None)
+        assigned_license = by_license.get(int(assign)) if assign else None
+        form = ""
+        if editable and current_program is not None:
+            form = _software_form(current_program)
+        elif editable and new == "software":
+            form = _software_form(None)
+        elif editable and current_license is not None:
+            form = _license_form(software, current_license)
+        elif editable and new == "license" and software:
+            form = _license_form(software, None, int(software_id or 0))
+        elif editable and assigned_license is not None:
+            code = device_type if device_type in EQUIPMENT_LABELS else "pc"
+            numbers = services.licenses.device_numbers(code)
+            form = _assign_form(assigned_license, code, numbers)
+        action_bar = ""
+        if editable and not form:
+            action_bar = (
+                "<div class='actions'>"
+                "<a class='btn btn-primary' href='/software?new=software'>"
+                "Добавить программу</a>"
+                + ("<a class='btn btn-primary' href='/software?new=license'>"
+                   "Добавить лицензию</a>" if software else "")
+                + "<a class='btn btn-ghost' href='/software'>Обновить</a>"
+                "</div>"
+            )
+
+        if selected is not None:
+            license_id = int(selected["license_id"])
+            device_items = services.licenses.devices(license_id)
+            device_columns = ["Вид техники", "Инвентарный номер", "Поставлено"]
+            if editable:
+                device_columns.append("Действия")
+            device_rows = []
+            for device in device_items:
+                cells = [
+                    esc(EQUIPMENT_LABELS.get(
+                        str(device.get("device_type") or ""),
+                        device.get("device_type"))),
+                    esc(device.get("inventory_no")),
+                    esc(_assigned_text(device.get("assigned_at"))),
+                ]
+                if editable:
+                    cells.append(
+                        "<div class='row-actions'>"
+                        "<form method='post' "
+                        "action='/license-devices/"
+                        f"{device['license_device_id']}/delete'"
+                        " data-confirm='Снять лицензию с устройства?'>"
+                        f"<input type='hidden' name='license_id' "
+                        f"value='{license_id}'>"
+                        "<button class='btn btn-ghost'>Снять с устройства"
+                        "</button></form></div>"
+                    )
+                device_rows.append(cells)
+            devices = (
+                "<h2>На каких устройствах стоит лицензия</h2>"
+                + (
+                    "<div class='actions'>"
+                    f"<a class='btn btn-primary' "
+                    f"href='/software?assign={license_id}'>"
+                    "Установить на устройство</a></div>"
+                    if editable else ""
+                )
+                + render_table(Table(
+                    device_columns, device_rows,
+                    empty="Лицензия пока не установлена ни на одно устройство.",
+                ))
+            )
+        else:
+            devices = (
+                "<h2>На каких устройствах стоит лицензия</h2>"
+                "<p class='muted'>Выберите лицензию: нажмите «Устройства» "
+                "в строке лицензии.</p>"
+            )
+
+        summary = (
+            f"Программ: {stats['software']} · лицензий: {stats['licenses']} · "
+            f"мест: {stats['seats']} · занято: {stats['used']} · "
+            f"свободно: {stats['free']} · истекло: {stats['expired']}"
+        ) if stats else ""
+        first_number = 3 if editable else 2
         body = (
             error_block(error)
-            + render_table(Table(
-                ["Программа", "Издатель", "Вид", "Ключ", "Мест",
-                 "Занято", "Свободно", "Действует до", "Срок"],
-                license_rows, (4, 5, 6),
-                foot=f"Программ: {len(software)} · лицензий: {len(licenses)}"))
             + form
+            + action_bar
+            + render_table(Table(
+                columns, rows,
+                numeric=(first_number, first_number + 1, first_number + 2),
+                foot=f"Программ: {len(software)} · лицензий: {len(licenses)}",
+                empty="Программ пока нет.",
+            ))
+            + devices
         )
         return _page(request, account, "Программы и лицензии", body,
-                     "/software", "Справочник программ и учёт мест.")
+                     "/software", summary)
 
     @application.post("/software")
     async def software_add(request: Request):
@@ -1560,6 +1815,43 @@ def create_app(path: str | None = None,
                 str(form.get("name") or ""), str(form.get("vendor") or ""),
                 str(form.get("kind") or "other"),
                 str(form.get("notes") or ""), str(account["login"]),
+            )
+        except CmdbError as exc:
+            return RedirectResponse(f"/software?error={str(exc)}", status_code=303)
+        return RedirectResponse("/software", status_code=303)
+
+    @application.post("/software/{software_id}")
+    async def software_update(request: Request, software_id: int):
+        account = _login_or_none(request)
+        if account is None:
+            return _login_redirect()
+        if not can_edit(account):
+            return _denied(account)
+        form = await request.form()
+        services = services_for(request, account)
+        try:
+            services.licenses.update_software(
+                int(software_id), str(form.get("name") or ""),
+                str(form.get("vendor") or ""), str(form.get("kind") or "other"),
+                str(form.get("notes") or ""),
+            )
+        except CmdbError as exc:
+            return RedirectResponse(
+                f"/software?edit={software_id}&error={str(exc)}",
+                status_code=303,
+            )
+        return RedirectResponse("/software", status_code=303)
+
+    @application.post("/software/{software_id}/delete")
+    def software_delete(request: Request, software_id: int):
+        account = _login_or_none(request)
+        if account is None:
+            return _login_redirect()
+        if not can_edit(account):
+            return _denied(account)
+        try:
+            services_for(request, account).licenses.remove_software(
+                int(software_id)
             )
         except CmdbError as exc:
             return RedirectResponse(f"/software?error={str(exc)}", status_code=303)
@@ -1586,6 +1878,93 @@ def create_app(path: str | None = None,
         except (CmdbError, ValueError) as exc:
             return RedirectResponse(f"/software?error={str(exc)}", status_code=303)
         return RedirectResponse("/software", status_code=303)
+
+    @application.post("/licenses/{license_id}")
+    async def license_update(request: Request, license_id: int):
+        account = _login_or_none(request)
+        if account is None:
+            return _login_redirect()
+        if not can_edit(account):
+            return _denied(account)
+        form = await request.form()
+        services = services_for(request, account)
+        try:
+            services.licenses.update_license(
+                int(license_id),
+                int(str(form.get("software_id") or 0)),
+                str(form.get("license_key") or ""),
+                int(str(form.get("seats") or 1)),
+                str(form.get("valid_until") or ""),
+                str(form.get("purchase_date") or ""),
+                str(form.get("notes") or ""),
+            )
+        except (CmdbError, ValueError) as exc:
+            return RedirectResponse(
+                f"/software?edit_license={license_id}&error={str(exc)}",
+                status_code=303,
+            )
+        return RedirectResponse(f"/software?license={license_id}",
+                                status_code=303)
+
+    @application.post("/licenses/{license_id}/delete")
+    def license_delete(request: Request, license_id: int):
+        account = _login_or_none(request)
+        if account is None:
+            return _login_redirect()
+        if not can_edit(account):
+            return _denied(account)
+        try:
+            services_for(request, account).licenses.remove_license(
+                int(license_id)
+            )
+        except CmdbError as exc:
+            return RedirectResponse(f"/software?error={str(exc)}", status_code=303)
+        return RedirectResponse("/software", status_code=303)
+
+    @application.post("/licenses/{license_id}/assign")
+    async def license_assign(request: Request, license_id: int):
+        account = _login_or_none(request)
+        if account is None:
+            return _login_redirect()
+        if not can_edit(account):
+            return _denied(account)
+        form = await request.form()
+        device_type = str(form.get("device_type") or "pc")
+        number = str(form.get("inventory_no") or "")
+        services = services_for(request, account)
+        try:
+            services.licenses.assign(
+                int(license_id), device_type, number,
+                user=str(account["login"]),
+            )
+        except CmdbError as exc:
+            return RedirectResponse(
+                f"/software?assign={license_id}&device_type={device_type}"
+                f"&error={str(exc)}", status_code=303,
+            )
+        return RedirectResponse(f"/software?license={license_id}",
+                                status_code=303)
+
+    @application.post("/license-devices/{license_device_id}/delete")
+    async def license_unassign(request: Request, license_device_id: int):
+        account = _login_or_none(request)
+        if account is None:
+            return _login_redirect()
+        if not can_edit(account):
+            return _denied(account)
+        form = await request.form()
+        license_id = int(str(form.get("license_id") or 0))
+        back = f"/software?license={license_id}" if license_id else "/software"
+        try:
+            services_for(request, account).licenses.unassign(
+                int(license_device_id)
+            )
+        except CmdbError as exc:
+            return RedirectResponse(f"{back}&error={str(exc)}"
+                                    if "?" in back else
+                                    f"/software?error={str(exc)}",
+                                    status_code=303)
+        return RedirectResponse(back, status_code=303)
 
     # ------------------------------------------------------------------ #
     #  Справочники значений, статусы и картриджи
