@@ -338,3 +338,60 @@ def test_theme_switch_without_restart(window, qapp):
     assert win.current_section() is win.computers_tab
     assert win.theme_actions[tokens.THEME_NAMES["dark"]].isChecked()
     assert "светлую" in win.theme_button.toolTip()
+
+
+def test_overview_devices_table_filters_and_donut(window, services, qapp):
+    """Таблица устройств, фильтры, пейджер и пончик показывают реальные данные."""
+    services.computers.create({"inventory_no": "PC-1", "status": "active"}, "tester")
+    services.computers.create({"inventory_no": "PC-2", "status": "storage"}, "tester")
+    services.laptops.create({"inventory_no": "LT-1", "status": "repair"}, "tester")
+
+    overview = window.overview_tab
+    window.show_section(overview)
+    overview.refresh()
+    qapp.processEvents()
+
+    assert overview.table.rowCount() == 3
+    assert overview.range_label.text().startswith("Показано")
+    assert overview.donut._total == 3
+
+    overview._set_filter("active")
+    qapp.processEvents()
+    assert overview.table.rowCount() == 1
+    assert overview._filtered_rows() and overview._filtered_rows()[0]["inventory_no"] == "PC-1"
+
+    overview._set_filter("storage")
+    qapp.processEvents()
+    assert overview.table.rowCount() == 1
+
+    overview._set_filter("")
+    qapp.processEvents()
+    assert overview.table.rowCount() == 3
+
+    # Сортировка по инв. номеру не ломает отрисовку.
+    overview._on_header_clicked(0)
+    qapp.processEvents()
+    assert overview.table.rowCount() == 3
+
+
+
+def test_overview_theme_switch_repaints(window, qapp):
+    """Смена темы на лету не ломает таблицу и диаграмму обзора."""
+    overview = window.overview_tab
+    window.show_section(overview)
+    overview.refresh()
+    qapp.processEvents()
+
+    style.apply_theme(qapp, tokens.THEME_NAMES["light"])
+    overview.refresh_theme()
+    overview.refresh()
+    qapp.processEvents()
+    assert overview.table is not None
+    assert overview.donut is not None
+
+    style.apply_theme(qapp, tokens.THEME_NAMES["dark"])
+    overview.refresh_theme()
+    overview.refresh()
+    qapp.processEvents()
+    assert overview.table is not None
+    assert overview.donut is not None

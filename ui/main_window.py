@@ -303,6 +303,8 @@ class MainWindow(QMainWindow):
 
         self.overview_tab.openRequested.connect(self.open_record)
         self.overview_tab.quickActionRequested.connect(self._run_quick_action)
+        if hasattr(self.overview_tab, "sectionRequested"):
+            self.overview_tab.sectionRequested.connect(self._open_overview_section)
         self.drafts_tab.openRequested.connect(self.open_record)
         self.drafts_tab.recordsChanged.connect(self._on_records_changed)
 
