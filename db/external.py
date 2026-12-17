@@ -14,6 +14,7 @@ sqlite3.Connection: execute/executemany/executescript, строки с дост�
 """
 from __future__ import annotations
 
+import importlib
 import logging
 import re
 import sqlite3
@@ -275,8 +276,7 @@ class ExternalConnection:
                     column = self._identity_column(match.group(1)) if match else None
                     if column:
                         try:
-                            import oracledb
-
+                            oracledb = importlib.import_module("oracledb")
                             out_var = raw.var(oracledb.DB_TYPE_NUMBER)
                             bind = list(bind) + [out_var]
                             text = (
@@ -552,10 +552,10 @@ class _CursorProxy:
 # --------------------------------------------------------------------------- #
 def _connect_postgresql(settings: dict, timeout: float):
     try:
-        import psycopg2
+        psycopg2 = importlib.import_module("psycopg2")
     except ImportError:
         try:
-            import psycopg as psycopg2  # type: ignore[no-redef]
+            psycopg2 = importlib.import_module("psycopg")
         except ImportError as exc:
             raise DatabaseError(
                 "Нет драйвера PostgreSQL. " + DRIVER_HINTS["postgresql"]
@@ -579,7 +579,7 @@ def _connect_postgresql(settings: dict, timeout: float):
 
 def _connect_mssql(settings: dict, timeout: float):
     try:
-        import pyodbc
+        pyodbc = importlib.import_module("pyodbc")
     except ImportError as exc:
         raise DatabaseError(
             "Нет драйвера MSSQL. " + DRIVER_HINTS["mssql"]
@@ -628,7 +628,7 @@ def _connect_mssql(settings: dict, timeout: float):
 
 def _connect_oracle(settings: dict, timeout: float):
     try:
-        import oracledb
+        oracledb = importlib.import_module("oracledb")
     except ImportError as exc:
         raise DatabaseError(
             "Нет драйвера Oracle. " + DRIVER_HINTS["oracle"]
