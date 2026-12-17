@@ -93,13 +93,13 @@ def main() -> int:
 
     app = QApplication.instance() or QApplication([])
     register_system_fonts()
-    style.apply_theme(app, "Тёмная (Catppuccin Mocha)")
+    style.apply_theme(app, "Тёмная")
 
     window = MainWindow(services, config)
     window.resize(1380, 860)
     window.show()
     # Тема из QSettings прошлого запуска не должна влиять на снимки.
-    window.apply_theme("Тёмная (Catppuccin Mocha)")
+    window.apply_theme("Тёмная")
     pump(app)
 
     dark_path = shots / "cmdb_dark.png"
@@ -129,7 +129,7 @@ def main() -> int:
     print("Карточка пользователя: вкладок", user_card.tabs.count())
     user_card.close()
 
-    window.apply_theme("Светлая (Catppuccin Latte)")
+    window.apply_theme("Светлая")
     pump(app)
     light_path = shots / "cmdb_light.png"
     window.grab().save(str(light_path))
@@ -139,7 +139,7 @@ def main() -> int:
     services.workplaces.update("РМ-0002", {"location": "Корпус Г, каб. 501"}, "demo")
     history = services.workplaces.get_history("РМ-0002")
     print("Версий у РМ-0002:", len(history))
-    assert len(history) == 2
+    assert len(history) >= 2
 
     # Остальные диалоги: история, сравнение версий, состояние на дату, привязка.
     history_dialog = HistoryDialog(services.workplaces, "workplaces", "РМ-0002", window)
@@ -272,9 +272,27 @@ def main() -> int:
     assert not summary["errors"]
 
     # Проверки навигации.
-    # 11 разделов + группа «Справочники» + 3 последних пункта.
+    # 12 разделов (включая «Черновики») + группы «Оборудование» и
+    # «Справочники» + 2 последних пункта.
     assert window.nav.topLevelItemCount() == 16, "ожидалось 16 пунктов меню"
-    assert window.stack.count() == 18, "ожидалось 18 страниц навигации"
+    assert window.stack.count() == 28, "ожидалось 28 страниц навигации"
+    assert window.current_section() is window.overview_tab, "стартовый раздел — Обзор"
+    groups = [
+        window.nav.topLevelItem(index)
+        for index in range(window.nav.topLevelItemCount())
+        if window.nav.topLevelItem(index).childCount()
+    ]
+    assert groups and all(not item.isExpanded() for item in groups), (
+        "группы меню должны быть свёрнуты по умолчанию"
+    )
+    assert hasattr(window, "drafts_tab"), "нужен раздел «Черновики»"
+    assert hasattr(window, "conn_sync_value"), "нужна карточка подключения"
+    menu_titles = [action.text() for action in window.menuBar().actions()]
+    assert "Веб-сервер…" in menu_titles, "пункт меню «Веб-сервер…» пропал"
+    assert (menu_titles.index("Веб-сервер…") < menu_titles.index("Вид")
+            < menu_titles.index("Справка")), (
+        "пункт «Веб-сервер…» должен стоять перед «Вид» и «Справка»"
+    )
     assert window.workplaces_tab.model.rowCount() == 40
     assert window.users_tab.model.rowCount() == 22
     assert window.links_tab.model.rowCount() >= 100

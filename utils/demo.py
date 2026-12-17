@@ -749,10 +749,19 @@ def seed_demo(
                 moment, past, user, old_status="active",
                 old_comment="Прежняя версия",
             )
-        for (equipment_type, number) in device_ids:
+        for index, (equipment_type, number) in enumerate(device_ids):
+            # Даты смены статуса распределяем по прошлым дням, чтобы
+            # показатели «за 7 дней» в обзоре были правдоподобными.
+            if index % 23 == 0:
+                days_ago = 2 + (index % 5)
+            else:
+                days_ago = 15 + (index % 100)
+            history_moment = to_utc_iso(
+                parse_iso(moment) - timedelta(days=days_ago)
+            )
             created["history"] += _add_status_history(
                 conn, "devices", "devices_data", "inventory_no", number,
-                moment, past, user, old_comment="Прежняя версия",
+                history_moment, past, user, old_comment="Прежняя версия",
             )
         for index, number in enumerate(printers[:3]):
             if count > 2:

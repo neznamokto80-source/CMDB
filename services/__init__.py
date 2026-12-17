@@ -18,6 +18,7 @@ from services.backup_service import BackupService
 from services.bulk_service import BulkService
 from services.computer_service import ComputerService
 from services.consistency_service import ConsistencyService
+from services.draft_service import DraftService
 from services.inventory_service import InventoryService
 from services.kit_service import KitService
 from services.laptop_service import LaptopService
@@ -92,6 +93,8 @@ class AppServices:
         # Сохранённые пользователем условия поиска.
         self.saved_filters = SavedFilterRepository(database)
         self.consistency = ConsistencyService(database)
+        # Черновики: отдельный список неполных записей.
+        self.drafts = DraftService(database)
         self.kit = KitService(database, self.user)
         self.quality = QualityService(database)
         # Обслуживание, инвентаризация и отчёты: только чтение и журнал работ.
@@ -206,6 +209,7 @@ __all__ = [
     "BulkService",
     "ComputerService",
     "ConsistencyService",
+    "DraftService",
     "InventoryService",
     "MaintenanceService",
     "KitService",

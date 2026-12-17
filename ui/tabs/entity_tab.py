@@ -39,6 +39,7 @@ from ui.models.base import DictTableModel
 from ui.widgets.field_options import field_values
 from ui.widgets.filter_panel import FilterPanel
 from ui.widgets.search_widget import SearchLineEdit
+from ui.widgets.status_delegate import StatusChipDelegate
 from utils.documents import build_record_document, write_document
 from utils.errors import CmdbError
 from utils.export import (
@@ -235,6 +236,13 @@ class EntityTab(QWidget):
         self.view.horizontalHeader().setStretchLastSection(True)
         self.view.horizontalHeader().setSectionResizeMode(QHeaderView.Interactive)
         self.view.doubleClicked.connect(self._on_double_click)
+        # Статусы — цветными компактными метками.
+        self.status_delegate = StatusChipDelegate(self.view)
+        for column_index, column in enumerate(self.model.COLUMNS):
+            if column.kind == "status":
+                self.view.setItemDelegateForColumn(
+                    column_index, self.status_delegate
+                )
         root.addWidget(self.view, 1)
 
         hint_row = QHBoxLayout()

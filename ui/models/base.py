@@ -99,6 +99,10 @@ class DictTableModel(QAbstractTableModel):
         if role == Qt.DisplayRole:
             return self._display(column.kind, value)
 
+        if role == Qt.UserRole:
+            # Исходное значение: нужно делегату статусов для выбора цвета.
+            return value
+
         if role == Qt.TextAlignmentRole:
             if column.kind in ("int", "float"):
                 return int(Qt.AlignRight | Qt.AlignVCenter)

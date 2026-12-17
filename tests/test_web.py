@@ -127,7 +127,7 @@ def test_look_matches_application(client):
     """Тема, боковое меню и фильтры — как в программе."""
     _admin(client)
     page = client.get("/entity/computers").text
-    assert "#1e1e2e" in page, "тёмная тема программы"
+    assert "#111827" in page, "тёмная тема программы"
     assert "Рабочие места" in page and "Программы и лицензии" in page
     assert "ФИЛЬТРЫ" in page.upper() or "Фильтры" in page
 

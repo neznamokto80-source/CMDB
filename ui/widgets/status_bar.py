@@ -22,6 +22,8 @@ class AppStatusBar(QStatusBar):
         self.stats_label.setSizePolicy(QSizePolicy.Minimum, QSizePolicy.Preferred)
         self.user_label = QLabel("")
         self.user_label.setSizePolicy(QSizePolicy.Minimum, QSizePolicy.Preferred)
+        # Отступ справа: текст не упирается в край окна.
+        self.user_label.setContentsMargins(0, 0, 10, 0)
         self._db_text = "БД: —"
         self._flash_timer = QTimer(self)
         self._flash_timer.setSingleShot(True)

@@ -329,7 +329,11 @@ class VersionedRepository:
         регистра, в том числе для кириллицы.
         """
         extra, params = self._type_filter()
-        sql = f"SELECT * FROM {self.table} WHERE valid_to IS NULL" + extra
+        # Черновики хранятся отдельно: в обычных списках их нет.
+        sql = (
+            f"SELECT * FROM {self.table} WHERE valid_to IS NULL"
+            " AND IFNULL(is_draft, 0) = 0" + extra
+        )
 
         text = (search or "").strip()
         if text:
@@ -366,7 +370,8 @@ class VersionedRepository:
         extra, extra_params = self._type_filter()
         return int(
             self.db.scalar(
-                f"SELECT COUNT(*) FROM {self.table} WHERE valid_to IS NULL" + extra,
+                f"SELECT COUNT(*) FROM {self.table} WHERE valid_to IS NULL"
+                " AND IFNULL(is_draft, 0) = 0" + extra,
                 extra_params,
                 default=0,
             )
@@ -377,6 +382,7 @@ class VersionedRepository:
         extra, extra_params = self._type_filter()
         rows = self.db.query(
             f"SELECT {self.key_field} FROM {self.table} WHERE valid_to IS NULL"
+            " AND IFNULL(is_draft, 0) = 0"
             + extra + f" ORDER BY {self.key_field}",
             extra_params,
         )
@@ -395,6 +401,7 @@ class VersionedRepository:
             raise ValidationError(column, "Неизвестное поле записи")
         conditions = [
             "valid_to IS NULL",
+            "IFNULL(is_draft, 0) = 0",
             f"{column} IS NOT NULL",
             f"TRIM(CAST({column} AS TEXT)) <> ''",
         ]

@@ -142,6 +142,7 @@ class ReportService:
             repair += int(
                 self.db.scalar(
                     f"SELECT COUNT(*) FROM {table} WHERE valid_to IS NULL"
+                    " AND IFNULL(is_draft, 0) = 0"
                     " AND status = 'repair'",
                     default=0,
                 )
@@ -149,6 +150,7 @@ class ReportService:
             storage += int(
                 self.db.scalar(
                     f"SELECT COUNT(*) FROM {table} WHERE valid_to IS NULL"
+                    " AND IFNULL(is_draft, 0) = 0"
                     " AND status = 'storage'",
                     default=0,
                 )
@@ -209,6 +211,7 @@ class ReportService:
             rows = self.db.query(
                 f"SELECT COALESCE(NULLIF(TRIM(cabinet), ''), '—') AS cabinet,"
                 f" COUNT(*) AS total FROM {table} WHERE valid_to IS NULL"
+                " AND IFNULL(is_draft, 0) = 0"
                 " GROUP BY 1"
             )
             for row in rows:
@@ -240,7 +243,7 @@ class ReportService:
             "SELECT w.code, w.location, w.user_login, w.status, u.fio AS user_fio"
             " FROM workplaces w"
             " LEFT JOIN users u ON u.login = w.user_login AND u.valid_to IS NULL"
-            " WHERE w.valid_to IS NULL AND NOT EXISTS ("
+            " WHERE w.valid_to IS NULL AND IFNULL(w.is_draft, 0) = 0 AND NOT EXISTS ("
             "   SELECT 1 FROM workplace_equipment e WHERE e.workplace_code = w.code"
             "   AND e.valid_to IS NULL) ORDER BY w.code"
         )
@@ -266,6 +269,7 @@ class ReportService:
             rows = self.db.query(
                 f"SELECT x.inventory_no, x.model, x.status, x.storage_place, x.cabinet"
                 f" FROM {table} x WHERE x.valid_to IS NULL"
+                " AND IFNULL(x.is_draft, 0) = 0"
                 " AND NOT EXISTS (SELECT 1 FROM workplace_equipment e"
                 "   WHERE e.equipment_type = ? AND e.equipment_no = x.inventory_no"
                 "   AND e.valid_to IS NULL) ORDER BY x.inventory_no",
@@ -296,6 +300,7 @@ class ReportService:
                 f" FROM {table} x"
                 " LEFT JOIN users u ON u.login = x.reserved_for AND u.valid_to IS NULL"
                 " WHERE x.valid_to IS NULL"
+                " AND IFNULL(x.is_draft, 0) = 0"
                 " AND NOT EXISTS (SELECT 1 FROM workplace_equipment e"
                 "   WHERE e.equipment_type = ? AND e.equipment_no = x.inventory_no"
                 "   AND e.valid_to IS NULL)"
@@ -345,7 +350,8 @@ class ReportService:
             " GROUP_CONCAT(ue.equipment_no, ', ') AS numbers"
             " FROM users u JOIN user_equipment ue ON ue.user_login = u.login"
             "   AND ue.valid_to IS NULL"
-            " WHERE u.valid_to IS NULL GROUP BY u.login"
+            " WHERE u.valid_to IS NULL AND IFNULL(u.is_draft, 0) = 0"
+            " GROUP BY u.login"
             " ORDER BY devices DESC, u.login"
         )
         return columns, [dict(row) for row in rows]
@@ -361,6 +367,7 @@ class ReportService:
             rows = self.db.query(
                 f"SELECT COALESCE(NULLIF(TRIM(model), ''), '—') AS model,"
                 f" COUNT(*) AS total FROM {table} WHERE valid_to IS NULL"
+                " AND IFNULL(is_draft, 0) = 0"
                 " GROUP BY 1 ORDER BY total DESC, model"
             )
             for row in rows:

@@ -49,7 +49,7 @@ DEFAULTS: dict = {
         "backup_count": 5,
     },
     "ui": {
-        "theme": "Тёмная (Catppuccin Mocha)",
+        "theme": "Тёмная",
         "table_limit": 500,
         "show_welcome": True,
     },
@@ -262,7 +262,7 @@ class AppConfig:
 
     @property
     def theme(self) -> str:
-        return str(self.value("ui", "theme", "Тёмная (Catppuccin Mocha)"))
+        return str(self.value("ui", "theme", "Тёмная"))
 
     @property
     def table_limit(self) -> int:

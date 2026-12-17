@@ -16,12 +16,14 @@ from PyQt5.QtWidgets import (
     QComboBox,
     QFileDialog,
     QFormLayout,
+    QFrame,
     QGroupBox,
     QHBoxLayout,
     QLabel,
     QLineEdit,
     QMessageBox,
     QPushButton,
+    QScrollArea,
     QVBoxLayout,
     QWidget,
 )
@@ -50,9 +52,19 @@ class SettingsTab(QWidget):
     #  Построение
     # ------------------------------------------------------------------ #
     def _build_ui(self) -> None:
-        root = QVBoxLayout(self)
+        # Прокрутка: на невысоком окне группы не сжимаются и не налезают.
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        scroll = QScrollArea(self)
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        outer.addWidget(scroll)
+
+        content = QWidget()
+        root = QVBoxLayout(content)
         root.setContentsMargins(16, 16, 16, 16)
         root.setSpacing(12)
+        scroll.setWidget(content)
 
         intro = QLabel(
             "Настройки сохраняются в config.json рядом с программой. "

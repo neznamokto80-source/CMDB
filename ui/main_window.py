@@ -10,16 +10,20 @@ from __future__ import annotations
 
 import logging
 import sys
+from datetime import datetime
 from pathlib import Path
 
-from PyQt5.QtCore import QProcess, QSettings, QTimer, Qt
+from PyQt5.QtCore import QProcess, QSettings, QSize, QTimer, Qt
 from PyQt5.QtGui import QKeySequence
 from PyQt5.QtWidgets import (
     QAction,
     QActionGroup,
     QApplication,
     QDialog,
+    QFrame,
     QHBoxLayout,
+    QLabel,
+    QLineEdit,
     QMainWindow,
     QMessageBox,
     QPushButton,
@@ -44,10 +48,12 @@ from ui.tabs.audit_tab import AuditTab
 from ui.tabs.cartridges_tab import CartridgesTab
 from ui.tabs.computers_tab import ComputersTab
 from ui.tabs.dictionary_tab import DictionaryTab
+from ui.tabs.drafts_tab import DraftsTab
 from ui.tabs.laptops_tab import LaptopsTab
 from ui.tabs.inventory_tab import InventoryTab
 from ui.tabs.links_tab import LinksTab
 from ui.tabs.monitors_tab import MonitorsTab
+from ui.tabs.overview_tab import OverviewTab
 from ui.tabs.phones_tab import PhonesTab
 from ui.tabs.printers_tab import PrintersTab
 from ui.tabs.quality_tab import QualityTab
@@ -59,6 +65,7 @@ from ui.tabs.statuses_tab import StatusesTab
 from ui.tabs.users_tab import UsersTab
 from ui.tabs.workplaces_tab import WorkplacesTab
 from ui.themes import DEFAULT_THEME, THEMES
+from ui.widgets import icons
 from ui.widgets.status_bar import AppStatusBar
 from db.attrs import ATTRS, DICT_MENU_CODES, DICT_TITLES
 from utils.export import ExportUnavailable, default_name, export_workbook
@@ -80,8 +87,8 @@ class MainWindow(QMainWindow):
 
         # Версия в заголовке не дублируется — она есть только в справке.
         self.setWindowTitle(f"{app_title()} — учёт рабочих мест и техники")
-        self.setMinimumSize(1180, 720)
-        self.resize(1480, 900)
+        self.setMinimumSize(1100, 680)
+        self.resize(1440, 900)
 
         self._build_ui()
         self._build_menu()
@@ -135,29 +142,222 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------ #
     #  Построение окна
     # ------------------------------------------------------------------ #
+    def _build_topbar(self, parent: QWidget) -> QFrame:
+        """Верхняя панель: логотип, поиск, тема, пользователь."""
+        bar = QFrame(parent)
+        bar.setObjectName("topbar")
+        bar.setFixedHeight(52)
+        layout = QHBoxLayout(bar)
+        layout.setContentsMargins(10, 6, 12, 6)
+        layout.setSpacing(8)
+
+        self.sidebar_button = QPushButton(bar)
+        self.sidebar_button.setObjectName("icon_button")
+        self.sidebar_button.setCheckable(True)
+        self.sidebar_button.setToolTip("Свернуть или показать меню")
+        self.sidebar_button.setIcon(icons.icon("menu"))
+        self.sidebar_button.clicked.connect(self._toggle_sidebar)
+        layout.addWidget(self.sidebar_button)
+
+        self.logo = QLabel(bar)
+        self.logo.setPixmap(icons.icon("overview", style.tokens()["accent"]).pixmap(20, 20))
+        layout.addWidget(self.logo)
+        brand = QLabel("CMDB", bar)
+        brand.setObjectName("brand")
+        layout.addWidget(brand)
+        layout.addSpacing(10)
+
+        self.global_search = QLineEdit(bar)
+        self.global_search.setObjectName("global_search")
+        self.global_search.setPlaceholderText("Поиск по CMDB…  Ctrl+K")
+        self.global_search.setClearButtonEnabled(True)
+        self.global_search.setMaximumWidth(420)
+        self.global_search.setMinimumWidth(180)
+        self.global_search.returnPressed.connect(self._global_search)
+        layout.addWidget(self.global_search, 1)
+        layout.addStretch(1)
+
+        self.reminders_button = QPushButton(bar)
+        self.reminders_button.setObjectName("icon_button")
+        self.reminders_button.setToolTip("Напоминания о сроках")
+        self.reminders_button.setIcon(icons.icon("bell"))
+        self.reminders_button.clicked.connect(self.show_reminders)
+        layout.addWidget(self.reminders_button)
+
+        self.theme_button = QPushButton(bar)
+        self.theme_button.setObjectName("icon_button")
+        self.theme_button.setToolTip("Переключить светлую и тёмную тему")
+        self.theme_button.clicked.connect(self._toggle_theme)
+        layout.addWidget(self.theme_button)
+
+        user_box = QVBoxLayout()
+        user_box.setSpacing(0)
+        self.user_label = QLabel(str(self.services.user), bar)
+        self.user_label.setObjectName("user_chip")
+        role_names = {
+            "admin": "Администратор",
+            "editor": "Редактор",
+            "viewer": "Просмотр",
+        }
+        self.role_label = QLabel(
+            role_names.get(str(self.services.role), str(self.services.role)), bar
+        )
+        self.role_label.setObjectName("user_role")
+        user_box.addWidget(self.user_label)
+        user_box.addWidget(self.role_label)
+        layout.addLayout(user_box)
+        return bar
+
+    def _build_connection_panel(self) -> QWidget:
+        """Карточка подключения в левом нижнем углу: база и синхронизация."""
+        box = QWidget(self)
+        box.setObjectName("conn_box")
+        box_layout = QVBoxLayout(box)
+        box_layout.setContentsMargins(10, 8, 10, 10)
+        box_layout.setSpacing(0)
+
+        panel = QFrame(box)
+        panel.setObjectName("conn_panel")
+        layout = QVBoxLayout(panel)
+        layout.setContentsMargins(12, 10, 12, 10)
+        layout.setSpacing(10)
+
+        db_row = QHBoxLayout()
+        db_row.setSpacing(8)
+        self.conn_dot = QLabel(panel)
+        self.conn_dot.setObjectName("conn_dot")
+        self.conn_dot.setFixedSize(10, 10)
+        db_row.addWidget(self.conn_dot, 0, Qt.AlignTop)
+        db_text = QVBoxLayout()
+        db_text.setSpacing(1)
+        db_caption = QLabel("База данных", panel)
+        db_caption.setObjectName("conn_caption")
+        self.conn_db_value = QLabel("Подключено", panel)
+        self.conn_db_value.setObjectName("conn_value")
+        db_text.addWidget(db_caption)
+        db_text.addWidget(self.conn_db_value)
+        db_row.addLayout(db_text, 1)
+        layout.addLayout(db_row)
+
+        sync_row = QHBoxLayout()
+        sync_row.setSpacing(8)
+        self.conn_sync_icon = QLabel(panel)
+        self.conn_sync_icon.setFixedSize(16, 16)
+        self.conn_sync_icon.setPixmap(icons.icon("sync").pixmap(16, 16))
+        sync_row.addWidget(self.conn_sync_icon, 0, Qt.AlignTop)
+        sync_text = QVBoxLayout()
+        sync_text.setSpacing(1)
+        sync_caption = QLabel("Синхронизация", panel)
+        sync_caption.setObjectName("conn_caption")
+        self.conn_sync_value = QLabel("Сегодня, —", panel)
+        self.conn_sync_value.setObjectName("conn_value")
+        sync_text.addWidget(sync_caption)
+        sync_text.addWidget(self.conn_sync_value)
+        sync_row.addLayout(sync_text, 1)
+        layout.addLayout(sync_row)
+        box_layout.addWidget(panel)
+        return box
+
+    def _update_connection_panel(self) -> None:
+        """Показывает время последнего обновления данных."""
+        if hasattr(self, "conn_sync_value"):
+            moment = datetime.now().strftime("%H:%M")
+            self.conn_sync_value.setText(f"Сегодня, {moment}")
+            self.conn_db_value.setToolTip(str(self.services.database.path))
+
+    def _toggle_sidebar(self) -> None:
+        """Сворачивает и показывает боковое меню."""
+        self.side_panel.setVisible(not self.side_panel.isVisible())
+        self.sidebar_button.setChecked(not self.side_panel.isVisible())
+
+    def _toggle_theme(self) -> None:
+        """Переключает тему без перезапуска."""
+        self.apply_theme("Светлая" if style.is_dark() else "Тёмная")
+
+    def _global_search(self) -> None:
+        """Глобальный поиск из верхней панели."""
+        text = self.global_search.text().strip()
+        if not text:
+            return
+        self.show_section(self.search_tab)
+        self.search_tab.search.setText(text)
+        self.search_tab.run_search()
+
+    def _open_overview_section(self, name: str) -> None:
+        """Переход из обзора в раздел: «computers» или «audit»."""
+        mapping = {
+            "computers": self.computers_tab,
+            "audit": self.audit_tab,
+        }
+        tab = mapping.get(name)
+        if tab is None:
+            return
+        self.show_section(tab)
+        refresh = getattr(tab, "refresh", None)
+        if callable(refresh):
+            refresh()
+
+    def _quick_add(self, entity: str) -> None:
+        """Быстрое действие с обзора: открыть форму добавления."""
+        mapping = {
+            "workplaces": self.workplaces_tab,
+            "users": self.users_tab,
+            "computers": self.computers_tab,
+            "laptops": self.laptops_tab,
+            "printers": self.printers_tab,
+            "monitors": self.monitors_tab,
+            "phones": self.phones_tab,
+        }
+        tab = mapping.get(entity)
+        if tab is None:
+            return
+        self.show_section(tab)
+        tab.open_create()
+
     def _build_ui(self) -> None:
         central = QWidget(self)
         central.setObjectName("content_area")
-        layout = QHBoxLayout(central)
-        layout.setContentsMargins(8, 8, 8, 6)
-        layout.setSpacing(8)
+        outer = QVBoxLayout(central)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+        outer.addWidget(self._build_topbar(central))
 
-        # Боковое меню — дерево: раздел «Справочники» раскрывается.
-        self.nav = QTreeWidget(central)
+        body = QWidget(central)
+        layout = QHBoxLayout(body)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+
+        # Боковое меню — дерево: группы «Оборудование» и «Справочники»
+        # раскрываются, пункты с иконками.
+        self.nav = QTreeWidget(body)
         self.nav.setObjectName("sidebar")
-        self.nav.setFixedWidth(260)
+        self.nav.setFixedWidth(236)
         self.nav.setHeaderHidden(True)
         self.nav.setRootIsDecorated(True)
-        self.nav.setIndentation(12)
+        self.nav.setIndentation(14)
+        self.nav.setIconSize(QSize(18, 18))
         self.nav.setExpandsOnDoubleClick(False)
         #: Номер страницы стека → пункт меню.
         self._nav_items: dict[int, QTreeWidgetItem] = {}
-        layout.addWidget(self.nav)
 
-        self.stack = QStackedWidget(central)
+        # Боковая колонка: меню сверху, карточка подключения снизу.
+        self.side_panel = QWidget(body)
+        self.side_panel.setObjectName("sidebar_box")
+        self.side_panel.setFixedWidth(236)
+        side_layout = QVBoxLayout(self.side_panel)
+        side_layout.setContentsMargins(0, 0, 0, 0)
+        side_layout.setSpacing(0)
+        side_layout.addWidget(self.nav, 1)
+        side_layout.addWidget(self._build_connection_panel())
+        layout.addWidget(self.side_panel)
+
+        self.stack = QStackedWidget(body)
         layout.addWidget(self.stack, 1)
+        outer.addWidget(body, 1)
         self.setCentralWidget(central)
 
+        self.overview_tab = OverviewTab(self.services, self.config, self)
+        self.drafts_tab = DraftsTab(self.services, self.config, self)
         self.workplaces_tab = WorkplacesTab(self.services, self.config, self)
         self.users_tab = UsersTab(self.services, self.config, self)
         self.computers_tab = ComputersTab(self.services, self.config, self)
@@ -196,43 +396,51 @@ class MainWindow(QMainWindow):
             self.phones_tab,
         )
 
-        # Поиск — первым: с него начинают работу.
+        # Основные разделы — по порядку работы.
         sections = (
-            (self.search_tab, "Поиск"),
-            (self.workplaces_tab, "Рабочие места"),
-            (self.assignments_tab, "Выдача"),
-            (self.links_tab, "Размещение"),
-            (self.inventory_tab, "Инвентаризация"),
-            (self.reports_tab, "Отчёты"),
+            (self.overview_tab, "Обзор", "overview"),
+            (self.search_tab, "Поиск", "search"),
+            (self.drafts_tab, "Черновики", "note"),
+            (self.computers_tab, "Компьютеры", "computer"),
+            (self.workplaces_tab, "Рабочие места", "workplace"),
+            (self.users_tab, "Пользователи", "user"),
+            (self.assignments_tab, "Выдача", "link"),
+            (self.links_tab, "Размещение", "link"),
+            (self.software_tab, "Программы и лицензии", "software"),
+            (self.inventory_tab, "Инвентаризация", "inventory"),
+            (self.reports_tab, "Отчёты", "report"),
+            (self.audit_tab, "История изменений", "history"),
         )
-        # Все справочники, включая виды техники, картриджи и значения атрибутов.
-        reference_sections: list[tuple[QWidget, str]] = [
-            (self.users_tab, "Пользователи"),
-            (self.cartridges_tab, "Картриджи"),
-            (self.computers_tab, "ПК"),
-            (self.laptops_tab, "Ноутбуки"),
-            (self.printers_tab, "Принтеры"),
-            (self.monitors_tab, "Мониторы"),
-            (self.phones_tab, "Телефоны"),
-        ]
+        # Оборудование — раскрывающаяся группа видов техники.
+        equipment_sections = (
+            (self.laptops_tab, "Ноутбуки", "computer"),
+            (self.printers_tab, "Принтеры", "device"),
+            (self.monitors_tab, "Мониторы", "computer"),
+            (self.phones_tab, "Телефоны", "device"),
+            (self.cartridges_tab, "Картриджи", "maintenance"),
+        )
+        # Справочники: статусы и значения атрибутов.
+        reference_sections: list[tuple[QWidget, str, str]] = []
         for tab in self.dictionary_tabs:
             reference_sections.append(
-                (tab, DICT_TITLES.get(tab.code, ATTRS.get(tab.code, tab.code)))
+                (tab, DICT_TITLES.get(tab.code, ATTRS.get(tab.code, tab.code)),
+                 "dictionary")
             )
             # Статусы — сразу под Моделями.
             if tab.code == "model":
-                reference_sections.append((self.statuses_tab, "Статусы"))
+                reference_sections.append((self.statuses_tab, "Статусы", "dictionary"))
         last_sections = (
-            (self.software_tab, "Программы и лицензии"),
-            (self.quality_tab, "Качество данных"),
-            (self.audit_tab, "Журнал изменений"),
-            (self.settings_tab, "Настройки"),
+            (self.quality_tab, "Качество данных", "check"),
+            (self.settings_tab, "Настройки", "settings"),
         )
 
-        def add_item(title: str, widget: QWidget, parent: QTreeWidgetItem | None = None):
-            """Добавляет пункт меню и ставит раздел в стек."""
-            item = QTreeWidgetItem([f"  {title}"])
+        def add_item(title: str, widget: QWidget, icon_name: str,
+                     parent: QTreeWidgetItem | None = None):
+            """Добавляет пункт меню с иконкой и ставит раздел в стек."""
+            item = QTreeWidgetItem([title])
             item.setData(0, Qt.UserRole, self.stack.count())
+            item.setData(0, Qt.UserRole + 1, icon_name)
+            item.setIcon(0, icons.icon(icon_name))
             self.stack.addWidget(widget)
             if parent is None:
                 self.nav.addTopLevelItem(item)
@@ -241,23 +449,39 @@ class MainWindow(QMainWindow):
             self._nav_items[self.stack.count() - 1] = item
             return item
 
-        for widget, title in sections:
-            add_item(title, widget)
+        def add_group(title: str, icon_name: str) -> QTreeWidgetItem:
+            """Раскрывающаяся группа меню (сама раздел не открывает)."""
+            group = QTreeWidgetItem([title])
+            group.setFlags(Qt.ItemIsEnabled)
+            group.setData(0, Qt.UserRole + 1, icon_name)
+            group.setIcon(0, icons.icon(icon_name))
+            self.nav.addTopLevelItem(group)
+            return group
 
-        # Все справочники — в один раскрывающийся пункт.
-        group = QTreeWidgetItem(["  Справочники"])
-        group.setFlags(Qt.ItemIsEnabled)  # группа раскрывается, но не открывается
-        self.nav.addTopLevelItem(group)
-        for widget, title in reference_sections:
-            add_item(title, widget, group)
-        group.setExpanded(True)
+        for widget, title, icon_name in sections:
+            add_item(title, widget, icon_name)
 
-        for widget, title in last_sections:
-            add_item(title, widget)
+        equipment_group = add_group("Оборудование", "device")
+        for widget, title, icon_name in equipment_sections:
+            add_item(title, widget, icon_name, equipment_group)
+        # Все группы меню по умолчанию свёрнуты.
+        equipment_group.setExpanded(False)
+
+        group = add_group("Справочники", "dictionary")
+        for widget, title, icon_name in reference_sections:
+            add_item(title, widget, icon_name, group)
+        group.setExpanded(False)
+
+        for widget, title, icon_name in last_sections:
+            add_item(title, widget, icon_name)
 
         self.nav.currentItemChanged.connect(self._on_section_changed)
         self.nav.itemClicked.connect(self._on_nav_clicked)
-        self.show_section(self.search_tab)
+        self.overview_tab.addRequested.connect(self._quick_add)
+        self.overview_tab.openRequested.connect(self.open_record)
+        self.overview_tab.themeRequested.connect(self.apply_theme)
+        self.overview_tab.sectionRequested.connect(self._open_overview_section)
+        self.show_section(self.overview_tab)
 
         for tab in self.entity_tabs + (self.assignments_tab, self.links_tab):
             tab.recordsChanged.connect(self._on_records_changed)
@@ -266,6 +490,8 @@ class MainWindow(QMainWindow):
         self.statuses_tab.recordsChanged.connect(self._on_statuses_changed)
 
         self.search_tab.openRequested.connect(self.open_record)
+        self.drafts_tab.openRequested.connect(self.open_record)
+        self.drafts_tab.recordsChanged.connect(self._on_records_changed)
         self.quality_tab.openRequested.connect(self.open_record)
         self.cartridges_tab.recordsChanged.connect(self._on_values_changed)
         for tab in self.dictionary_tabs:
@@ -305,15 +531,6 @@ class MainWindow(QMainWindow):
         access_action.triggered.connect(self.open_access)
         file_menu.addAction(access_action)
 
-        # Веб-версия: запуск и остановка кнопкой. Только администратор.
-        self.web_action = QAction("Веб-сервер…", self)
-        self.web_action.setToolTip(
-            "Запуск и остановка веб-версии: этот компьютер или удалённый"
-        )
-        self.web_action.triggered.connect(self.open_web_server)
-        self.web_action.setVisible(self.services.can_admin)
-        file_menu.addAction(self.web_action)
-
         export_all_action = QAction("Экспорт всей базы в Excel…", self)
         export_all_action.triggered.connect(self.export_all_excel)
         file_menu.addAction(export_all_action)
@@ -331,6 +548,15 @@ class MainWindow(QMainWindow):
         exit_action.setShortcut(QKeySequence("Ctrl+Q"))
         exit_action.triggered.connect(self.close)
         file_menu.addAction(exit_action)
+
+        # Веб-версия: пункт меню перед «Вид» и «Справка», только администратор.
+        self.web_action = QAction("Веб-сервер…", self)
+        self.web_action.setToolTip(
+            "Запуск и остановка веб-версии: этот компьютер или удалённый"
+        )
+        self.web_action.triggered.connect(self.open_web_server)
+        self.web_action.setVisible(self.services.can_admin)
+        menu_bar.addAction(self.web_action)
 
         view_menu = menu_bar.addMenu("Вид")
         refresh_action = QAction("Обновить", self)
@@ -381,16 +607,6 @@ class MainWindow(QMainWindow):
             self.services.database.path, self.services.database.schema_version()
         )
         self.status.set_user(self.services.user)
-        # Кнопка веб-версии в правом верхнем углу: только у администратора.
-        self.web_button = QPushButton("Веб-сервер")
-        self.web_button.setObjectName("primary")
-        self.web_button.setToolTip(
-            "Запустить или остановить веб-версию: на этом компьютере "
-            "или удалённом"
-        )
-        self.web_button.clicked.connect(self.open_web_server)
-        self.web_button.setVisible(self.services.can_admin)
-        self.menuBar().setCornerWidget(self.web_button, Qt.TopRightCorner)
         self.apply_roles()
 
     # ------------------------------------------------------------------ #
@@ -502,6 +718,9 @@ class MainWindow(QMainWindow):
         theme = style.apply_theme(QApplication.instance(), name)
         for action_name, action in self.theme_actions.items():
             action.setChecked(action_name == theme)
+        self._refresh_theme_icons()
+        if hasattr(self, "overview_tab"):
+            self.overview_tab.set_theme(theme)
         self.settings.setValue("ui/theme", theme)
         self.config.set("ui", "theme", theme)
         try:
@@ -509,11 +728,43 @@ class MainWindow(QMainWindow):
         except OSError as exc:  # pragma: no cover - права доступа
             logger.warning("Не удалось сохранить тему в config.json: %s", exc)
 
+    def _refresh_theme_icons(self) -> None:
+        """Перерисовывает значки под текущую тему."""
+        icons.clear_cache()
+        tokens = style.tokens()
+        if hasattr(self, "theme_button"):
+            self.theme_button.setIcon(
+                icons.icon("moon" if style.is_dark() else "sun")
+            )
+            self.reminders_button.setIcon(icons.icon("bell"))
+            self.sidebar_button.setIcon(icons.icon("menu"))
+            self.logo.setPixmap(icons.icon("overview", tokens["accent"]).pixmap(20, 20))
+        if hasattr(self, "conn_sync_icon"):
+            self.conn_sync_icon.setPixmap(icons.icon("sync").pixmap(16, 16))
+        if hasattr(self, "overview_tab"):
+            self.overview_tab.add_button.setIcon(
+                icons.icon("plus", color=tokens["accent_text"])
+            )
+        if not hasattr(self, "nav"):
+            return
+        for index in range(self.nav.topLevelItemCount()):
+            self._refresh_item_icon(self.nav.topLevelItem(index))
+
+    def _refresh_item_icon(self, item: QTreeWidgetItem) -> None:
+        """Ставит значок пункту меню и его детям."""
+        name = item.data(0, Qt.UserRole + 1)
+        if name:
+            item.setIcon(0, icons.icon(str(name)))
+        for child_index in range(item.childCount()):
+            self._refresh_item_icon(item.child(child_index))
+
     # ------------------------------------------------------------------ #
     #  Данные
     # ------------------------------------------------------------------ #
     def refresh_all(self) -> None:
         """Перечитывает все разделы."""
+        self.overview_tab.refresh()
+        self.drafts_tab.refresh()
         for tab in self.entity_tabs:
             tab.refresh()
         self.assignments_tab.refresh()
@@ -534,6 +785,7 @@ class MainWindow(QMainWindow):
         """Обновляет счётчики в статус-баре."""
         if not hasattr(self, "status"):
             return  # окно ещё строится: строка состояния появится позже
+        self._update_connection_panel()
         try:
             self.status.set_counts(self.services.database.stats())
         except Exception as exc:  # noqa: BLE001 - статус не должен падать
@@ -543,6 +795,10 @@ class MainWindow(QMainWindow):
         """После изменения данных: пересчёт и обновление журнала."""
         self.refresh_counts()
         self.audit_tab.refresh()
+        if hasattr(self, "overview_tab"):
+            self.overview_tab.refresh()
+        if hasattr(self, "drafts_tab"):
+            self.drafts_tab.refresh()
         if hasattr(self, "quality_tab"):
             self.quality_tab.refresh()
 
@@ -614,10 +870,14 @@ class MainWindow(QMainWindow):
             apply = getattr(tab, "apply_role", None)
             if callable(apply):
                 apply()
+        if hasattr(self, "web_action"):
+            self.web_action.setVisible(admin)
         if hasattr(self, "import_action"):
             self.import_action.setEnabled(editable)
         if hasattr(self, "transfer_action"):
             self.transfer_action.setEnabled(editable)
+        if hasattr(self, "overview_tab"):
+            self.overview_tab.add_button.setEnabled(editable)
         inventory_role = getattr(self.inventory_tab, "apply_role", None)
         if callable(inventory_role):
             inventory_role()

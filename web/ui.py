@@ -1,186 +1,404 @@
 """
-Оформление веб-версии.
+Оформление веб-версии: та же дизайн-система, что у программы.
 
-Веб-версия выглядит как программа: та же тёмная тема Catppuccin Mocha, то же
-боковое меню разделов, та же карточка фильтров и таблица. Цвета взяты из
-`ui/themes.py`, чтобы две версии не расходились.
-
-Здесь только разметка и стили. Данные и маршруты — в `web/main.py`.
+Цвета — из палитры DARK/LIGHT (ui/themes.py). Тема переключается ссылкой
+/theme и хранится в cookie cmdb_theme. Разметка и стили — здесь, данные —
+в web/main.py.
 """
 from __future__ import annotations
 
 import html
 from dataclasses import dataclass, field as dc_field
+from datetime import datetime
+from urllib.parse import quote
 
 from db.attrs import DICT_MENU_CODES, DICT_TITLES
 
-#: Цвета из тёмной темы программы.
-BG = "#1e1e2e"
-BG_DEEP = "#181825"
-SURFACE = "#313244"
-BORDER = "#45475a"
-TEXT = "#cdd6f4"
-MUTED = "#6c7086"
-HINT = "#9399b2"
-ACCENT = "#89b4fa"
-WARN = "#f9e2af"
-DANGER = "#f38ba8"
-OK = "#a6e3a1"
+#: Тёмная тема (Modern Enterprise Desktop UI).
+DARK = {
+    "bg": "#111827",
+    "sidebar": "#0B1220",
+    "surface": "#1B2636",
+    "surface2": "#243247",
+    "text": "#F1F5F9",
+    "muted": "#94A3B8",
+    "accent": "#06B6D4",
+    "ok": "#10B981",
+    "warn": "#F59E0B",
+    "error": "#EF4444",
+    "border": "#243247",
+    "hover": "#243247",
+    "input": "#111827",
+    "header": "#0B1220",
+    "alt": "#16202E",
+    "selection": "#1E3A4A",
+    "accent-text": "#0B1220",
+}
+
+#: Светлая тема.
+LIGHT = {
+    "bg": "#F5F7FA",
+    "sidebar": "#FFFFFF",
+    "surface": "#FFFFFF",
+    "surface2": "#EDF2F7",
+    "text": "#172033",
+    "muted": "#64748B",
+    "accent": "#0891B2",
+    "ok": "#059669",
+    "warn": "#D97706",
+    "error": "#DC2626",
+    "border": "#DCE3EC",
+    "hover": "#EDF2F7",
+    "input": "#FFFFFF",
+    "header": "#FFFFFF",
+    "alt": "#F8FAFC",
+    "selection": "#E0F2F7",
+    "accent-text": "#FFFFFF",
+}
+
+#: Совместимость: цвета тёмной темы.
+BG = DARK["bg"]
+BG_DEEP = DARK["sidebar"]
+SURFACE = DARK["surface"]
+BORDER = DARK["border"]
+TEXT = DARK["text"]
+MUTED = DARK["muted"]
+HINT = DARK["muted"]
+ACCENT = DARK["accent"]
+WARN = DARK["warn"]
+DANGER = DARK["error"]
+OK = DARK["ok"]
+
+
+def _vars(tokens: dict) -> str:
+    """CSS-переменные из словаря токенов."""
+    return "\n".join(f"  --{name}: {value};" for name, value in tokens.items())
+
 
 CSS = f"""
+:root {{
+{_vars(DARK)}
+}}
+html[data-theme='light'] {{
+{_vars(LIGHT)}
+}}
 * {{ box-sizing: border-box; }}
-body {{ margin: 0; background: {BG}; color: {TEXT};
-       font-family: "Segoe UI", system-ui, Arial, sans-serif; font-size: 13px; }}
-a {{ color: {ACCENT}; text-decoration: none; }}
+html, body {{ margin: 0; }}
+body {{ background: var(--bg); color: var(--text);
+  font-family: "Segoe UI", "Segoe UI Variable", system-ui, Arial, sans-serif;
+  font-size: 13px; }}
+a {{ color: var(--accent); text-decoration: none; }}
 a:hover {{ text-decoration: underline; }}
 .shell {{ display: flex; min-height: 100vh; }}
-.sidebar {{ width: 210px; flex: 0 0 210px; background: {BG_DEEP};
-            border: 1px solid {SURFACE}; border-radius: 10px;
-            padding: 6px; margin: 8px 0 8px 8px; align-self: flex-start;
-            position: sticky; top: 8px; }}
-.sidebar .group {{ color: {MUTED}; font-size: 11px; padding: 10px 12px 4px;
-                   letter-spacing: 1px; text-transform: uppercase; }}
-/* Группа «Справочники»: по умолчанию скрыта, раскрывается по клику. */
+.sidebar {{ width: 232px; flex: 0 0 232px; background: var(--sidebar);
+  border-right: 1px solid var(--border); padding: 10px 8px;
+  position: sticky; top: 0; height: 100vh; overflow-y: auto;
+  display: flex; flex-direction: column; }}
+.conn-card {{ margin-top: auto; padding: 10px; display: flex;
+  flex-direction: column; gap: 10px; background: var(--surface);
+  border: 1px solid var(--border); border-radius: 10px; }}
+.conn-row {{ display: flex; gap: 8px; align-items: flex-start; }}
+.conn-dot {{ width: 10px; height: 10px; border-radius: 50%;
+  background: var(--ok); flex: 0 0 10px; margin-top: 3px; }}
+.conn-sync {{ width: 16px; height: 16px; flex: 0 0 16px; color: var(--muted);
+  display: inline-flex; }}
+.conn-cap {{ display: block; color: var(--muted); font-size: 11px; line-height: 1.3; }}
+.conn-val {{ display: block; color: var(--text); font-size: 12px;
+  font-weight: 600; line-height: 1.3; }}
+.side-brand {{ display: flex; align-items: center; gap: 8px; padding: 4px 8px 12px;
+  font-size: 16px; font-weight: 700; color: var(--text); }}
+.side-brand svg {{ color: var(--accent); }}
+.sidebar a {{ display: flex; align-items: center; gap: 9px; color: var(--text);
+  padding: 8px 10px; border-radius: 6px; margin: 1px 0; font-size: 13px; }}
+.sidebar a svg {{ flex: 0 0 16px; opacity: .8; }}
+.sidebar a:hover {{ background: var(--hover); text-decoration: none; }}
+.sidebar a.active {{ background: var(--selection); color: var(--accent);
+  font-weight: 600; }}
+.sidebar a.active svg {{ opacity: 1; }}
 .nav-group {{ margin: 2px 0; }}
 .nav-group > summary {{ list-style: none; display: flex; align-items: center;
-    cursor: pointer; color: {MUTED}; font-size: 11px; padding: 10px 12px 4px;
-    letter-spacing: 1px; text-transform: uppercase; }}
+  gap: 9px; cursor: pointer; color: var(--muted); font-size: 12px;
+  padding: 8px 10px 4px; }}
 .nav-group > summary::-webkit-details-marker {{ display: none; }}
-.nav-group > summary::before {{ content: '▸'; display: inline-block;
-    width: 16px; color: {HINT}; }}
+.nav-group > summary::before {{ content: '▸'; width: 10px; }}
 .nav-group[open] > summary::before {{ content: '▾'; }}
-.nav-group > summary:hover {{ color: {ACCENT}; }}
-.sidebar a {{ display: block; color: {TEXT}; padding: 9px 12px;
-              border-radius: 8px; margin: 1px 0; }}
-.sidebar a:hover {{ background: {SURFACE}; text-decoration: none; }}
-.sidebar a.active {{ background: {SURFACE}; color: {ACCENT}; font-weight: 600; }}
-.content {{ flex: 1; padding: 10px 12px 24px; min-width: 0; }}
-.topbar {{ display: flex; align-items: center; gap: 14px; padding: 2px 4px 10px; }}
-.topbar .brand {{ font-size: 17px; font-weight: 700; }}
-.topbar .who {{ margin-left: auto; color: {HINT}; }}
-h1 {{ font-size: 16px; font-weight: 700; margin: 4px 0 2px; }}
-h2 {{ font-size: 14px; font-weight: 600; color: {ACCENT}; margin: 18px 0 8px;
-      letter-spacing: 1px; text-transform: uppercase; }}
-.subtitle {{ color: {MUTED}; font-size: 12px; margin: 0 0 12px; }}
-.panel {{ background: {BG_DEEP}; border: 1px solid {SURFACE};
-          border-radius: 10px; padding: 12px 14px; margin: 0 0 10px; }}
-.panel .title {{ color: {ACCENT}; font-weight: 600; font-size: 12px;
-                 letter-spacing: 1px; text-transform: uppercase;
-                 margin-bottom: 10px; }}
-/* Фильтры сворачиваются, как в программе. */
+.nav-group > summary:hover {{ color: var(--accent); }}
+.side-foot {{ margin-top: 14px; padding: 10px; border-top: 1px solid var(--border);
+  color: var(--muted); font-size: 11px; }}
+.side-foot b {{ color: var(--ok); }}
+.content {{ flex: 1; padding: 0 18px 24px; min-width: 0; }}
+.topbar {{ display: flex; align-items: center; gap: 10px; padding: 10px 0 12px;
+  margin-bottom: 4px; border-bottom: 1px solid var(--border); }}
+.top-search {{ flex: 1; max-width: 420px; position: relative; }}
+.top-search input {{ padding-left: 30px; background: var(--surface); }}
+.top-search::before {{ content: '⌕'; position: absolute; left: 10px; top: 6px;
+  color: var(--muted); }}
+.topbar .spacer {{ flex: 1; }}
+.icon-btn {{ display: inline-flex; align-items: center; justify-content: center;
+  width: 32px; height: 32px; border-radius: 6px; border: 1px solid transparent;
+  color: var(--muted); background: transparent; cursor: pointer; }}
+.icon-btn:hover {{ background: var(--surface2); border-color: var(--border);
+  color: var(--text); text-decoration: none; }}
+.who {{ display: flex; flex-direction: column; line-height: 1.2; }}
+.who b {{ font-size: 12px; color: var(--text); }}
+.who span {{ font-size: 11px; color: var(--muted); }}
+h1 {{ font-size: 22px; font-weight: 700; margin: 14px 0 2px; }}
+h2 {{ font-size: 15px; font-weight: 600; color: var(--text); margin: 16px 0 8px; }}
+.subtitle {{ color: var(--muted); font-size: 12px; margin: 0 0 12px; }}
+.panel {{ background: var(--surface); border: 1px solid var(--border);
+  border-radius: 8px; padding: 12px 14px; margin: 0 0 10px; }}
+.panel .title {{ color: var(--text); font-weight: 600; font-size: 15px;
+  margin-bottom: 10px; }}
 details.panel > summary {{ list-style: none; display: flex; align-items: center;
-    cursor: pointer; margin-bottom: 10px; }}
+  cursor: pointer; margin-bottom: 10px; }}
 details.panel > summary::-webkit-details-marker {{ display: none; }}
 details.panel > summary .title {{ margin-bottom: 0; }}
-details.panel > summary .toggle-hint {{ margin-left: auto; color: {HINT};
-    font-size: 11px; }}
-details.panel > summary:hover .toggle-hint {{ color: {ACCENT}; }}
+details.panel > summary .toggle-hint {{ margin-left: auto; color: var(--muted);
+  font-size: 11px; }}
+details.panel > summary:hover .toggle-hint {{ color: var(--accent); }}
 details.panel[open] > summary {{ margin-bottom: 10px; }}
 details.panel:not([open]) {{ padding-bottom: 6px; }}
-.filters {{ display: grid; gap: 8px 12px;
-            grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); }}
-.filters label {{ display: block; color: {HINT}; font-size: 11px;
-                  margin-bottom: 3px; }}
-/* Числовой фильтр: условие и поле в одной строке, как в программе. */
+.filters {{ display: grid; gap: 10px 12px;
+  grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); align-items: end; }}
+.filters > div {{ display: flex; flex-direction: column; min-width: 0; }}
+/* Подпись занимает одинаковую высоту: поля стоят на одном уровне. */
+.filters label {{ display: flex; align-items: flex-end; min-height: 30px;
+  color: var(--muted); font-size: 11px; line-height: 14px; margin-bottom: 4px; }}
 .filter-line {{ display: flex; align-items: center; gap: 6px; }}
 .filter-line select {{ width: auto; flex: 0 0 auto; padding: 7px 10px;
-    min-width: 88px; }}
+  min-width: 88px; }}
 .filter-line .combo {{ flex: 1; min-width: 0; }}
 .filter-line .combo input {{ width: 100%; }}
 .actions {{ display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0; }}
-input, select, textarea {{ background: {SURFACE}; color: {TEXT};
-    border: 1px solid {BORDER}; border-radius: 6px; padding: 7px 10px;
-    font-size: 13px; font-family: inherit; width: 100%; }}
-input:focus, select:focus, textarea:focus {{ border-color: {ACCENT};
-    outline: none; }}
+input, select, textarea {{ background: var(--input); color: var(--text);
+  border: 1px solid var(--border); border-radius: 6px; padding: 7px 10px;
+  font-size: 13px; font-family: inherit; width: 100%; }}
+input:focus, select:focus, textarea:focus {{ border-color: var(--accent);
+  outline: none; }}
 input[type=checkbox] {{ width: auto; }}
-/* Ширина полей и служебные пометки: без встроенных style — их запрещает CSP. */
 .w-220 {{ max-width: 220px; }}
 .w-320 {{ max-width: 320px; }}
 .w-340 {{ max-width: 340px; }}
 .btn-block {{ width: 100%; }}
-.hint-line {{ font-size: 11px; margin-top: 2px; }}
-/* Поле со списком: ввод сужает список, как фильтр в Excel. */
+.hint-line {{ font-size: 11px; margin-top: 2px; color: var(--muted); }}
 .combo {{ position: relative; }}
 .combo input {{ padding-right: 34px; }}
 .combo-arrow {{ position: absolute; right: 1px; top: 1px; bottom: 1px;
-    width: 30px; padding: 0; border: 0; border-left: 1px solid {BORDER};
-    border-radius: 0 6px 6px 0; background: {BG_DEEP};
-    color: {HINT}; cursor: pointer; font-size: 11px; }}
-.combo-arrow:hover {{ color: {ACCENT}; }}
+  width: 30px; padding: 0; border: 0; border-left: 1px solid var(--border);
+  border-radius: 0 6px 6px 0; background: var(--surface2); color: var(--muted);
+  cursor: pointer; font-size: 11px; }}
+.combo-arrow:hover {{ color: var(--accent); }}
 .combo-list {{ position: absolute; z-index: 30; left: 0; right: 0;
-    top: calc(100% + 2px); max-height: 250px; overflow-y: auto;
-    background: {BG_DEEP}; border: 1px solid {BORDER}; border-radius: 6px;
-    box-shadow: 0 8px 18px rgba(0,0,0,.45); }}
-.combo-item {{ padding: 7px 10px; cursor: pointer; color: {TEXT};
-    font-size: 13px; }}
-.combo-item:hover, .combo-item.active {{ background: {SURFACE};
-    color: {ACCENT}; }}
-.combo-empty {{ padding: 7px 10px; color: {MUTED}; font-size: 12px; }}
-.btn {{ display: inline-block; border: 0; border-radius: 6px;
-        padding: 8px 14px; font-size: 13px; font-family: inherit;
-        background: {SURFACE}; color: {TEXT}; cursor: pointer;
-        text-decoration: none; }}
-.btn:hover {{ background: {BORDER}; text-decoration: none; }}
-.btn-primary {{ background: {ACCENT}; color: #11111b; font-weight: 600; }}
-.btn-danger {{ background: {DANGER}; color: #11111b; font-weight: 600; }}
-.btn-ghost {{ background: transparent; border: 1px solid {BORDER}; }}
-.table-wrap {{ width: 100%; overflow-x: auto; border-radius: 10px; }}
+  top: calc(100% + 2px); max-height: 250px; overflow-y: auto;
+  background: var(--surface); border: 1px solid var(--border);
+  border-radius: 6px; box-shadow: 0 8px 18px rgba(0,0,0,.35); }}
+.combo-item {{ padding: 7px 10px; cursor: pointer; color: var(--text);
+  font-size: 13px; }}
+.combo-item:hover, .combo-item.active {{ background: var(--selection);
+  color: var(--accent); }}
+.combo-empty {{ padding: 7px 10px; color: var(--muted); font-size: 12px; }}
+.btn {{ display: inline-flex; align-items: center; gap: 6px;
+  border: 1px solid var(--border); border-radius: 6px; padding: 7px 14px;
+  font-size: 13px; font-family: inherit; background: var(--surface2);
+  color: var(--text); cursor: pointer; text-decoration: none; }}
+.btn:hover {{ border-color: var(--accent); text-decoration: none; }}
+.btn-primary {{ background: var(--accent); color: var(--accent-text);
+  border-color: var(--accent); font-weight: 600; }}
+.btn-primary:hover {{ filter: brightness(1.08); }}
+.btn-danger {{ background: transparent; color: var(--error);
+  border-color: var(--error); font-weight: 600; }}
+.btn-danger:hover {{ background: var(--error); color: #FFFFFF; }}
+.btn-ghost {{ background: transparent; }}
+.table-wrap {{ width: 100%; overflow-x: auto; border-radius: 8px; }}
 .row-actions {{ display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }}
 .row-actions form, td form {{ margin: 0; }}
-.row-actions .btn {{ padding: 6px 10px; font-size: 12px; white-space: nowrap; }}
-table {{ border-collapse: collapse; width: 100%; background: {BG_DEEP};
-         border: 1px solid {SURFACE}; border-radius: 10px; overflow: hidden; }}
-th {{ background: {BG_DEEP}; color: {ACCENT}; font-weight: 700;
-      text-align: center; padding: 10px 12px; border-bottom: 1px solid {SURFACE};
-      white-space: nowrap; }}
-td {{ padding: 7px 12px; border-bottom: 1px solid #2a2a3c; white-space: nowrap; }}
-tr:hover td {{ background: #26263a; }}
+.row-actions .btn {{ padding: 5px 10px; font-size: 12px; white-space: nowrap; }}
+table {{ border-collapse: collapse; width: 100%; background: var(--surface);
+  border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }}
+th {{ background: var(--header); color: var(--muted); font-weight: 600;
+  font-size: 11px; text-align: left; padding: 9px 12px;
+  border-bottom: 1px solid var(--border); white-space: nowrap; }}
+td {{ padding: 7px 12px; border-bottom: 1px solid var(--border);
+  white-space: normal; overflow-wrap: break-word; vertical-align: top; }}
+.table-wrap td:first-child {{ white-space: nowrap; }}
+tbody tr:nth-child(even) td {{ background: var(--alt); }}
+tr:hover td {{ background: var(--hover); }}
 td.number, th.number {{ text-align: right; }}
-.foot {{ color: {MUTED}; font-size: 11px; margin-top: 8px; }}
-.card {{ background: {BG_DEEP}; border: 1px solid {SURFACE};
-         border-radius: 10px; padding: 14px 16px; margin-bottom: 12px; }}
-.card .title {{ color: {ACCENT}; font-weight: 600; letter-spacing: 1px;
-                text-transform: uppercase; font-size: 12px; margin-bottom: 10px; }}
+.foot {{ color: var(--muted); font-size: 11px; margin-top: 8px; }}
+.card {{ background: var(--surface); border: 1px solid var(--border);
+  border-radius: 8px; padding: 14px 16px; margin-bottom: 12px; }}
+.card .title {{ color: var(--text); font-weight: 600; font-size: 15px;
+  margin-bottom: 10px; }}
 .grid {{ display: grid; gap: 10px 14px;
-         grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); }}
-.grid label {{ display: block; color: {HINT}; font-size: 11px;
-               margin-bottom: 3px; }}
-.chip {{ display: inline-block; border-radius: 8px; padding: 3px 9px;
-         font-size: 11px; font-weight: 600; background: {SURFACE};
-         color: {ACCENT}; border: 1px solid {BORDER}; }}
-.chip.warn {{ color: {WARN}; border-color: {WARN}; }}
-.chip.danger {{ color: {DANGER}; border-color: {DANGER}; }}
-.chip.ok {{ color: {OK}; border-color: {OK}; }}
-.error {{ background: #3b2632; border: 1px solid {DANGER}; color: {DANGER};
-          border-radius: 6px; padding: 8px 12px; margin: 0 0 10px;
-          font-weight: 600; }}
-.login {{ max-width: 360px; margin: 12vh auto; background: {BG_DEEP};
-          border: 1px solid {SURFACE}; border-radius: 12px; padding: 24px; }}
-.login h1 {{ text-align: center; }}
-.login .hint {{ color: {HINT}; font-size: 12px; margin-top: 12px; }}
-.muted {{ color: {MUTED}; }}
-/* Телефон: одна колонка, крупные кнопки, меню сверху. */
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); align-items: end; }}
+.grid > div {{ display: flex; flex-direction: column; min-width: 0; }}
+.grid label {{ display: flex; align-items: flex-end; min-height: 30px;
+  color: var(--muted); font-size: 11px; line-height: 14px; margin-bottom: 4px; }}
+.chip {{ display: inline-block; border-radius: 10px; padding: 2px 9px;
+  font-size: 11px; font-weight: 600; background: var(--surface2);
+  color: var(--muted); border: 1px solid var(--border); }}
+.chip.ok {{ color: var(--ok); border-color: var(--ok); background: transparent; }}
+.chip.info {{ color: var(--accent); border-color: var(--accent);
+  background: transparent; }}
+.chip.warn {{ color: var(--warn); border-color: var(--warn);
+  background: transparent; }}
+.chip.danger {{ color: var(--error); border-color: var(--error);
+  background: transparent; }}
+.chip.muted {{ color: var(--muted); border-color: var(--border); }}
+.error {{ background: var(--surface2); border: 1px solid var(--error);
+  color: var(--error); border-radius: 6px; padding: 8px 12px; margin: 0 0 10px;
+  font-weight: 600; }}
+.login {{ max-width: 380px; margin: 12vh auto; background: var(--surface);
+  border: 1px solid var(--border); border-radius: 10px; padding: 24px; }}
+.login h1 {{ text-align: center; font-size: 20px; }}
+.login .hint {{ color: var(--muted); font-size: 12px; margin-top: 12px; }}
+.muted {{ color: var(--muted); }}
+/* Обзор: карточки, распределения, списки. */
+.stats {{ display: grid; gap: 10px;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); margin: 0 0 12px; }}
+.stat {{ background: var(--surface); border: 1px solid var(--border);
+  border-radius: 8px; padding: 12px 14px; }}
+.stat .t {{ color: var(--muted); font-size: 12px; }}
+.stat .v {{ color: var(--text); font-size: 24px; font-weight: 700; margin: 2px 0; }}
+.stat .n {{ color: var(--muted); font-size: 11px; }}
+.two-col {{ display: grid; gap: 12px;
+  grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); margin-bottom: 12px; }}
+.bar-row {{ display: grid; grid-template-columns: 130px 1fr 80px; gap: 8px;
+  align-items: center; padding: 4px 0; }}
+.bar-row .bar {{ height: 6px; background: var(--surface2); border-radius: 3px;
+  overflow: hidden; }}
+.bar-row .bar i {{ display: block; height: 100%; background: var(--accent);
+  border-radius: 3px; }}
+.bar-row .num {{ text-align: right; color: var(--muted); font-size: 11px; }}
+.list-row {{ display: flex; gap: 8px; align-items: baseline; padding: 5px 0;
+  border-bottom: 1px solid var(--border); }}
+.list-row:last-child {{ border-bottom: none; }}
+.list-row .grow {{ flex: 1; min-width: 0; }}
+.list-row .meta {{ color: var(--muted); font-size: 11px; white-space: nowrap; }}
+.quick {{ display: grid; gap: 6px; }}
+.quick .btn {{ justify-content: center; }}
+/* Обзор инфраструктуры: заголовок, карточки, таблица, диаграмма. */
+.page-head {{ display: flex; align-items: flex-start; gap: 12px; }}
+.page-head .page-actions {{ margin-left: auto; display: flex; align-items: center;
+  gap: 10px; padding-top: 12px; }}
+.theme-pill {{ display: inline-flex; gap: 2px; padding: 3px;
+  background: var(--surface); border: 1px solid var(--border); border-radius: 18px; }}
+.theme-pill a {{ display: inline-flex; align-items: center; justify-content: center;
+  width: 30px; height: 26px; border-radius: 14px; color: var(--muted); }}
+.theme-pill a:hover {{ background: var(--hover); text-decoration: none; }}
+.theme-pill a.active {{ background: var(--accent); color: var(--accent-text); }}
+.ov-cards {{ display: grid; grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px; margin: 0 0 12px; }}
+.ov-card {{ display: flex; justify-content: space-between; gap: 10px;
+  background: var(--surface); border: 1px solid var(--border);
+  border-radius: 10px; padding: 14px; }}
+.ov-card .t {{ color: var(--muted); font-size: 12px; font-weight: 600; }}
+.ov-card .v {{ color: var(--text); font-size: 26px; font-weight: 700;
+  margin: 4px 0 2px; line-height: 1.15; }}
+.ov-card .n {{ font-size: 11px; font-weight: 600; color: var(--muted); }}
+.ov-card .n.ok {{ color: var(--ok); }}
+.ov-card .n.warn {{ color: var(--warn); }}
+.badge {{ width: 42px; height: 42px; border-radius: 10px; flex: 0 0 42px;
+  display: inline-flex; align-items: center; justify-content: center; }}
+.badge.blue {{ background: rgba(6, 182, 212, .16); color: var(--accent); }}
+.badge.green {{ background: rgba(16, 185, 129, .16); color: var(--ok); }}
+.badge.orange {{ background: rgba(245, 158, 11, .16); color: var(--warn); }}
+.badge.violet {{ background: rgba(139, 92, 246, .16); color: #8B5CF6; }}
+.ov-panel-head {{ display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }}
+.ov-panel-head .title {{ margin: 0; }}
+.ov-panel-head .tools {{ margin-left: auto; display: flex; align-items: center; gap: 8px; }}
+.ov-panel-head .tools .btn {{ padding: 6px 12px; font-size: 12px; }}
+.ov-menu {{ position: relative; }}
+.ov-menu > summary {{ list-style: none; cursor: pointer; }}
+.ov-menu > summary::-webkit-details-marker {{ display: none; }}
+.ov-menu-body {{ position: absolute; right: 0; top: calc(100% + 4px); z-index: 20;
+  min-width: 200px; display: flex; flex-direction: column; padding: 4px;
+  background: var(--surface); border: 1px solid var(--border); border-radius: 8px;
+  box-shadow: 0 8px 20px rgba(0, 0, 0, .35); }}
+.ov-menu-body a {{ padding: 7px 10px; border-radius: 6px; color: var(--text);
+  font-size: 12px; }}
+.ov-menu-body a:hover {{ background: var(--hover); text-decoration: none; }}
+.ov-menu-body a.active {{ color: var(--accent); font-weight: 600; }}
+.ov-table {{ border: none; background: transparent; }}
+.ov-table th {{ background: transparent; border-top: 1px solid var(--border);
+  border-bottom: 1px solid var(--border); padding: 8px 10px; }}
+.ov-table td {{ padding: 8px 10px; }}
+.ov-table tbody tr:nth-child(even) td {{ background: transparent; }}
+.ov-table th a {{ color: var(--muted); }}
+.ov-table th.sorted a {{ color: var(--accent); }}
+.ov-table td {{ vertical-align: middle; padding-top: 8px; padding-bottom: 8px; }}
+.ov-table .dev {{ display: inline-flex; align-items: center; gap: 8px; }}
+.ov-table .dev svg {{ color: var(--muted); flex: 0 0 16px; }}
+.ov-table .dim {{ color: var(--muted); }}
+.ov-pager {{ display: flex; align-items: center; gap: 6px; margin-top: 10px; }}
+.ov-pager .grow {{ flex: 1; color: var(--muted); font-size: 12px; }}
+.ov-pager a, .ov-pager span.pg {{ display: inline-flex; align-items: center;
+  justify-content: center; min-width: 28px; height: 28px; padding: 0 6px;
+  border: 1px solid var(--border); border-radius: 6px; color: var(--text);
+  font-size: 12px; }}
+.ov-pager a:hover {{ border-color: var(--accent); text-decoration: none; }}
+.ov-pager a.cur {{ background: var(--accent); border-color: var(--accent);
+  color: var(--accent-text); font-weight: 700; }}
+.ov-pager a.disabled {{ opacity: .35; pointer-events: none; }}
+.ov-bottom {{ display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px; align-items: start; }}
+.ov-chart {{ display: flex; align-items: center; gap: 16px; }}
+.ov-chart svg {{ flex: 0 0 150px; }}
+.ov-legend {{ flex: 1; display: flex; flex-direction: column; gap: 7px; min-width: 0; }}
+.ov-legend .row {{ display: flex; align-items: center; gap: 8px; font-size: 13px; }}
+.ov-legend .dot {{ width: 10px; height: 10px; border-radius: 50%; flex: 0 0 10px; }}
+.ov-legend .dot.c0 {{ background: var(--accent); }}
+.ov-legend .dot.c1 {{ background: #3B82F6; }}
+.ov-legend .dot.c2 {{ background: var(--warn); }}
+.ov-legend .dot.c3 {{ background: #8B5CF6; }}
+.ov-legend .dot.c4 {{ background: #64748B; }}
+.ov-legend .val {{ margin-left: auto; color: var(--muted); font-size: 12px;
+  white-space: nowrap; }}
+.ov-legend .name {{ white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }}
+.ov-all {{ margin-top: 12px; }}
+.ov-all .btn {{ width: 100%; justify-content: center; }}
+.ov-changes .change {{ display: flex; align-items: center; gap: 10px;
+  padding: 7px 0; border-bottom: 1px solid var(--border); }}
+.ov-changes .change:last-child {{ border-bottom: none; }}
+.change .badge {{ width: 30px; height: 30px; border-radius: 8px; flex: 0 0 30px; }}
+.change .txt {{ flex: 1; min-width: 0; }}
+.change .txt b {{ display: block; font-size: 12px; font-weight: 600;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }}
+.change .txt span {{ color: var(--muted); font-size: 11px; }}
+.change .when {{ color: var(--muted); font-size: 11px; white-space: nowrap; }}
+@media (max-width: 900px) {{
+  .sidebar {{ width: 190px; flex-basis: 190px; }}
+  .content {{ padding: 0 12px 20px; }}
+}}
 @media (max-width: 760px) {{
   .shell {{ display: block; }}
-  .sidebar {{ width: auto; margin: 8px; position: static; }}
-  .sidebar a {{ display: inline-block; padding: 10px 12px; }}
-  .sidebar .group {{ display: none; }}
-  .content {{ padding: 6px 10px 20px; }}
+  .sidebar {{ width: auto; height: auto; position: static; border-right: none;
+    border-bottom: 1px solid var(--border); }}
+  .sidebar a {{ display: inline-flex; padding: 9px 10px; }}
+  .side-foot {{ display: none; }}
+  .topbar {{ flex-wrap: wrap; }}
+  .top-search {{ order: 5; max-width: none; flex-basis: 100%; }}
   .filters, .grid {{ grid-template-columns: 1fr; }}
-  .btn {{ padding: 12px 16px; font-size: 15px; }}
-  input, select {{ padding: 11px 12px; font-size: 16px; }}
-  table {{ display: block; overflow-x: auto; }}
-  h1 {{ font-size: 18px; }}
+  .page-head {{ flex-wrap: wrap; }}
+  .page-head .page-actions {{ margin-left: 0; padding-top: 0; }}
+  .ov-cards {{ grid-template-columns: repeat(2, minmax(0, 1fr)); }}
+  .ov-bottom {{ grid-template-columns: 1fr; }}
+  .ov-chart {{ flex-wrap: wrap; justify-content: center; }}
+  .btn {{ padding: 10px 14px; }}
+  input, select {{ padding: 10px 12px; font-size: 16px; }}
+  h1 {{ font-size: 19px; }}
 }}
-/* Камера телефона: картинка и крупные кнопки отметки. */
 .scanner {{ display: none; margin: 8px 0; }}
-.scanner video {{ width: 100%; max-width: 480px; border-radius: 10px;
-                  border: 1px solid {BORDER}; background: #000; }}
+.scanner video {{ width: 100%; max-width: 480px; border-radius: 8px;
+  border: 1px solid var(--border); background: #000; }}
 .mark-big {{ display: flex; gap: 10px; flex-wrap: wrap; }}
-.mark-big .btn {{ flex: 1; min-width: 140px; padding: 16px;
-                  font-size: 16px; }}
-.queue-note {{ color: {WARN}; font-weight: 600; }}
+.mark-big .btn {{ flex: 1; min-width: 140px; padding: 16px; font-size: 16px; }}
+.queue-note {{ color: var(--warn); font-weight: 600; }}
+progress.bar {{ width: 100%; height: 6px; appearance: none; -webkit-appearance: none;
+  border: none; background: var(--surface2); border-radius: 3px; overflow: hidden; }}
+progress.bar::-webkit-progress-bar {{ background: var(--surface2); border-radius: 3px; }}
+progress.bar::-webkit-progress-value {{ background: var(--accent); border-radius: 3px; }}
+progress.bar::-moz-progress-bar {{ background: var(--accent); border-radius: 3px; }}
 """
 
 #: Свёрнутые фильтры остаются свёрнутыми при переходах: состояние в браузере.
@@ -436,30 +654,113 @@ INVENTORY_SCRIPT = """
 
 #: Пункты бокового меню: ссылка, подпись, нужна ли роль администратора.
 SECTIONS: tuple[tuple[str, str, bool], ...] = (
+    ("/overview", "Обзор", False),
     ("/search", "Поиск", False),
+    ("/drafts", "Черновики", False),
+    ("/entity/computers", "Компьютеры", False),
     ("/entity/workplaces", "Рабочие места", False),
+    ("/entity/users", "Пользователи", False),
+    ("/software", "Программы и лицензии", False),
     ("/inventory", "Инвентаризация", False),
     ("/reports", "Отчёты", False),
-    ("/reminders", "Напоминания", False),
+    ("/audit", "История изменений", False),
 )
-#: Раздел «Справочники»: как в программе, скрыт по умолчанию.
-REFERENCE_SECTIONS: tuple[tuple[str, str, bool], ...] = (
-    ("/entity/users", "Пользователи", False),
-    ("/cartridges", "Картриджи", False),
-    ("/entity/computers", "ПК", False),
+#: Группа «Оборудование»: виды техники и картриджи.
+EQUIPMENT_SECTIONS: tuple[tuple[str, str, bool], ...] = (
     ("/entity/laptops", "Ноутбуки", False),
     ("/entity/printers", "Принтеры", False),
     ("/entity/monitors", "Мониторы", False),
     ("/entity/phones", "Телефоны", False),
+    ("/cartridges", "Картриджи", False),
 )
+#: Раздел «Справочники»: как в программе, скрыт по умолчанию.
+REFERENCE_SECTIONS: tuple[tuple[str, str, bool], ...] = ()
 #: Последние разделы.
 LAST_SECTIONS: tuple[tuple[str, str, bool], ...] = (
-    ("/software", "Программы и лицензии", False),
-    ("/audit", "Журнал изменений", False),
+    ("/reminders", "Напоминания", False),
     ("/settings", "Настройки", True),
     ("/accounts", "Учётные записи", True),
     ("/server", "Веб-сервер", True),
 )
+
+#: Иконки меню: единый линейный стиль (16 px, толщина 1.8).
+_ICON_PATHS = {
+    "overview": "<rect x='3' y='3' width='7' height='7' rx='1'/>"
+                "<rect x='14' y='3' width='7' height='7' rx='1'/>"
+                "<rect x='3' y='14' width='7' height='7' rx='1'/>"
+                "<rect x='14' y='14' width='7' height='7' rx='1'/>",
+    "search": "<circle cx='11' cy='11' r='6'/><path d='M20 20l-4.5-4.5'/>",
+    "computer": "<rect x='3' y='4' width='18' height='12' rx='2'/>"
+                "<path d='M8 20h8M12 16v4'/>",
+    "device": "<rect x='3' y='5' width='18' height='14' rx='2'/>"
+              "<path d='M7 10h10M7 14h6'/>",
+    "workplace": "<path d='M3 7h18M5 7v13M19 7v13M5 13h14'/>",
+    "user": "<circle cx='12' cy='8' r='4'/>"
+            "<path d='M4 21c0-4.5 16-4.5 16 0'/>",
+    "software": "<rect x='3' y='4' width='18' height='16' rx='2'/>"
+                "<path d='M3 9h18M8 13v3M12 13v3'/>",
+    "inventory": "<rect x='4' y='3' width='16' height='18' rx='2'/>"
+                 "<path d='M8 8h8M8 12h8M8 16h5'/>",
+    "report": "<path d='M4 20h16M7 20v-7M12 20V5M17 20v-9'/>",
+    "history": "<circle cx='12' cy='12' r='9'/><path d='M12 7v5l3 2'/>",
+    "dictionary": "<rect x='4' y='3' width='16' height='18' rx='2'/>"
+                  "<path d='M8 3v18'/>",
+    "settings": "<circle cx='12' cy='12' r='3'/>"
+                "<circle cx='12' cy='12' r='8'/>",
+    "link": "<rect x='3' y='9' width='9' height='6' rx='3'/>"
+            "<rect x='12' y='9' width='9' height='6' rx='3'/>",
+    "bell": "<path d='M6 17c1.5-2 1.5-4 1.5-6a4.5 4.5 0 019 0c0 2 0 4 1.5 6z'/>"
+            "<path d='M10 20h4'/>",
+    "sun": "<circle cx='12' cy='12' r='4'/>"
+           "<path d='M12 2v2M12 20v2M2 12h2M20 12h2M5 5l1.5 1.5"
+           "M17.5 17.5L19 19M19 5l-1.5 1.5M6.5 17.5L5 19'/>",
+    "moon": "<path d='M20 14A8 8 0 019 4a8 8 0 1011 10z'/>",
+    "menu": "<path d='M4 6h16M4 12h16M4 18h16'/>",
+    "plus": "<path d='M12 5v14M5 12h14'/>",
+    "check": "<circle cx='12' cy='12' r='9'/><path d='M8 12.5l2.7 2.7L16 9.5'/>",
+    "wrench": "<path d='M14.5 6.5a4 4 0 00-5.2 5.2L4 17l3 3 5.3-5.3a4 4 0 005.2-5.2l-2.6 2.6-2.4-2.4z'/>",
+    "note": "<path d='M6 3h9l4 4v14H6z'/><path d='M9 12h7M9 16h5'/>",
+    "edit": "<path d='M4 20h4l11-11-4-4L4 16z'/><path d='M13.5 6.5l4 4'/>",
+    "filter": "<path d='M3 5h18l-7 8v6l-4 2v-8z'/>",
+    "download": "<path d='M12 4v11M7.5 11.5L12 16l4.5-4.5M4 20h16'/>",
+    "dots": "<circle cx='5' cy='12' r='1.4'/><circle cx='12' cy='12' r='1.4'/><circle cx='19' cy='12' r='1.4'/>",
+    "left": "<path d='M15 5l-7 7 7 7'/>",
+    "right": "<path d='M9 5l7 7-7 7'/>",
+    "sync": "<path d='M20 12a8 8 0 11-2.3-5.6'/><path d='M20 4v5h-5'/>",
+}
+
+#: Иконка пункта меню по ссылке.
+_LINK_ICONS = {
+    "/overview": "overview",
+    "/search": "search",
+    "/drafts": "note",
+    "/entity/computers": "computer",
+    "/entity/laptops": "computer",
+    "/entity/printers": "device",
+    "/entity/monitors": "computer",
+    "/entity/phones": "device",
+    "/entity/workplaces": "workplace",
+    "/entity/users": "user",
+    "/software": "software",
+    "/inventory": "inventory",
+    "/reports": "report",
+    "/audit": "history",
+    "/cartridges": "device",
+    "/reminders": "bell",
+    "/settings": "settings",
+    "/accounts": "user",
+    "/server": "device",
+}
+
+
+def icon(name: str, size: int = 16) -> str:
+    """Встроенная SVG-иконка единого стиля."""
+    body = _ICON_PATHS.get(name, _ICON_PATHS["overview"])
+    return (
+        f"<svg width='{size}' height='{size}' viewBox='0 0 24 24' fill='none' "
+        "stroke='currentColor' stroke-width='1.8' stroke-linecap='round' "
+        f"stroke-linejoin='round' aria-hidden='true'>{body}</svg>"
+    )
 
 
 def esc(value) -> str:
@@ -469,7 +770,10 @@ def esc(value) -> str:
 
 def _menu_link(href: str, label: str, active: str) -> str:
     marker = " class='active'" if active == href else ""
-    return f"<a href='{esc(href)}'{marker}>{esc(label)}</a>"
+    name = _LINK_ICONS.get(href, "dictionary")
+    return (
+        f"<a href='{esc(href)}'{marker}>{icon(name)}<span>{esc(label)}</span></a>"
+    )
 
 
 def filter_script(nonce: str = "") -> str:
@@ -485,8 +789,9 @@ def inventory_script(nonce: str = "") -> str:
 
 
 def layout(title: str, account: dict | None, body: str, active: str = "",
-           subtitle: str = "", nonce: str = "") -> str:
-    """Страница с боковым меню, как в программе."""
+           subtitle: str = "", nonce: str = "", theme: str = "dark",
+           next_url: str = "", actions: str = "") -> str:
+    """Страница с верхней панелью и боковым меню, как в программе."""
     sidebar = ""
     topbar = ""
     if account is not None:
@@ -494,18 +799,22 @@ def layout(title: str, account: dict | None, body: str, active: str = "",
         links = [_menu_link(href, label, active)
                  for href, label, admin_only in SECTIONS
                  if is_admin or not admin_only]
-        reference_links = [
+        equipment_links = [
             _menu_link(href, label, active)
-            for href, label, admin_only in REFERENCE_SECTIONS
+            for href, label, admin_only in EQUIPMENT_SECTIONS
             if is_admin or not admin_only
         ]
+        links.append(
+            "<details class='nav-group'><summary>Оборудование</summary>"
+            + "".join(equipment_links) + "</details>"
+        )
+        reference_links = []
         for code in DICT_MENU_CODES:
             dict_title = DICT_TITLES.get(code, code)
             reference_links.append(
                 _menu_link(f"/dictionary/{code}", dict_title, active)
             )
             if code == "model":
-                # Статусы — сразу под Моделями, как в программе.
                 reference_links.append(_menu_link("/statuses", "Статусы", active))
         links.append(
             "<details class='nav-group'><summary>Справочники</summary>"
@@ -514,33 +823,72 @@ def layout(title: str, account: dict | None, body: str, active: str = "",
         links += [_menu_link(href, label, active)
                   for href, label, admin_only in LAST_SECTIONS
                   if is_admin or not admin_only]
-        sidebar = f"<div class='sidebar'>{''.join(links)}</div>"
+        sync_time = datetime.now().strftime("%H:%M")
+        sidebar = (
+            "<div class='sidebar'>"
+            f"<div class='side-brand'>{icon('overview', 20)}<span>CMDB</span></div>"
+            f"{''.join(links)}"
+            "<div class='conn-card'>"
+            "<div class='conn-row'><span class='conn-dot'></span>"
+            "<div><span class='conn-cap'>База данных</span>"
+            "<b class='conn-val'>Подключено</b></div></div>"
+            f"<div class='conn-row'><span class='conn-sync'>{icon('sync', 16)}</span>"
+            "<div><span class='conn-cap'>Синхронизация</span>"
+            f"<b class='conn-val'>Сегодня, {sync_time}</b></div></div>"
+            "</div></div>"
+        )
         scope = f" · {account.get('department')}" if account.get("department") else ""
+        role = str(account.get("role") or "")
+        role_label = {"admin": "Администратор", "editor": "Редактор",
+                      "viewer": "Просмотр"}.get(role, role)
+        target = next_url or active or "/overview"
+        if theme == "light":
+            toggle = (
+                f"<a class='icon-btn' href='/theme?next={quote(target, safe='/')}'"
+                f" title='Тёмная тема'>{icon('moon', 18)}</a>"
+            )
+        else:
+            toggle = (
+                f"<a class='icon-btn' href='/theme?next={quote(target, safe='/')}'"
+                f" title='Светлая тема'>{icon('sun', 18)}</a>"
+            )
         topbar = (
-            "<div class='topbar'><span class='brand'>CMDB</span>"
-            f"<span class='who'>{esc(account.get('login'))} "
-            f"({esc(account.get('role'))}{esc(scope)})</span>"
+            "<div class='topbar'>"
+            "<form class='top-search' method='get' action='/search'>"
+            "<input name='q' placeholder='Поиск по CMDB…' aria-label='Поиск'>"
+            "</form>"
+            "<span class='spacer'></span>"
+            f"{toggle}"
+            f"<div class='who'><b>{esc(account.get('login'))}</b>"
+            f"<span>{esc(role_label)}{esc(scope)}</span></div>"
             "<form method='post' action='/logout'>"
             "<button class='btn btn-ghost'>Выйти</button></form></div>"
         )
     marker = f" nonce='{esc(nonce)}'" if nonce else ""
+    theme_attr = "light" if theme == "light" else "dark"
     return (
-        "<!doctype html><html lang='ru'><head><meta charset='utf-8'>"
+        f"<!doctype html><html lang='ru' data-theme='{theme_attr}'><head>"
+        "<meta charset='utf-8'>"
         "<meta name='viewport' content='width=device-width, initial-scale=1'>"
         f"<title>{esc(title)} — CMDB</title><style{marker}>{CSS}</style>"
         "</head><body>"
         f"<div class='shell'>{sidebar}<div class='content'>"
-        f"{topbar}<h1>{esc(title)}</h1>"
+        f"{topbar}<div class='page-head'><div><h1>{esc(title)}</h1>"
         + (f"<p class='subtitle'>{subtitle}</p>" if subtitle else "")
-        + f"{body}</div></div>{filter_script(nonce)}</body></html>"
+        + "</div>"
+        + (f"<div class='page-actions'>{actions}</div>" if actions else "")
+        + f"</div>{body}</div></div>{filter_script(nonce)}</body></html>"
     )
 
 
-def login_layout(body: str, nonce: str = "") -> str:
+def login_layout(body: str, nonce: str = "", theme: str = "dark") -> str:
     """Страница входа без меню."""
     marker = f" nonce='{esc(nonce)}'" if nonce else ""
+    theme_attr = "light" if theme == "light" else "dark"
     return (
-        "<!doctype html><html lang='ru'><head><meta charset='utf-8'>"
+        f"<!doctype html><html lang='ru' data-theme='{theme_attr}'><head>"
+        "<meta charset='utf-8'>"
+        "<meta name='viewport' content='width=device-width, initial-scale=1'>"
         "<title>Вход — CMDB</title>"
         f"<style{marker}>{CSS}</style></head><body>{body}</body></html>"
     )
@@ -599,13 +947,17 @@ def chip(text: str, tone: str = "") -> str:
 
 __all__ = [
     "CSS",
+    "DARK",
+    "LIGHT",
     "SECTIONS",
+    "EQUIPMENT_SECTIONS",
     "REFERENCE_SECTIONS",
     "LAST_SECTIONS",
     "FILTER_SCRIPT",
     "INVENTORY_SCRIPT",
     "filter_script",
     "inventory_script",
+    "icon",
     "Table",
     "card",
     "chip",

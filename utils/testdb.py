@@ -17,6 +17,15 @@ from utils.paths import app_dir
 
 logger = logging.getLogger(__name__)
 
+#: Черновики в тестовой базе: вид техники, сколько и какие поля заполнены.
+DRAFT_DEVICES = (
+    ("computers", 5, {"model": "Dell OptiPlex 7010", "status": "active"}),
+    ("laptops", 3, {"model": "Lenovo ThinkPad T14", "status": "active"}),
+    ("monitors", 2, {"model": "Dell P2419H", "status": "storage"}),
+    ("printers", 1, {"model": "HP LaserJet Pro M404dn", "status": "repair"}),
+    ("phones", 1, {"model": "Yealink T31P", "status": "storage"}),
+)
+
 
 def default_test_db_path() -> Path:
     """Путь тестовой БД: data/cmdb_test.db рядом с приложением."""
@@ -38,6 +47,7 @@ def create_test_database(path: Path | str, count: int = 40) -> dict[str, int]:
         # Демо-данные пишутся напрямую в таблицы, поэтому слой атрибутов
         # наполняется отдельно: иначе справочники остались бы пустыми.
         ensure_attribute_layer(database.connection())
+        created["drafts"] = _seed_drafts(database)
         # В тестовой базе одна учётная запись — администратор admin.
         # Пароль пустой: при первом входе приложение потребует его задать.
         AuthService(database).ensure_bootstrap()
@@ -45,6 +55,20 @@ def create_test_database(path: Path | str, count: int = 40) -> dict[str, int]:
         return created
     finally:
         database.close()
+
+
+def _seed_drafts(database: Database) -> int:
+    """Добавляет в тестовую базу несколько черновиков техники."""
+    from services import AppServices
+
+    services = AppServices(database, user="demo")
+    created = 0
+    for entity, amount, fields in DRAFT_DEVICES:
+        service = services.entity_service(entity)
+        for _ in range(amount):
+            service.create(dict(fields), "demo", draft=True)
+            created += 1
+    return created
 
 
 def ensure_test_database(path: Path | str | None = None, count: int = 40) -> Path:

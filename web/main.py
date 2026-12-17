@@ -11,8 +11,11 @@
 from __future__ import annotations
 
 import asyncio
+import csv
 import hashlib
 import hmac
+import io
+import json
 import logging
 import os
 import re
@@ -22,9 +25,10 @@ import tempfile
 import threading
 import time
 from contextlib import asynccontextmanager
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
-from urllib.parse import quote, urlparse
+from urllib.parse import quote, urlencode, urlparse
 
 # Запуск как файла: python web/main.py. Корень проекта — в sys.path до web.*.
 _ROOT = Path(__file__).resolve().parent.parent
@@ -70,6 +74,7 @@ from services.license_service import KINDS, display_date as license_date
 from repositories.filter_state import FilterStateRepository
 from services import AppServices
 from services import antivirus
+from services.draft_service import DEVICE_DRAFTS
 from services.attachment_service import (
     MAX_FILE_BYTES,
     AttachmentService,
@@ -84,7 +89,7 @@ from services.report_service import REPORTS, REPORT_LABELS
 from utils.config import load_config
 from utils.documents import inventory_protocol
 from utils.errors import CmdbError, StaleVersionError
-from utils.timeutil import parse_iso, to_local_text
+from utils.timeutil import ISO_FORMAT, parse_iso, to_local_text
 from utils.fields import ENTITY_LABELS, FIELDS
 from utils.numbering import (
     NUMBERING_ENTITIES,
@@ -113,6 +118,7 @@ from web.ui import (
     chip,
     error_block,
     esc,
+    icon,
     layout,
     login_layout,
     render_table,
@@ -274,22 +280,705 @@ def scope_sql(database, entity: str, scope: str | None) -> tuple[str, list]:
 # --------------------------------------------------------------------- #
 #  Общие помощники страниц
 # --------------------------------------------------------------------- #
+def _theme_of(request: Request) -> str:
+    """Тема из cookie: light или dark."""
+    return "light" if request.cookies.get("cmdb_theme") == "light" else "dark"
+
+
 def _page(request: Request, account: dict, title: str, body: str,
-          active: str = "", subtitle: str = "", status: int = 200):
+          active: str = "", subtitle: str = "", status: int = 200,
+          actions: str = ""):
     nonce = str(getattr(request.state, "nonce", "") or "")
     return HTMLResponse(
-        layout(title, account, body, active, subtitle, nonce),
+        layout(title, account, body, active, subtitle, nonce,
+               theme=_theme_of(request), next_url=str(request.url.path),
+               actions=actions),
         status_code=status,
     )
 
 
-def _denied(account: dict, title: str = "Нет прав"):
+def _denied(account: dict, title: str = "Нет прав", theme: str = "dark"):
     return HTMLResponse(
         layout(title, account,
                "<div class='card'>Роль «просмотр» не меняет данные. "
-               "Обратитесь к администратору.</div>"),
+               "Обратитесь к администратору.</div>", theme=theme),
         status_code=403,
     )
+
+
+#: Вид техники → подпись (обзор).
+OVERVIEW_TYPES = {
+    "pc": "ПК",
+    "laptop": "Ноутбуки",
+    "printer": "Принтеры",
+    "monitor": "Мониторы",
+    "phone": "Телефоны",
+}
+#: Таблица журнала → подпись объекта (обзор).
+OVERVIEW_TABLES = {
+    "workplaces": "Рабочее место",
+    "workplaces_data": "Рабочее место",
+    "users": "Пользователь",
+    "users_data": "Пользователь",
+    "devices": "Оборудование",
+    "devices_data": "Оборудование",
+    "workplace_equipment": "Размещение",
+    "workplace_equipment_data": "Размещение",
+    "user_equipment": "Выдача",
+    "user_equipment_data": "Выдача",
+    "software": "Программа",
+    "licenses": "Лицензия",
+    "service_jobs": "Обслуживание",
+    "cartridges": "Картридж",
+}
+#: Действие журнала → подпись (обзор).
+OVERVIEW_ACTIONS = {
+    "CREATE": "Создано",
+    "UPDATE": "Изменено",
+    "DELETE": "Удалено",
+    "ATTACH": "Прикреплено",
+    "DETACH": "Откреплено",
+    "RESTORE": "Восстановлено",
+    "MOVE": "Перемещено",
+}
+
+
+#: Вид техники → подписи обзора.
+OVERVIEW_GROUPS = (
+    ("pc", "ПК"),
+    ("laptop", "Ноутбуки"),
+    ("monitor", "Мониторы"),
+    ("printer", "Принтеры"),
+)
+OVERVIEW_SECTIONS = {
+    "pc": "Компьютеры",
+    "laptop": "Ноутбуки",
+    "monitor": "Мониторы",
+    "printer": "Принтеры",
+    "phone": "Телефоны",
+}
+#: Поле в изменениях → начало описания действия.
+OVERVIEW_FIELD_ACTIONS = {
+    "status": "Изменён статус",
+    "owner": "Назначено ответственное лицо",
+    "owner_attr_id": "Назначено ответственное лицо",
+    "user_id": "Назначен ответственный",
+    "user_login": "Назначен ответственный",
+    "model": "Изменена модель",
+    "model_attr_id": "Изменена модель",
+    "location": "Изменено расположение",
+    "location_attr_id": "Изменено расположение",
+    "cabinet": "Изменён кабинет",
+    "department": "Изменено подразделение",
+    "storage_place": "Изменено место хранения",
+}
+#: Статус → (класс метки, подпись в обзоре).
+OVERVIEW_STATUS = {
+    "active": ("ok", "В эксплуатации"),
+    "storage": ("info", "На складе"),
+    "repair": ("warn", "В ремонте"),
+}
+#: Сколько строк оборудования на странице обзора.
+OVERVIEW_PAGE_SIZE = 6
+#: Колонки таблицы оборудования: ключ сортировки и заголовок.
+OVERVIEW_COLUMNS = (
+    ("inventory_no", "Инв. номер"),
+    ("device", "Устройство"),
+    ("owner", "Ответственный"),
+    ("workplace", "Рабочее место"),
+    ("status", "Статус"),
+    ("changed_at", "Последнее изменение"),
+)
+#: Цвета сегментов кольцевой диаграммы.
+OVERVIEW_CHART_COLORS = (
+    "var(--accent)", "#3B82F6", "var(--warn)", "#8B5CF6", "#64748B",
+)
+
+
+def _short_time(value) -> str:
+    """Дата изменения для обзора: 15.05.2026, 15:42."""
+    try:
+        moment = parse_iso(str(value or ""))
+        return moment.astimezone().strftime("%d.%m.%Y, %H:%M")
+    except (ValueError, TypeError):
+        return str(value or "")
+
+
+def _delta_text(value: int) -> str:
+    """Подпись изменения за 7 дней."""
+    return f"+{value} за 7 дней" if value > 0 else f"{value} за 7 дней"
+
+
+def _overview_rows(database, account: dict) -> list[dict]:
+    """Строки таблицы оборудования: только актуальные записи."""
+    cond, params = scope_sql(database, "devices", department_scope(account))
+    labels = {
+        str(row["code"]): str(row["label"])
+        for row in database.query(
+            "SELECT code, label FROM statuses WHERE deleted = 0"
+        )
+    }
+    rows = database.query(
+        "SELECT d.device_type, d.inventory_no,"
+        " COALESCE(NULLIF(d.model, ''), NULLIF(d.name, ''), '') AS device,"
+        " COALESCE(d.owner, '') AS owner,"
+        " COALESCE((SELECT wc.value_text"
+        "   FROM workplace_equipment_data we"
+        "   JOIN workplaces_data wd ON wd.workplace_id = we.workplace_id"
+        "     AND wd.valid_to IS NULL"
+        "   JOIN attr_workplace_code wc ON wc.id = wd.code_attr_id"
+        "   WHERE we.device_id = d.device_id AND we.valid_to IS NULL"
+        "   LIMIT 1), '') AS workplace,"
+        " d.status, COALESCE(d.is_draft, 0) AS is_draft,"
+        " COALESCE((SELECT MAX(a.changed_at) FROM audit_log a"
+        "   WHERE a.business_key = d.inventory_no), d.valid_from)"
+        "   AS changed_at"
+        " FROM devices d WHERE d.valid_to IS NULL"
+        " AND COALESCE(d.is_draft, 0) = 0" + cond,
+        params,
+    )
+    result = []
+    for row in rows:
+        item = dict(row)
+        code = str(item.get("status") or "")
+        tone, title = OVERVIEW_STATUS.get(
+            code, ("muted", labels.get(code, code))
+        )
+        item["status_label"] = title
+        item["status_tone"] = tone
+        result.append(item)
+    return result
+
+
+def _overview_delta(database, kind: str, scope_cond: str,
+                    scope_params: list) -> int:
+    """Изменение показателя за 7 дней по версиям техники."""
+    cutoff = (
+        datetime.now(timezone.utc) - timedelta(days=7)
+    ).strftime(ISO_FORMAT)
+    scoped = (
+        " AND device_id IN (SELECT device_id FROM devices"
+        " WHERE valid_to IS NULL" + scope_cond + ")"
+    )
+    # Для карточек «Всего», «В эксплуатации» и «В ремонте» черновики не считаем.
+    scoped_ready = (
+        " AND device_id IN (SELECT device_id FROM devices"
+        " WHERE valid_to IS NULL AND IFNULL(is_draft, 0) = 0" + scope_cond + ")"
+    )
+    if kind != "drafts":
+        scoped = scoped_ready
+    if kind == "total":
+        created = database.scalar(
+            "SELECT COUNT(*) FROM (SELECT device_id,"
+            " MIN(valid_from) AS first_at FROM devices_data WHERE 1 = 1"
+            + scoped +
+            " GROUP BY device_id) WHERE first_at >= ?",
+            (*scope_params, cutoff), default=0,
+        )
+        removed = database.scalar(
+            "SELECT COUNT(*) FROM (SELECT device_id, MAX(row_id) AS rid"
+            " FROM devices_data WHERE 1 = 1" + scoped +
+            " GROUP BY device_id) x"
+            " JOIN devices_data d ON d.row_id = x.rid"
+            " WHERE d.valid_to IS NOT NULL AND d.valid_to >= ?",
+            (*scope_params, cutoff), default=0,
+        )
+        return int(created or 0) - int(removed or 0)
+    if kind == "drafts":
+        field, extra = "is_draft = 1", ()
+    else:
+        field, extra = "status = ?", (kind,)
+    entered = database.scalar(
+        "SELECT COUNT(*) FROM devices_data WHERE valid_from >= ? AND " + field
+        + scoped, (cutoff, *extra, *scope_params), default=0,
+    )
+    left = database.scalar(
+        "SELECT COUNT(*) FROM devices_data WHERE valid_to IS NOT NULL"
+        " AND valid_to >= ? AND " + field + scoped,
+        (cutoff, *extra, *scope_params), default=0,
+    )
+    return int(entered or 0) - int(left or 0)
+
+
+def _overview_filtered(rows: list[dict], status: str, sort: str,
+                       order: str) -> list[dict]:
+    """Фильтр и сортировка таблицы оборудования обзора."""
+    items = rows
+    if status == "draft":
+        items = [row for row in items if int(row.get("is_draft") or 0)]
+    elif status:
+        items = [
+            row for row in items if str(row.get("status") or "") == status
+        ]
+    keys = {key for key, _label in OVERVIEW_COLUMNS}
+    key = sort if sort in keys else "inventory_no"
+    if key == "status":
+        key = "status_label"
+    return sorted(
+        items,
+        key=lambda row: str(row.get(key) or "").lower(),
+        reverse=order == "desc",
+    )
+
+
+def _overview_url(sort: str, order: str, status: str, page: int = 1) -> str:
+    """Ссылка на обзор с текущими сортировкой, фильтром и страницей."""
+    query: dict[str, str] = {}
+    if sort and sort != "inventory_no":
+        query["sort"] = sort
+    if order == "desc":
+        query["order"] = "desc"
+    if status:
+        query["status"] = status
+    if page > 1:
+        query["page"] = str(page)
+    return "/overview" + ("?" + urlencode(query) if query else "")
+
+
+def _overview_page_numbers(current: int, total: int) -> list[int | None]:
+    """Номера страниц для пейджера: края, текущая и соседние."""
+    if total <= 7:
+        return list(range(1, total + 1))
+    pages = sorted({1, total, current - 1, current, current + 1})
+    pages = [page for page in pages if 1 <= page <= total]
+    result: list[int | None] = []
+    previous = 0
+    for page in pages:
+        if previous and page - previous > 1:
+            result.append(None)
+        result.append(page)
+        previous = page
+    return result
+
+
+def _overview_actions(theme: str, account: dict) -> str:
+    """Кнопки заголовка обзора: переключатель темы и добавление."""
+    def pill(value: str, icon_name: str, title: str) -> str:
+        css = "active" if theme == value else ""
+        return (
+            f"<a class='{css}' title='{title}' "
+            f"href='/theme?theme={value}&next=%2Foverview'>"
+            f"{icon(icon_name, 16)}</a>"
+        )
+    actions = (
+        "<span class='theme-pill'>"
+        + pill("light", "sun", "Светлая тема")
+        + pill("dark", "moon", "Тёмная тема")
+        + "</span>"
+    )
+    if can_edit(account):
+        actions += (
+            f"<a class='btn btn-primary' href='/entity/computers/new/form'>"
+            f"{icon('plus', 16)}Добавить устройство</a>"
+        )
+    return actions
+
+
+def _overview_chart(rows: list[dict]) -> str:
+    """Панель «Распределение техники»: кольцевая диаграмма и легенда."""
+    total = len(rows)
+    counts: dict[str, int] = {}
+    for row in rows:
+        kind = str(row.get("device_type") or "")
+        counts[kind] = counts.get(kind, 0) + 1
+    groups = [(label, counts.get(code, 0)) for code, label in OVERVIEW_GROUPS]
+    others = total - sum(count for _label, count in groups)
+    groups.append(("Прочее", max(0, others)))
+    circumference = 2 * 3.141592653589793 * 54
+    parts = [
+        "<circle cx='75' cy='75' r='54' fill='none' "
+        "stroke='var(--surface2)' stroke-width='16'/>"
+    ]
+    offset = 0.0
+    for index, (_label, count) in enumerate(groups):
+        if count <= 0 or total <= 0:
+            continue
+        length = circumference * count / total
+        parts.append(
+            "<circle cx='75' cy='75' r='54' fill='none' "
+            f"stroke='{OVERVIEW_CHART_COLORS[index]}' stroke-width='16' "
+            f"stroke-dasharray='{length:.2f} {circumference - length:.2f}' "
+            f"stroke-dashoffset='{-offset:.2f}' "
+            "transform='rotate(-90 75 75)'/>"
+        )
+        offset += length
+    svg = (
+        "<svg viewBox='0 0 150 150' width='150' height='150' role='img' "
+        "aria-label='Распределение техники'>" + "".join(parts) +
+        f"<text x='75' y='72' text-anchor='middle' font-size='22' "
+        f"font-weight='700' fill='var(--text)'>{total}</text>"
+        "<text x='75' y='90' text-anchor='middle' font-size='10' "
+        "fill='var(--muted)'>ед. техники</text></svg>"
+    )
+    legend = []
+    for index, (label, count) in enumerate(groups):
+        share = round(count * 100 / total) if total else 0
+        legend.append(
+            "<div class='row'>"
+            f"<span class='dot c{index}'></span>"
+            f"<span class='name'>{esc(label)}</span>"
+            f"<span class='val'>{count} ({share}%)</span></div>"
+        )
+    return (
+        "<div class='panel'><div class='title'>Распределение техники</div>"
+        f"<div class='ov-chart'>{svg}"
+        f"<div class='ov-legend'>{''.join(legend)}</div></div>"
+        "<div class='ov-all'><a class='btn' href='/entity/computers'>"
+        f"Все категории {icon('right', 14)}</a></div></div>"
+    )
+
+
+def _overview_change_title(row: dict, details: dict) -> tuple[str, str, str]:
+    """Текст, иконка и тон строки журнала для «Последних изменений»."""
+    table = str(row.get("table_name") or "")
+    action = str(row.get("action") or "")
+    fields = list(details.keys()) if isinstance(details, dict) else []
+    # Черновик мог быть создан или обновлён: подпись важнее действия.
+    if "is_draft" in fields:
+        value = details.get("is_draft")
+        new = (
+            value[1]
+            if isinstance(value, (list, tuple)) and len(value) > 1
+            else value
+        )
+        if str(new) in ("1", "True", "true"):
+            return "Сохранён черновик", "note", "blue"
+        if action != "CREATE":
+            return "Запись сохранена", "note", "green"
+    if action == "CREATE":
+        if table in ("devices", "devices_data"):
+            return "Добавлено устройство", "computer", "green"
+        if table in ("workplaces", "workplaces_data"):
+            return "Добавлено рабочее место", "workplace", "green"
+        if table in ("users", "users_data"):
+            return "Добавлен пользователь", "user", "green"
+        return "Создано", "plus", "blue"
+    if action == "DELETE":
+        return "Удалено", "edit", "orange"
+    for field in fields:
+        if field == "status":
+            return "Изменён статус", "edit", "orange"
+        if field in OVERVIEW_FIELD_ACTIONS:
+            title = OVERVIEW_FIELD_ACTIONS[field]
+            name = "user" if "ответствен" in title else "edit"
+            return title, name, "green"
+    return "Изменено", "edit", "orange" if fields else "blue"
+
+
+def _overview_body(database, account: dict, theme: str = "dark",
+                   sort: str = "inventory_no", order: str = "asc",
+                   status: str = "", page: int = 1) -> str:
+    """Тело страницы «Обзор»: карточки, учёт оборудования, диаграмма."""
+    scope = department_scope(account)
+    cond, cond_params = scope_sql(database, "devices", scope)
+    rows = _overview_rows(database, account)
+    total = len(rows)
+    active = sum(1 for row in rows if str(row.get("status")) == "active")
+    repair = sum(1 for row in rows if str(row.get("status")) == "repair")
+    drafts = int(database.scalar(
+        "SELECT COUNT(*) FROM devices WHERE valid_to IS NULL"
+        " AND IFNULL(is_draft, 0) = 1" + cond,
+        cond_params, default=0,
+    ) or 0)
+    cards = (
+        ("Всего устройств", total, "computer", "blue",
+         _overview_delta(database, "total", cond, cond_params)),
+        ("В эксплуатации", active, "check", "green",
+         _overview_delta(database, "active", cond, cond_params)),
+        ("В ремонте", repair, "wrench", "orange",
+         _overview_delta(database, "repair", cond, cond_params)),
+        ("Черновики", drafts, "note", "violet",
+         _overview_delta(database, "drafts", cond, cond_params)),
+    )
+    card_html = ""
+    for title, value, icon_name, tone, delta in cards:
+        note_tone = "ok" if delta > 0 else "warn" if delta < 0 else ""
+        card_html += (
+            "<div class='ov-card'>"
+            f"<div><div class='t'>{esc(title)}</div>"
+            f"<div class='v'>{value}</div>"
+            f"<div class='n {note_tone}'>{esc(_delta_text(delta))}</div></div>"
+            f"<span class='badge {tone}'>{icon(icon_name, 22)}</span></div>"
+        )
+
+    filtered = _overview_filtered(rows, status, sort, order)
+    pages = max(
+        1,
+        (len(filtered) + OVERVIEW_PAGE_SIZE - 1) // OVERVIEW_PAGE_SIZE,
+    )
+    page = min(max(1, int(page or 1)), pages)
+    start = (page - 1) * OVERVIEW_PAGE_SIZE
+    page_rows = filtered[start:start + OVERVIEW_PAGE_SIZE]
+
+    heads = []
+    for key, label in OVERVIEW_COLUMNS:
+        css = ""
+        marker = ""
+        next_order = "asc"
+        if key == sort:
+            css = " class='sorted'"
+            marker = " ↑" if order != "desc" else " ↓"
+            next_order = "desc" if order != "desc" else "asc"
+        href = _overview_url(key, next_order, status, 1)
+        heads.append(
+            f"<th{css}><a href='{esc(href)}'>{esc(label)}{marker}</a></th>"
+        )
+    if page_rows:
+        body_rows = []
+        for row in page_rows:
+            kind = str(row.get("device_type") or "")
+            icon_name = (
+                "computer" if kind in ("pc", "laptop", "monitor") else "device"
+            )
+            tone = str(row.get("status_tone") or "muted")
+            body_rows.append(
+                "<tr>"
+                f"<td>{esc(row.get('inventory_no') or '')}</td>"
+                f"<td><span class='dev'>{icon(icon_name, 16)}"
+                f"{esc(row.get('device') or '—')}</span></td>"
+                f"<td>{esc(row.get('owner') or '—')}</td>"
+                f"<td>{esc(row.get('workplace') or '—')}</td>"
+                f"<td><span class='chip {tone}'>"
+                f"{esc(row.get('status_label') or '')}</span></td>"
+                f"<td>{esc(_short_time(row.get('changed_at')))}</td></tr>"
+            )
+        rows_html = "".join(body_rows)
+    else:
+        rows_html = "<tr><td colspan='6' class='dim'>Записей нет.</td></tr>"
+
+    pager = ["<div class='ov-pager'>"]
+    if filtered:
+        pager.append(
+            f"<span class='grow'>Показано {start + 1}–"
+            f"{start + len(page_rows)} из {len(filtered)}</span>"
+        )
+    else:
+        pager.append("<span class='grow'>Записей нет</span>")
+    prev_href = (
+        _overview_url(sort, order, status, page - 1) if page > 1 else "#"
+    )
+    prev_css = "disabled" if page <= 1 else ""
+    pager.append(
+        f"<a class='{prev_css}' href='{esc(prev_href)}' "
+        f"title='Предыдущая страница'>{icon('left', 14)}</a>"
+    )
+    for number in _overview_page_numbers(page, pages):
+        if number is None:
+            pager.append("<span class='pg'>…</span>")
+            continue
+        href = _overview_url(sort, order, status, number)
+        css = "cur" if number == page else ""
+        pager.append(f"<a class='{css}' href='{esc(href)}'>{number}</a>")
+    next_href = (
+        _overview_url(sort, order, status, page + 1) if page < pages else "#"
+    )
+    next_css = "disabled" if page >= pages else ""
+    pager.append(
+        f"<a class='{next_css}' href='{esc(next_href)}' "
+        f"title='Следующая страница'>{icon('right', 14)}</a></div>"
+    )
+
+    filter_names = (
+        ("", "Все устройства"),
+        ("active", "В эксплуатации"),
+        ("storage", "На складе"),
+        ("repair", "В ремонте"),
+        ("draft", "Черновики"),
+    )
+    filter_links = "".join(
+        f"<a class='{'active' if status == value else ''}' "
+        f"href='{esc(_overview_url(sort, order, value, 1))}'>"
+        f"{esc(label)}</a>"
+        for value, label in filter_names
+    )
+    export_query = {"sort": sort, "order": order}
+    if status:
+        export_query["status"] = status
+    export_href = "/overview/export?" + urlencode(export_query)
+    tools = (
+        "<div class='tools'>"
+        f"<details class='ov-menu'><summary class='btn'>"
+        f"{icon('filter', 14)}Фильтры</summary>"
+        f"<div class='ov-menu-body'>{filter_links}</div></details>"
+        f"<a class='btn' href='{esc(export_href)}'>"
+        f"{icon('download', 14)}Экспорт</a>"
+        f"<details class='ov-menu'><summary class='btn' "
+        f"title='Другие действия'>{icon('dots', 16)}</summary>"
+        "<div class='ov-menu-body'>"
+        "<a href='/overview'>Обновить</a>"
+        "<a href='/entity/computers'>Открыть «Компьютеры»</a>"
+        "<a href='/audit'>Журнал изменений</a>"
+        "</div></details></div>"
+    )
+
+    kind_by_inv = {
+        str(row.get("inventory_no") or ""): str(row.get("device_type") or "")
+        for row in rows
+    }
+    changes = database.query(
+        "SELECT changed_at, changed_by, table_name, business_key, action,"
+        " details FROM audit_log ORDER BY id DESC LIMIT 5"
+    )
+    change_html = []
+    for row in changes:
+        item = dict(row)
+        details: dict = {}
+        if item.get("details"):
+            try:
+                parsed = json.loads(str(item["details"]))
+                if isinstance(parsed, dict):
+                    details = parsed
+            except ValueError:
+                details = {}
+        title, icon_name, tone = _overview_change_title(item, details)
+        key = str(item.get("business_key") or "")
+        table = str(item.get("table_name") or "")
+        label = OVERVIEW_TABLES.get(table, table)
+        if table in ("devices", "devices_data"):
+            label = OVERVIEW_SECTIONS.get(
+                kind_by_inv.get(key, ""), "Оборудование"
+            )
+            if title == "Сохранён черновик":
+                label = "Черновики"
+        heading = f"{title} — {key}" if key else title
+        change_html.append(
+            "<div class='change'>"
+            f"<span class='badge {tone}'>{icon(icon_name, 16)}</span>"
+            f"<div class='txt'><b title='{esc(item.get('changed_by') or '')}'>"
+            f"{esc(heading)}</b><span>{esc(label)}</span></div>"
+            f"<span class='when'>"
+            f"{esc(_short_time(item.get('changed_at')))}</span></div>"
+        )
+    changes_block = "".join(change_html) or (
+        "<p class='muted'>Изменений пока нет.</p>"
+    )
+
+    table_panel = (
+        "<div class='panel'>"
+        f"<div class='ov-panel-head'>"
+        f"<div class='title'>Учёт оборудования</div>{tools}</div>"
+        "<div class='table-wrap'><table class='ov-table'><thead><tr>"
+        + "".join(heads)
+        + "</tr></thead><tbody>" + rows_html + "</tbody></table></div>"
+        + "".join(pager) + "</div>"
+    )
+    bottom = (
+        "<div class='ov-bottom'>"
+        + _overview_chart(rows)
+        + "<div class='panel ov-changes'>"
+        "<div class='ov-panel-head'>"
+        "<div class='title'>Последние изменения</div>"
+        "<div class='tools'><a href='/audit'>Все изменения →</a></div></div>"
+        + changes_block
+        + "</div></div>"
+    )
+    return f"<div class='ov-cards'>{card_html}</div>{table_panel}{bottom}"
+
+
+def _draft_rows(database, account: dict) -> list[dict]:
+    """Черновики всех разделов с учётом видимости подразделения."""
+    scope = department_scope(account)
+    items: list[dict] = []
+    cond, params = scope_sql(database, "computers", scope)
+    for row in database.query(
+        "SELECT device_type, inventory_no,"
+        " COALESCE(NULLIF(TRIM(model), ''), NULLIF(TRIM(name), ''), '')"
+        "   AS title, status, valid_from AS changed_at"
+        " FROM devices WHERE valid_to IS NULL AND IFNULL(is_draft, 0) = 1"
+        + cond,
+        params,
+    ):
+        entity, section = DEVICE_DRAFTS.get(
+            str(row["device_type"] or ""), ("computers", "Компьютеры")
+        )
+        items.append({
+            "entity": entity, "section": section,
+            "key": str(row["inventory_no"] or ""),
+            "title": str(row["title"] or "—"),
+            "status": str(row["status"] or ""),
+            "changed_at": str(row["changed_at"] or ""),
+        })
+    cond, params = scope_sql(database, "workplaces", scope)
+    for row in database.query(
+        "SELECT code, location, status, valid_from AS changed_at"
+        " FROM workplaces WHERE valid_to IS NULL"
+        " AND IFNULL(is_draft, 0) = 1" + cond,
+        params,
+    ):
+        items.append({
+            "entity": "workplaces", "section": "Рабочие места",
+            "key": str(row["code"] or ""),
+            "title": str(row["location"] or "—"),
+            "status": str(row["status"] or ""),
+            "changed_at": str(row["changed_at"] or ""),
+        })
+    cond, params = scope_sql(database, "users", scope)
+    for row in database.query(
+        "SELECT login, fio, status, valid_from AS changed_at"
+        " FROM users WHERE valid_to IS NULL"
+        " AND IFNULL(is_draft, 0) = 1" + cond,
+        params,
+    ):
+        items.append({
+            "entity": "users", "section": "Пользователи",
+            "key": str(row["login"] or ""),
+            "title": str(row["fio"] or "—"),
+            "status": str(row["status"] or ""),
+            "changed_at": str(row["changed_at"] or ""),
+        })
+    items.sort(key=lambda item: item["changed_at"], reverse=True)
+    return items
+
+
+def _drafts_body(database, account: dict) -> str:
+    """Список черновиков: открыть карточку и дописать запись."""
+    items = _draft_rows(database, account)
+    rows = []
+    for item in items:
+        entity = str(item["entity"])
+        key = str(item["key"])
+        status = str(item.get("status") or "")
+        rows.append([
+            esc(item.get("section") or ""),
+            f"<a href='/entity/{esc(entity)}/{esc(key)}'>{esc(key)}</a>",
+            esc(item.get("title") or "—"),
+            esc(STATUS_LABELS.get(status, status)),
+            esc(_short_time(item.get("changed_at"))),
+        ])
+    note = (
+        "<div class='panel'><p class='muted'>Неполные записи хранятся "
+        "отдельно и не попадают в свои разделы. Откройте черновик, "
+        "заполните поля и нажмите «Сохранить» — запись перейдёт в свой "
+        "раздел. Кнопка «Сохранить черновик» оставляет запись здесь."
+        "</p></div>"
+    )
+    return note + render_table(Table(
+        ["Раздел", "Номер", "Название", "Статус", "Изменено"], rows,
+        foot=f"Черновиков: {len(rows)}", empty="Черновиков нет.",
+    ))
+
+
+def _format_details(raw) -> str:
+    """Изменения из журнала: «поле: было → стало» вместо сырого JSON."""
+    text = "" if raw is None else str(raw).strip()
+    if not text:
+        return ""
+    try:
+        parsed = json.loads(text)
+    except ValueError:
+        return text
+    if not isinstance(parsed, dict):
+        return text
+    parts = []
+    for name, value in parsed.items():
+        if isinstance(value, (list, tuple)) and len(value) >= 2:
+            old, new = value[0], value[1]
+        else:
+            old, new = None, value
+        old_text = "" if old is None else str(old)
+        new_text = "" if new is None else str(new)
+        parts.append(f"{name}: {old_text} → {new_text}")
+    return "; ".join(parts)
 
 
 def _login_or_none(request: Request):
@@ -599,7 +1288,9 @@ def create_app(path: str | None = None,
         if current_account(request) is not None:
             return RedirectResponse("/search", status_code=303)
         nonce = str(getattr(request.state, "nonce", "") or "")
-        return HTMLResponse(login_layout(_login_body(next_url=next), nonce))
+        return HTMLResponse(login_layout(
+            _login_body(next_url=next), nonce, theme=_theme_of(request)
+        ))
 
     @application.post("/login")
     async def login(request: Request):
@@ -617,7 +1308,8 @@ def create_app(path: str | None = None,
             nonce = str(getattr(request.state, "nonce", "") or "")
             return HTMLResponse(
                 login_layout(_login_body("Неверный логин или пароль.",
-                                        next_url), nonce),
+                                        next_url), nonce,
+                             theme=_theme_of(request)),
                 status_code=401,
             )
         token, _session = sessions.create(
@@ -625,7 +1317,7 @@ def create_app(path: str | None = None,
             str(account.get("role") or "viewer"),
         )
         flags = auth.password_state(account)
-        target = next_url if next_url.startswith("/") else "/search"
+        target = next_url if next_url.startswith("/") else "/overview"
         if flags["must_change_password"] or flags["password_expired"]:
             target = "/password"
         response = RedirectResponse(target, status_code=303)
@@ -642,7 +1334,9 @@ def create_app(path: str | None = None,
     def forgot_form(request: Request):
         """Страница сброса забытого пароля по ключевому слову."""
         nonce = str(getattr(request.state, "nonce", "") or "")
-        return HTMLResponse(login_layout(_forgot_body(), nonce))
+        return HTMLResponse(login_layout(
+            _forgot_body(), nonce, theme=_theme_of(request)
+        ))
 
     @application.post("/forgot-password")
     async def forgot_save(request: Request):
@@ -666,11 +1360,13 @@ def create_app(path: str | None = None,
                 error = str(exc)
         if error:
             return HTMLResponse(
-                login_layout(_forgot_body(error, login_text), nonce),
+                login_layout(_forgot_body(error, login_text), nonce,
+                             theme=_theme_of(request)),
                 status_code=400,
             )
         return HTMLResponse(login_layout(
-            _login_body("Пароль сброшен. Войдите с новым паролем."), nonce
+            _login_body("Пароль сброшен. Войдите с новым паролем."), nonce,
+            theme=_theme_of(request),
         ))
 
     @application.post("/keyword")
@@ -753,7 +1449,78 @@ def create_app(path: str | None = None,
     def root(request: Request):
         if current_account(request) is None:
             return RedirectResponse("/login", status_code=303)
-        return RedirectResponse("/search", status_code=303)
+        return RedirectResponse("/overview", status_code=303)
+
+    @application.get("/theme")
+    def theme_toggle(request: Request, next: str = "/overview",
+                     theme: str = ""):
+        """Переключает светлую и тёмную тему: выбор хранится в cookie."""
+        current = _theme_of(request)
+        target = next if next.startswith("/") and not next.startswith("//") else "/overview"
+        if theme in ("light", "dark"):
+            chosen = theme
+        else:
+            chosen = "dark" if current == "light" else "light"
+        response = RedirectResponse(target, status_code=303)
+        response.set_cookie(
+            "cmdb_theme", chosen,
+            max_age=365 * 24 * 3600, samesite="lax", path="/",
+        )
+        return response
+
+    # ------------------------------------------------------------------ #
+    #  Обзор
+    # ------------------------------------------------------------------ #
+    @application.get("/overview", response_class=HTMLResponse)
+    def overview_page(request: Request, sort: str = "inventory_no",
+                      order: str = "asc", status: str = "", page: int = 1):
+        account = _login_or_none(request)
+        if account is None:
+            return _login_redirect()
+        theme = _theme_of(request)
+        return _page(
+            request, account, "Обзор инфраструктуры",
+            _overview_body(database, account, theme, sort, order, status, page),
+            "/overview", "Сводка IT-активов",
+            actions=_overview_actions(theme, account),
+        )
+
+    @application.get("/overview/export")
+    def overview_export(request: Request, sort: str = "inventory_no",
+                        order: str = "asc", status: str = ""):
+        """Выгрузка списка оборудования из обзора в CSV."""
+        account = _login_or_none(request)
+        if account is None:
+            return _login_redirect()
+        rows = _overview_filtered(
+            _overview_rows(database, account), status, sort, order
+        )
+        buffer = io.StringIO()
+        writer = csv.writer(buffer, delimiter=";")
+        writer.writerow([
+            "Инв. номер", "Вид техники", "Устройство", "Ответственный",
+            "Рабочее место", "Статус", "Последнее изменение",
+        ])
+        for row in rows:
+            kind = str(row.get("device_type") or "")
+            writer.writerow([
+                row.get("inventory_no") or "",
+                OVERVIEW_SECTIONS.get(kind, kind),
+                row.get("device") or "",
+                row.get("owner") or "",
+                row.get("workplace") or "",
+                row.get("status_label") or "",
+                _short_time(row.get("changed_at")),
+            ])
+        name = (
+            "overview_devices_"
+            f"{datetime.now().strftime('%Y%m%d_%H%M%S')}.csv"
+        )
+        return Response(
+            "\ufeff" + buffer.getvalue(),
+            media_type="text/csv; charset=utf-8",
+            headers={"Content-Disposition": f"attachment; filename={name}"},
+        )
 
     # ------------------------------------------------------------------ #
     #  Поиск
@@ -792,6 +1559,20 @@ def create_app(path: str | None = None,
         )
         return _page(request, account, "Поиск", body, "/search",
                      "Ищет по технике, пользователям и рабочим местам.")
+
+    # ------------------------------------------------------------------ #
+    #  Черновики
+    # ------------------------------------------------------------------ #
+    @application.get("/drafts", response_class=HTMLResponse)
+    def drafts_page(request: Request):
+        account = _login_or_none(request)
+        if account is None:
+            return _login_redirect()
+        return _page(
+            request, account, "Черновики",
+            _drafts_body(database, account), "/drafts",
+            "Неполные записи, сохранённые отдельно от своих разделов.",
+        )
 
     # ------------------------------------------------------------------ #
     #  Списки сущностей
@@ -1424,6 +2205,7 @@ def create_app(path: str | None = None,
                     + "<p class='actions'><a class='btn btn-ghost' "
                     "href='/inventory'>К инвентаризации</a></p>",
                     nonce=str(getattr(request.state, "nonce", "") or ""),
+                    theme=_theme_of(request),
                 ),
                 status_code=404,
             )
@@ -2377,7 +3159,7 @@ def create_app(path: str | None = None,
                 esc(row["action"]),
                 esc(row["table_name"]),
                 esc(row["business_key"]),
-                esc(row["details"]),
+                esc(_format_details(row["details"])),
             ]
             for row in database.query(sql, tuple(params))
         ]
@@ -2908,7 +3690,7 @@ def create_app(path: str | None = None,
                    + "</p>")
             + card("Запуск и остановка",
                    "<p>Сервер запускает и останавливает только программа: "
-                   "«Файл → Веб-сервер…». Там же запуск на другом "
+                   "пункт меню «Веб-сервер…». Там же запуск на другом "
                    "компьютере и кнопка «Открыть в браузере».</p>"
                    "<p class='muted'>Из браузера остановить сервер нельзя: "
                    "все управление — из программы.</p>")
@@ -2927,7 +3709,8 @@ def create_app(path: str | None = None,
         condition, params = scope_sql(database, "computers", department_scope(account))
         rows = [
             dict(row) for row in database.query(
-                "SELECT * FROM devices WHERE valid_to IS NULL" + condition
+                "SELECT * FROM devices WHERE valid_to IS NULL"
+                " AND IFNULL(is_draft, 0) = 0" + condition
                 + " ORDER BY inventory_no", tuple(params))
         ]
         return JSONResponse({"items": rows, "count": len(rows)})
@@ -3031,7 +3814,7 @@ def _search(database, account: dict, text: str) -> list[dict]:
     device_sql = (
         "SELECT inventory_no, device_type, model, name, owner, cabinet,"
         " serial_no, former_owner, mac FROM devices WHERE valid_to IS NULL"
-        + condition
+        " AND IFNULL(is_draft, 0) = 0" + condition
     )
     device_params: list = list(params)
     if like is not None:
@@ -3061,7 +3844,7 @@ def _search(database, account: dict, text: str) -> list[dict]:
                                            department_scope(account))
     user_sql = (
         "SELECT login, fio, position, department, cabinet FROM users"
-        " WHERE valid_to IS NULL" + user_condition
+        " WHERE valid_to IS NULL AND IFNULL(is_draft, 0) = 0" + user_condition
     )
     user_query_params: list = list(user_params)
     if like is not None:
@@ -3085,7 +3868,7 @@ def _search(database, account: dict, text: str) -> list[dict]:
         })
     workplace_sql = (
         "SELECT code, location, user_login FROM workplaces"
-        " WHERE valid_to IS NULL"
+        " WHERE valid_to IS NULL AND IFNULL(is_draft, 0) = 0"
     )
     workplace_params: list = []
     if like is not None:
@@ -3110,7 +3893,10 @@ def _search(database, account: dict, text: str) -> list[dict]:
 def _entity_rows(database, account: dict, entity: str,
                  values: dict[str, str]) -> list[dict]:
     """Строки списка: фильтр по каждому заполненному полю."""
-    sql = f"SELECT * FROM {forms.view_name(entity)} WHERE valid_to IS NULL"
+    sql = (
+        f"SELECT * FROM {forms.view_name(entity)} WHERE valid_to IS NULL"
+        " AND IFNULL(is_draft, 0) = 0"
+    )
     params: list = []
     condition, scope_params = scope_sql(database, entity,
                                         department_scope(account))

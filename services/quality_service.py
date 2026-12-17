@@ -59,6 +59,7 @@ class QualityService:
         for table, label in LABELS.items():
             rows = self.db.query(
                 f"SELECT inventory_no FROM {table} WHERE valid_to IS NULL"
+                " AND IFNULL(is_draft, 0) = 0"
                 " AND (serial_no IS NULL OR TRIM(serial_no) = '')"
                 " ORDER BY inventory_no LIMIT ?",
                 (int(limit),),
@@ -81,6 +82,7 @@ class QualityService:
                 "SELECT serial_no, COUNT(*) AS total,"
                 " GROUP_CONCAT(inventory_no, ', ') AS numbers"
                 f" FROM {table} WHERE valid_to IS NULL"
+                " AND IFNULL(is_draft, 0) = 0"
                 " AND serial_no IS NOT NULL AND TRIM(serial_no) <> ''"
                 " GROUP BY serial_no HAVING COUNT(*) > 1"
                 " ORDER BY total DESC LIMIT ?",
@@ -102,6 +104,7 @@ class QualityService:
         for table, equipment_type in EQUIPMENT_TABLES.items():
             rows = self.db.query(
                 f"SELECT x.inventory_no FROM {table} x WHERE x.valid_to IS NULL"
+                " AND IFNULL(x.is_draft, 0) = 0"
                 " AND NOT EXISTS (SELECT 1 FROM workplace_equipment e"
                 "   WHERE e.equipment_type = ? AND e.equipment_no = x.inventory_no"
                 "   AND e.valid_to IS NULL)"
@@ -122,6 +125,7 @@ class QualityService:
     def _workplaces_without_user(self, limit: int) -> list[dict]:
         rows = self.db.query(
             "SELECT code FROM workplaces WHERE valid_to IS NULL"
+            " AND IFNULL(is_draft, 0) = 0"
             " AND (user_login IS NULL OR TRIM(user_login) = '')"
             " ORDER BY code LIMIT ?",
             (int(limit),),
@@ -139,6 +143,7 @@ class QualityService:
     def _users_without_equipment(self, limit: int) -> list[dict]:
         rows = self.db.query(
             "SELECT login FROM users u WHERE u.valid_to IS NULL"
+            " AND IFNULL(u.is_draft, 0) = 0"
             " AND NOT EXISTS (SELECT 1 FROM user_equipment ue"
             "   WHERE ue.user_login = u.login AND ue.valid_to IS NULL)"
             " ORDER BY login LIMIT ?",
@@ -159,6 +164,7 @@ class QualityService:
         for table in DATED_TABLES:
             rows = self.db.query(
                 f"SELECT inventory_no FROM {table} WHERE valid_to IS NULL"
+                " AND IFNULL(is_draft, 0) = 0"
                 " AND (inventory_date IS NULL OR TRIM(inventory_date) = '')"
                 " ORDER BY inventory_no LIMIT ?",
                 (int(limit),),

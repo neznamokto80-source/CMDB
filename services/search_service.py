@@ -103,7 +103,7 @@ class SearchService:
             "   WHERE e.workplace_code = w.code AND e.valid_to IS NULL) AS devices"
             " FROM workplaces w"
             " LEFT JOIN users u ON u.login = w.user_login AND u.valid_to IS NULL"
-            " WHERE w.valid_to IS NULL"
+            " WHERE w.valid_to IS NULL AND IFNULL(w.is_draft, 0) = 0"
         )
         params: list = []
         if like is not None:
@@ -130,7 +130,7 @@ class SearchService:
     def _users(self, like: str | None, limit: int) -> list[dict]:
         sql = (
             "SELECT login, fio, position, department, phone, email"
-            " FROM users WHERE valid_to IS NULL"
+            " FROM users WHERE valid_to IS NULL AND IFNULL(is_draft, 0) = 0"
         )
         params: list = []
         if like is not None:
@@ -161,7 +161,10 @@ class SearchService:
 
     def _devices(self, entity: str, label: str, fields: tuple[str, ...],
                  like: str | None, limit: int) -> list[dict]:
-        sql = f"SELECT * FROM {entity} WHERE valid_to IS NULL"
+        sql = (
+            f"SELECT * FROM {entity} WHERE valid_to IS NULL"
+            " AND IFNULL(is_draft, 0) = 0"
+        )
         params: list = []
         if like is not None:
             conditions = " OR ".join(

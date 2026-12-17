@@ -38,6 +38,7 @@ DEVICE = {
     "disk_gb": "Объём диска, ГБ",
     "os_attr_id": "Операционная система: attr_os.id",
     "ip_attr_id": "IP-адрес: attr_ip.id",
+    "mac_attr_id": "MAC-адрес: attr_mac.id",
     "serial_no_attr_id": "Серийный номер: attr_serial.id",
     "owner_attr_id": "Ответственное лицо: attr_fio.id",
     "cabinet_attr_id": "Кабинет: attr_room.id",
@@ -62,6 +63,7 @@ DEVICE = {
 
 DEVICE.update(VERSIONED)
 DEVICE["comment"] = "Свободный комментарий к записи"
+DEVICE["is_draft"] = "Черновик: 1 — запись сохранена неполной"
 
 WORKPLACE = {
     "row_id": "Номер версии записи",
@@ -74,6 +76,7 @@ WORKPLACE = {
 
 WORKPLACE.update(VERSIONED)
 WORKPLACE["comment"] = "Свободный комментарий к записи"
+WORKPLACE["is_draft"] = "Черновик: 1 — запись сохранена неполной"
 
 USER = {
     "row_id": "Номер версии записи",
@@ -92,6 +95,7 @@ USER = {
 
 USER.update(VERSIONED)
 USER["comment"] = "Свободный комментарий к записи"
+USER["is_draft"] = "Черновик: 1 — запись сохранена неполной"
 
 #: Колонки таблиц атрибутов — одинаковы у всех attr-таблиц.
 ATTR_COLUMNS = {
