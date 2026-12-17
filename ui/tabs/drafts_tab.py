@@ -23,7 +23,7 @@ from PyQt5.QtWidgets import (
 
 from services import AppServices
 from ui import style
-from ui.widgets import icons
+from ui.design import icons as design_icons
 from utils.errors import CmdbError
 from utils.timeutil import to_local_text
 from utils.validators import STATUS_LABELS
@@ -130,7 +130,7 @@ class DraftsTab(QWidget):
             for column, value in enumerate(values):
                 item = QTableWidgetItem(value)
                 if column == 0:
-                    item.setIcon(icons.icon("note"))
+                    item.setIcon(design_icons.get_icon("file-text"))
                 if column == 3:
                     item.setData(Qt.UserRole, status)
                 item.setToolTip(value)

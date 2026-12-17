@@ -74,6 +74,7 @@ def _expected_sections(window) -> list[tuple[str, object]]:
     expected: list[tuple[str, object]] = [
         ("Обзор", window.overview_tab),
         ("Поиск", window.search_tab),
+        ("Черновики", window.drafts_tab),
         ("Компьютеры", window.computers_tab),
         ("Ноутбуки", window.laptops_tab),
         ("Принтеры", window.printers_tab),
@@ -114,7 +115,7 @@ def test_start_page_and_saved_object_names(window):
         "computers_tab", "laptops_tab", "printers_tab", "monitors_tab",
         "phones_tab", "assignments_tab", "links_tab", "statuses_tab",
         "audit_tab", "quality_tab", "cartridges_tab", "inventory_tab",
-        "reports_tab", "software_tab", "settings_tab",
+        "reports_tab", "software_tab", "settings_tab", "drafts_tab",
     ):
         assert hasattr(window, name), f"нет атрибута {name}"
     assert window.topbar.logo_label.text() == "CMDB"

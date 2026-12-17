@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import logging
 import sys
+from datetime import datetime
 from pathlib import Path
 
 from PyQt5.QtCore import QProcess, QSettings, QTimer, Qt
@@ -19,7 +20,9 @@ from PyQt5.QtWidgets import (
     QActionGroup,
     QApplication,
     QDialog,
+    QFrame,
     QHBoxLayout,
+    QLabel,
     QMainWindow,
     QMessageBox,
     QPushButton,
@@ -33,6 +36,7 @@ from PyQt5.QtWidgets import (
 from gui.version import APP_NAME, app_title
 from services import AppServices
 from ui import style
+from ui.design import icons as design_icons
 from ui.design import theme as design_theme
 from ui.dialogs.access_dialog import AccessDialog
 from ui.dialogs.database_dialog import DatabaseDialog
@@ -45,6 +49,7 @@ from ui.tabs.audit_tab import AuditTab
 from ui.tabs.cartridges_tab import CartridgesTab
 from ui.tabs.computers_tab import ComputersTab
 from ui.tabs.dictionary_tab import DictionaryTab
+from ui.tabs.drafts_tab import DraftsTab
 from ui.tabs.laptops_tab import LaptopsTab
 from ui.tabs.inventory_tab import InventoryTab
 from ui.tabs.links_tab import LinksTab
@@ -170,16 +175,24 @@ class MainWindow(QMainWindow):
         root.addLayout(body, 1)
 
         # Боковая навигация: дерево разделов с иконками и сворачиванием.
-        self.nav = Sidebar(central)
+        side_container = QWidget(central)
+        side_layout = QVBoxLayout(side_container)
+        side_layout.setContentsMargins(0, 0, 0, 0)
+        side_layout.setSpacing(0)
+        self.nav = Sidebar(side_container)
         #: Номер страницы стека → пункт меню.
         self._nav_items: dict[int, QTreeWidgetItem] = {}
-        body.addWidget(self.nav)
+        side_layout.addWidget(self.nav, 1)
+        self.conn_box = self._build_connection_panel()
+        side_layout.addWidget(self.conn_box)
+        body.addWidget(side_container)
 
         self.stack = QStackedWidget(central)
         body.addWidget(self.stack, 1)
         self.setCentralWidget(central)
 
         self.overview_tab = OverviewTab(self.services, self.config, self)
+        self.drafts_tab = DraftsTab(self.services, self.config, self)
         self.workplaces_tab = WorkplacesTab(self.services, self.config, self)
         self.users_tab = UsersTab(self.services, self.config, self)
         self.computers_tab = ComputersTab(self.services, self.config, self)
@@ -240,6 +253,7 @@ class MainWindow(QMainWindow):
         # Порядок разделов — по ТЗ; существующие разделы сохранены.
         add_item("Обзор", self.overview_tab, icon_name="layout-dashboard")
         add_item("Поиск", self.search_tab, icon_name="search")
+        add_item("Черновики", self.drafts_tab, icon_name="file-text")
         computers_item = add_item(
             "Компьютеры", self.computers_tab, icon_name="monitor"
         )
@@ -289,6 +303,8 @@ class MainWindow(QMainWindow):
 
         self.overview_tab.openRequested.connect(self.open_record)
         self.overview_tab.quickActionRequested.connect(self._run_quick_action)
+        self.drafts_tab.openRequested.connect(self.open_record)
+        self.drafts_tab.recordsChanged.connect(self._on_records_changed)
 
         # Правка справочника меняет подписи и списки статусов во всех разделах.
         self.statuses_tab.recordsChanged.connect(self._on_statuses_changed)
@@ -298,6 +314,64 @@ class MainWindow(QMainWindow):
         self.cartridges_tab.recordsChanged.connect(self._on_values_changed)
         for tab in self.dictionary_tabs:
             tab.recordsChanged.connect(self._on_values_changed)
+
+    def _build_connection_panel(self) -> QWidget:
+        """Карточка подключения в левом нижнем углу: база и синхронизация."""
+        box = QWidget(self)
+        box.setObjectName("conn_box")
+        box_layout = QVBoxLayout(box)
+        box_layout.setContentsMargins(10, 8, 10, 10)
+        box_layout.setSpacing(0)
+
+        panel = QFrame(box)
+        panel.setObjectName("conn_panel")
+        layout = QVBoxLayout(panel)
+        layout.setContentsMargins(12, 10, 12, 10)
+        layout.setSpacing(10)
+
+        db_row = QHBoxLayout()
+        db_row.setSpacing(8)
+        self.conn_dot = QLabel(panel)
+        self.conn_dot.setObjectName("conn_dot")
+        self.conn_dot.setFixedSize(10, 10)
+        db_row.addWidget(self.conn_dot, 0, Qt.AlignTop)
+        db_text = QVBoxLayout()
+        db_text.setSpacing(1)
+        db_caption = QLabel("База данных", panel)
+        db_caption.setObjectName("conn_caption")
+        self.conn_db_value = QLabel("Подключено", panel)
+        self.conn_db_value.setObjectName("conn_value")
+        db_text.addWidget(db_caption)
+        db_text.addWidget(self.conn_db_value)
+        db_row.addLayout(db_text, 1)
+        layout.addLayout(db_row)
+
+        sync_row = QHBoxLayout()
+        sync_row.setSpacing(8)
+        self.conn_sync_icon = QLabel(panel)
+        self.conn_sync_icon.setFixedSize(16, 16)
+        self.conn_sync_icon.setPixmap(design_icons.icon_pixmap("refresh-cw", 16))
+        sync_row.addWidget(self.conn_sync_icon, 0, Qt.AlignTop)
+        sync_text = QVBoxLayout()
+        sync_text.setSpacing(1)
+        sync_caption = QLabel("Синхронизация", panel)
+        sync_caption.setObjectName("conn_caption")
+        self.conn_sync_value = QLabel("Сегодня, —", panel)
+        self.conn_sync_value.setObjectName("conn_value")
+        sync_text.addWidget(sync_caption)
+        sync_text.addWidget(self.conn_sync_value)
+        sync_row.addLayout(sync_text, 1)
+        layout.addLayout(sync_row)
+        box_layout.addWidget(panel)
+        return box
+
+    def _update_connection_panel(self) -> None:
+        """Показывает время последнего обновления данных."""
+        if hasattr(self, "conn_sync_value"):
+            moment = datetime.now().strftime("%H:%M")
+            self.conn_sync_value.setText(f"Сегодня, {moment}")
+        if hasattr(self, "conn_db_value"):
+            self.conn_db_value.setToolTip(str(self.services.database.path))
 
     def _build_menu(self) -> None:
         menu_bar = self.menuBar()
@@ -479,6 +553,8 @@ class MainWindow(QMainWindow):
         self.nav.set_collapsed(collapsed)
         if hasattr(self, "topbar"):
             self.topbar.set_sidebar_collapsed(collapsed)
+        if hasattr(self, "conn_box"):
+            self.conn_box.setVisible(not collapsed)
 
     def toggle_sidebar(self) -> None:
         """Кнопка в верхней панели: свернуть или развернуть меню."""
@@ -507,6 +583,51 @@ class MainWindow(QMainWindow):
             "add_workplace": self.workplaces_tab,
         }
         tab = mapping.get(str(action))
+        if tab is None:
+            return
+        self.show_section(tab)
+        tab.open_create()
+
+    def _open_overview_section(self, name: str) -> None:
+        """Открывает раздел по имени из обзора (совместимость с 3.12)."""
+        mapping = {
+            "computers": self.computers_tab,
+            "laptops": self.laptops_tab,
+            "printers": self.printers_tab,
+            "monitors": self.monitors_tab,
+            "phones": self.phones_tab,
+            "workplaces": self.workplaces_tab,
+            "users": self.users_tab,
+            "audit": self.audit_tab,
+            "quality": self.quality_tab,
+            "reports": self.reports_tab,
+            "drafts": self.drafts_tab,
+            "inventory": self.inventory_tab,
+            "software": self.software_tab,
+            "search": self.search_tab,
+            "settings": self.settings_tab,
+            "overview": self.overview_tab,
+        }
+        tab = mapping.get(str(name or "").strip().lower())
+        if tab is None:
+            return
+        self.show_section(tab)
+        refresh = getattr(tab, "refresh", None)
+        if callable(refresh):
+            refresh()
+
+    def _quick_add(self, entity: str) -> None:
+        """Совместимость с обзором 3.12: открыть форму добавления."""
+        mapping = {
+            "workplaces": self.workplaces_tab,
+            "users": self.users_tab,
+            "computers": self.computers_tab,
+            "laptops": self.laptops_tab,
+            "printers": self.printers_tab,
+            "monitors": self.monitors_tab,
+            "phones": self.phones_tab,
+        }
+        tab = mapping.get(str(entity or "").strip().lower())
         if tab is None:
             return
         self.show_section(tab)
@@ -612,6 +733,8 @@ class MainWindow(QMainWindow):
             tab.refresh()
         if hasattr(self, "overview_tab"):
             self.overview_tab.refresh()
+        if hasattr(self, "drafts_tab"):
+            self.drafts_tab.refresh()
         self.assignments_tab.refresh()
         self.links_tab.refresh()
         self.statuses_tab.refresh()
@@ -630,6 +753,7 @@ class MainWindow(QMainWindow):
         """Обновляет счётчики в статус-баре."""
         if not hasattr(self, "status"):
             return  # окно ещё строится: строка состояния появится позже
+        self._update_connection_panel()
         try:
             self.status.set_counts(self.services.database.stats())
         except Exception as exc:  # noqa: BLE001 - статус не должен падать
@@ -643,6 +767,8 @@ class MainWindow(QMainWindow):
             self.quality_tab.refresh()
         if hasattr(self, "overview_tab"):
             self.overview_tab.refresh()
+        if hasattr(self, "drafts_tab"):
+            self.drafts_tab.refresh()
 
     def _on_values_changed(self) -> None:
         """Переименование в справочнике значений: обновляем разделы."""
@@ -730,6 +856,11 @@ class MainWindow(QMainWindow):
         overview_role = getattr(self.overview_tab, "apply_role", None)
         if callable(overview_role):
             overview_role()
+        drafts_role = getattr(self.drafts_tab, "apply_role", None)
+        if callable(drafts_role):
+            drafts_role()
+        if hasattr(self.overview_tab, "add_button"):
+            self.overview_tab.add_button.setEnabled(editable)
         self._update_topbar_user()
         for widget in (
             self.statuses_tab,

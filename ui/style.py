@@ -12,6 +12,7 @@ from PyQt5.QtGui import QColor, QIcon
 from PyQt5.QtWidgets import QApplication, QWidget
 
 from ui.design import theme as _theme
+from ui.design import tokens as _tokens
 from utils.paths import resource_path
 
 
@@ -61,6 +62,11 @@ def warning_color() -> QColor:
 def text_color() -> QColor:
     """Основной цвет текста."""
     return _theme.color("text")
+
+
+def status_color(value: str) -> QColor:
+    """Цвет статуса записи (совместимость с делегатом и 3.12)."""
+    return QColor(_tokens.status_color_value(_theme.current_theme_id(), str(value or "")))
 
 
 def muted_color() -> QColor:
