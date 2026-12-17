@@ -16,6 +16,16 @@ from utils.diff import diff_from_json
 logger = logging.getLogger(__name__)
 
 
+#: Виды техники в единой таблице ``devices`` и их коды ``device_type``.
+DEVICE_AUDIT_TYPES = {
+    "computers": "pc",
+    "laptops": "laptop",
+    "printers": "printer",
+    "monitors": "monitor",
+    "phones": "phone",
+}
+
+
 class AuditRepository:
     """Чтение и запись журнала действий."""
 
@@ -56,7 +66,19 @@ class AuditRepository:
         """Последние записи журнала (новые сверху)."""
         sql = "SELECT * FROM audit_log WHERE 1=1"
         params: list = []
-        if table_name:
+        device_type = DEVICE_AUDIT_TYPES.get(table_name)
+        if device_type is not None:
+            # Записи всей техники пишутся под именем таблицы ``devices``,
+            # а вид техники хранится в колонке ``device_type`` таблицы
+            # ``devices``. Отбираем по реальному признаку вида, сохраняя
+            # старые записи, где table_name равен имени вида (до нормализации).
+            sql += (
+                " AND (table_name = ? OR (table_name = 'devices'"
+                " AND business_key IN (SELECT inventory_no FROM devices"
+                " WHERE device_type = ?)))"
+            )
+            params.extend([table_name, device_type])
+        elif table_name:
             sql += " AND table_name = ?"
             params.append(table_name)
         if business_key:

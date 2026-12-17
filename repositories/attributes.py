@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import logging
+from datetime import timedelta
 
 from db.attrs import (
     ATTR_EXTRA_COLUMNS,
@@ -32,9 +33,21 @@ from db.connection import Database
 from repositories.audit import AuditRepository
 from utils.errors import ValidationError
 from utils.fields import FIELDS, field_map
-from utils.timeutil import now_utc
+from utils.timeutil import ISO_FORMAT, now_utc, parse_iso
 
 logger = logging.getLogger(__name__)
+
+
+def _closing_moment(now: str, valid_from: str) -> str:
+    """valid_to для закрытия версии: max(now, valid_from + 1 микросекунда)."""
+    moment = parse_iso(now)
+    try:
+        base = parse_iso(valid_from)
+    except ValueError:
+        return moment.strftime(ISO_FORMAT)
+    if moment <= base:
+        moment = base + timedelta(microseconds=1)
+    return moment.strftime(ISO_FORMAT)
 
 __all__ = ["AttributeValueRepository"]
 
@@ -253,8 +266,8 @@ class AttributeValueRepository:
                         columns.append(column)
                         params.append(str(details.get(column) or "").strip()[:300] or None)
             cursor = conn.execute(
-                f"INSERT INTO {table}({", ".join(columns)})"
-                f" VALUES ({", ".join("?" for _ in columns)})",
+                f"INSERT INTO {table}({', '.join(columns)})"
+                f" VALUES ({', '.join('?' for _ in columns)})",
                 params,
             )
             attr_id = int(cursor.lastrowid)
@@ -281,7 +294,7 @@ class AttributeValueRepository:
 
             columns = table_columns(conn, table)
             extras = [c for c in ATTR_EXTRA_COLUMNS if c in columns]
-            select = "id, value_text" + "".join(f", {c}" for c in extras)
+            select = "id, value_text, valid_from" + "".join(f", {c}" for c in extras)
             row = conn.execute(
                 f"SELECT {select} FROM {table}"  # sql-safe: колонки из схемы
                 " WHERE id = ? AND valid_to IS NULL",
@@ -324,7 +337,7 @@ class AttributeValueRepository:
                 raise ValidationError("value", "Такое значение уже есть в справочнике")
             conn.execute(
                 f"UPDATE {table} SET valid_to = ? WHERE id = ?",
-                (moment, int(attr_id)),
+                (_closing_moment(moment, str(row["valid_from"])), int(attr_id)),
             )
             insert_columns = ["value_text", "valid_from", "created_by"]
             insert_params: list = [text, moment, user or None]
@@ -332,8 +345,8 @@ class AttributeValueRepository:
                 insert_columns.append(column)
                 insert_params.append(new_details.get(column) or None)
             cursor = conn.execute(
-                f"INSERT INTO {table}({", ".join(insert_columns)})"
-                f" VALUES ({", ".join("?" for _ in insert_columns)})",
+                f"INSERT INTO {table}({', '.join(insert_columns)})"
+                f" VALUES ({', '.join('?' for _ in insert_columns)})",
                 insert_params,
             )
             new_id = int(cursor.lastrowid)
@@ -355,7 +368,7 @@ class AttributeValueRepository:
         moment = now_utc()
         with self.db.transaction() as conn:
             row = conn.execute(
-                f"SELECT id, value_text FROM {table}"
+                f"SELECT id, value_text, valid_from FROM {table}"
                 " WHERE id = ? AND valid_to IS NULL",
                 (int(attr_id),),
             ).fetchone()
@@ -363,7 +376,7 @@ class AttributeValueRepository:
                 return False
             conn.execute(
                 f"UPDATE {table} SET valid_to = ? WHERE id = ?",
-                (moment, int(attr_id)),
+                (_closing_moment(moment, str(row["valid_from"])), int(attr_id)),
             )
             self._set_applies(conn, code, int(attr_id), [])
             AuditRepository.write(

@@ -9,14 +9,14 @@ from PyQt5.QtWidgets import (
     QHBoxLayout,
     QHeaderView,
     QLabel,
-    QMessageBox,
-    QPushButton,
     QTableView,
+    QMessageBox,
     QVBoxLayout,
     QWidget,
 )
 
 from services import AppServices
+from ui.design.widgets import Card, EmptyState, PageHeader, make_button
 from ui.models.audit_model import AuditModel
 from ui.widgets.search_widget import SearchLineEdit
 from utils.export import default_name, export_csv
@@ -48,10 +48,16 @@ class AuditTab(QWidget):
 
     def _build_ui(self) -> None:
         root = QVBoxLayout(self)
-        root.setContentsMargins(12, 12, 12, 12)
-        root.setSpacing(10)
+        root.setContentsMargins(16, 16, 16, 16)
+        root.setSpacing(12)
+
+        self.page_header = PageHeader(
+            "История изменений", "Кто, когда и что изменил", self
+        )
+        root.addWidget(self.page_header)
 
         row = QHBoxLayout()
+        row.setSpacing(8)
         self.table_combo = QComboBox(self)
         for value, label in AUDIT_TABLES:
             self.table_combo.addItem(label, value)
@@ -63,16 +69,19 @@ class AuditTab(QWidget):
         self.search.searchTriggered.connect(lambda _text: self.refresh())
         row.addWidget(self.search, 1)
 
-        refresh_button = QPushButton("Обновить")
-        refresh_button.setObjectName("secondary")
+        refresh_button = make_button("Обновить", "secondary", parent=self)
         refresh_button.clicked.connect(self.refresh)
         row.addWidget(refresh_button)
 
-        export_button = QPushButton("Экспорт CSV")
-        export_button.setObjectName("secondary")
+        export_button = make_button("Экспорт CSV", "secondary", parent=self)
         export_button.clicked.connect(self.export_csv)
         row.addWidget(export_button)
         root.addLayout(row)
+
+        table_card = Card(self)
+        table_layout = QVBoxLayout(table_card)
+        table_layout.setContentsMargins(8, 8, 8, 8)
+        table_layout.setSpacing(6)
 
         self.view = QTableView(self)
         self.proxy.setSourceModel(self.model)
@@ -85,7 +94,13 @@ class AuditTab(QWidget):
         self.view.verticalHeader().setVisible(False)
         self.view.horizontalHeader().setStretchLastSection(True)
         self.view.horizontalHeader().setSectionResizeMode(QHeaderView.Interactive)
-        root.addWidget(self.view, 1)
+        table_layout.addWidget(self.view, 1)
+
+        self.empty_state = EmptyState("Записей в журнале нет.", table_card)
+        self.empty_state.setVisible(False)
+        table_layout.addWidget(self.empty_state)
+
+        root.addWidget(table_card, 1)
 
         self.hint = QLabel("")
         self.hint.setObjectName("hint")
@@ -101,6 +116,8 @@ class AuditTab(QWidget):
             f"Записей в выборке: {self.model.rowCount()}. "
             "История значений хранится в версиях, журнал фиксирует действия."
         )
+        if hasattr(self, "empty_state"):
+            self.empty_state.setVisible(self.model.rowCount() == 0)
 
     def export_csv(self) -> None:
         """Выгрузка журнала в CSV."""
@@ -135,3 +152,11 @@ class AuditTab(QWidget):
         QMessageBox.information(
             self, "Экспорт завершён", f"Строк выгружено: {count}\n{path}"
         )
+
+    def refresh_theme(self) -> None:
+        """Обновляет элементы после смены темы."""
+        if hasattr(self, "page_header"):
+            self.page_header.refresh_theme()
+
+
+__all__ = ["AuditTab"]

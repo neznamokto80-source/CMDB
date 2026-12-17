@@ -20,6 +20,7 @@ from PyQt5.QtWidgets import (
     QVBoxLayout,
 )
 
+from ui.design.widgets import set_state
 from utils.errors import CmdbError
 
 
@@ -67,7 +68,7 @@ class LoginDialog(QDialog):
 
         self.error_label = QLabel("")
         self.error_label.setObjectName("hint")
-        self.error_label.setStyleSheet("color: #d20f39;")
+        set_state(self.error_label, "error")
         root.addWidget(self.error_label)
 
         self.forgot_button = QPushButton("Забыли пароль?")

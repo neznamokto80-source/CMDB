@@ -27,6 +27,7 @@ from PyQt5.QtWidgets import (
     QWidget,
 )
 
+from ui.design.widgets import Card, EmptyState, PageHeader, make_button
 from ui.tablefit import fit_columns
 from ui.widgets.search_widget import SearchLineEdit
 from utils.errors import CmdbError
@@ -226,12 +227,13 @@ class CartridgesTab(QWidget):
 
     def _build_ui(self) -> None:
         root = QVBoxLayout(self)
-        root.setContentsMargins(12, 12, 12, 12)
-        root.setSpacing(10)
+        root.setContentsMargins(16, 16, 16, 16)
+        root.setSpacing(12)
 
-        title = QLabel("Справочник: Картриджи")
-        title.setObjectName("section_title")
-        root.addWidget(title)
+        self.page_header = PageHeader(
+            "Картриджи", "Модели картриджей принтеров", self
+        )
+        root.addWidget(self.page_header)
 
         hint = QLabel(
             "Модели картриджей принтеров. В окне картриджа выберите принтеры "
@@ -251,17 +253,14 @@ class CartridgesTab(QWidget):
         root.addWidget(self.search)
 
         actions = QHBoxLayout()
-        self.add_button = QPushButton("Добавить")
-        self.add_button.setObjectName("primary")
+        actions.setSpacing(8)
+        self.add_button = make_button("Добавить", "primary", parent=self)
         self.add_button.clicked.connect(self.open_create)
-        self.edit_button = QPushButton("Изменить")
-        self.edit_button.setObjectName("secondary")
+        self.edit_button = make_button("Изменить", "secondary", parent=self)
         self.edit_button.clicked.connect(self.open_edit)
-        self.delete_button = QPushButton("Удалить")
-        self.delete_button.setObjectName("danger")
+        self.delete_button = make_button("Удалить", "danger", parent=self)
         self.delete_button.clicked.connect(self.open_delete)
-        refresh = QPushButton("Обновить")
-        refresh.setObjectName("secondary")
+        refresh = make_button("Обновить", "secondary", parent=self)
         refresh.clicked.connect(self.refresh)
         for button in (
             self.add_button, self.edit_button, self.delete_button, refresh
@@ -270,7 +269,12 @@ class CartridgesTab(QWidget):
         actions.addStretch(1)
         root.addLayout(actions)
 
-        self.table = QTableWidget(0, len(COLUMNS), self)
+        table_card = Card(self)
+        table_layout = QVBoxLayout(table_card)
+        table_layout.setContentsMargins(8, 8, 8, 8)
+        table_layout.setSpacing(6)
+
+        self.table = QTableWidget(0, len(COLUMNS), table_card)
         self.table.setHorizontalHeaderLabels(COLUMNS)
         self.table.setAlternatingRowColors(True)
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
@@ -280,7 +284,13 @@ class CartridgesTab(QWidget):
         self.table.horizontalHeader().setStretchLastSection(True)
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.Interactive)
         self.table.doubleClicked.connect(lambda _index: self.open_edit())
-        root.addWidget(self.table, 1)
+        table_layout.addWidget(self.table, 1)
+
+        self.empty_state = EmptyState("Картриджей нет.", table_card)
+        self.empty_state.setVisible(False)
+        table_layout.addWidget(self.empty_state)
+
+        root.addWidget(table_card, 1)
 
         self.hint = QLabel("")
         self.hint.setObjectName("hint")
@@ -327,6 +337,20 @@ class CartridgesTab(QWidget):
             f"Найдено картриджей: {len(self.items)}."
             if query else f"Картриджей в справочнике: {len(self.items)}."
         )
+        if hasattr(self, "empty_state"):
+            self.empty_state.setVisible(len(self.items) == 0)
+
+    def refresh_theme(self) -> None:
+        """Обновляет элементы после смены темы."""
+        if hasattr(self, "page_header"):
+            self.page_header.refresh_theme()
+        for button in (
+            getattr(self, "add_button", None),
+            getattr(self, "edit_button", None),
+            getattr(self, "delete_button", None),
+        ):
+            if button is not None and hasattr(button, "refresh_theme"):
+                button.refresh_theme()
 
     def selected_item(self) -> dict | None:
         rows = self.table.selectionModel().selectedRows()

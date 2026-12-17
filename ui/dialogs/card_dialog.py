@@ -35,6 +35,7 @@ from ui.dialogs.attachments_dialog import AttachmentsDialog
 from ui.dialogs.link_dialog import LinkDialog
 from ui.dialogs.maintenance_dialog import MaintenanceDialog
 from ui.dialogs.transfer_dialog import TransferDialog
+from ui.design.theme import repolish
 from ui.widgets.tabs import ProjectTabWidget
 from utils.documents import build_record_document, write_document
 from utils.errors import CmdbError
@@ -474,7 +475,8 @@ class CardDialog(QDialog):
         place_button.setObjectName("primary")
         place_button.setMinimumHeight(42)
         place_button.setMinimumWidth(180)
-        place_button.setStyleSheet("font-size: 14px; padding: 10px 22px;")
+        place_button.setProperty("size", "large")
+        repolish(place_button)
         place_button.clicked.connect(self._open_link_dialog)
         detach_button = QPushButton("Снять с РМ")
         detach_button.setObjectName("danger")

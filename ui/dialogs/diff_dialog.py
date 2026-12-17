@@ -18,6 +18,7 @@ from PyQt5.QtWidgets import (
 )
 
 from ui import style
+from ui.design.theme import theme_manager
 from utils.diff import diff_dicts
 from utils.fields import Field
 from utils.timeutil import to_local_text
@@ -54,13 +55,12 @@ class DiffDialog(QDialog):
         labels = {field.name: field.label for field in fields}
         diff = diff_dicts(before, after, names)
 
-        table = QTableWidget(len(names), 3, self)
+        self.table = table = QTableWidget(len(names), 3, self)
         table.setHorizontalHeaderLabels(["Поле", "Было", "Стало"])
         table.verticalHeader().setVisible(False)
         table.setEditTriggers(QTableWidget.NoEditTriggers)
         table.setAlternatingRowColors(True)
 
-        highlight = QBrush(style.accent_color().lighter(185))
         for row, name in enumerate(names):
             old, new = diff.get(name, [before.get(name), after.get(name)])
             table.setItem(row, 0, QTableWidgetItem(labels.get(name, name)))
@@ -69,8 +69,9 @@ class DiffDialog(QDialog):
             if name in diff:
                 for column in range(3):
                     item = table.item(row, column)
-                    item.setBackground(highlight)
                     item.setData(Qt.UserRole, True)
+        self.refresh_theme()
+        theme_manager().themeChanged.connect(self.refresh_theme)
 
         fit_columns(table)
         layout.addWidget(table, 1)
@@ -86,3 +87,12 @@ class DiffDialog(QDialog):
         buttons.rejected.connect(self.reject)
         buttons.accepted.connect(self.accept)
         layout.addWidget(buttons)
+
+    def refresh_theme(self, *_args) -> None:
+        """Перекрашивает изменённые строки после смены темы."""
+        highlight = QBrush(style.accent_color().lighter(185))
+        for row in range(self.table.rowCount()):
+            for column in range(3):
+                item = self.table.item(row, column)
+                if item is not None and item.data(Qt.UserRole):
+                    item.setBackground(highlight)
