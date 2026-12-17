@@ -39,6 +39,12 @@ from ui.models.base import DictTableModel
 from ui.widgets.field_options import field_values
 from ui.widgets.filter_panel import FilterPanel
 from ui.widgets.search_widget import SearchLineEdit
+from ui.design.widgets import (
+    Card,
+    EmptyState,
+    PageHeader,
+    make_button,
+)
 from ui.widgets.status_delegate import StatusChipDelegate
 from utils.documents import build_record_document, write_document
 from utils.errors import CmdbError
@@ -96,13 +102,22 @@ class EntityTab(QWidget):
 
     def _build_ui(self) -> None:
         root = QVBoxLayout(self)
-        root.setContentsMargins(12, 12, 12, 12)
-        root.setSpacing(10)
+        root.setContentsMargins(16, 16, 16, 16)
+        root.setSpacing(12)
 
+        # Заголовок раздела в едином стиле дизайн-системы.
+        title = ENTITY_LABELS_PLURAL.get(self.ENTITY, self.ENTITY)
+        self.page_header = PageHeader(title, "Актуальные записи раздела", self)
+        root.addWidget(self.page_header)
+
+        # Поиск и фильтры.
+        search_row = QHBoxLayout()
+        search_row.setSpacing(8)
         self.search = SearchLineEdit("Поиск по записям раздела…", parent=self)
         self.search.setMinimumWidth(280)
         self.search.searchTriggered.connect(lambda _text: self.refresh())
-        root.addWidget(self.search)
+        search_row.addWidget(self.search, 1)
+        root.addLayout(search_row)
 
         # Поиск по полям: своё выпадающее поле на каждое поле раздела.
         self.filters = FilterPanel(self.fields, self._filter_options)
@@ -110,14 +125,11 @@ class EntityTab(QWidget):
         self.filters.filtersChanged.connect(self._remember_filters)
         root.addWidget(self.filters)
 
-        refresh_button = QPushButton("Обновить")
-        refresh_button.setObjectName("secondary")
+        refresh_button = make_button("Обновить", "secondary", parent=self)
         refresh_button.clicked.connect(self.refresh)
-        self.save_filter_button = QPushButton("Сохранить условия")
-        self.save_filter_button.setObjectName("secondary")
+        self.save_filter_button = make_button("Сохранить условия", "secondary", parent=self)
         self.save_filter_button.clicked.connect(self.save_filter)
-        self.filters_button = QPushButton("Мои условия")
-        self.filters_button.setObjectName("secondary")
+        self.filters_button = make_button("Мои условия", "secondary", parent=self)
         self.filters_button.setMenu(self._build_filters_menu())
         hint_row = QHBoxLayout()
         hint_row.addWidget(self.save_filter_button)
@@ -128,69 +140,57 @@ class EntityTab(QWidget):
 
         # Кнопки действий.
         actions = QHBoxLayout()
-        self.add_button = QPushButton("Добавить")
-        self.add_button.setObjectName("primary")
+        actions.setSpacing(6)
+        self.add_button = make_button("Добавить", "primary", parent=self)
         self.add_button.clicked.connect(self.open_create)
 
-        self.import_button = QPushButton("Импорт")
-        self.import_button.setObjectName("secondary")
+        self.import_button = make_button("Импорт", "secondary", parent=self)
         self.import_button.setToolTip("Загрузить записи из CSV или Excel")
         self.import_button.clicked.connect(self.open_import)
 
-        self.card_button = QPushButton("Карточка")
-        self.card_button.setObjectName("primary")
+        self.card_button = make_button("Карточка", "primary", parent=self)
         self.card_button.clicked.connect(self.open_card)
 
-        self.edit_button = QPushButton("Изменить")
-        self.edit_button.setObjectName("secondary")
+        self.edit_button = make_button("Изменить", "secondary", parent=self)
         self.edit_button.clicked.connect(self.open_edit)
 
-        self.delete_button = QPushButton("Удалить")
-        self.delete_button.setObjectName("danger")
+        self.delete_button = make_button("Удалить", "danger", parent=self)
         self.delete_button.clicked.connect(self.open_delete)
 
-        self.history_button = QPushButton("История")
-        self.history_button.setObjectName("secondary")
+        self.history_button = make_button("История", "secondary", parent=self)
         self.history_button.clicked.connect(self.open_history)
 
-        self.date_button = QPushButton("Состояние на дату")
-        self.date_button.setObjectName("secondary")
+        self.date_button = make_button("Состояние на дату", "secondary", parent=self)
         self.date_button.clicked.connect(self.open_at_date)
 
-        self.bulk_button = QPushButton("Изменить выбранные")
-        self.bulk_button.setObjectName("secondary")
+        self.bulk_button = make_button("Изменить выбранные", "secondary", parent=self)
         self.bulk_button.setToolTip("Поставить одно значение нескольким записям")
         self.bulk_button.clicked.connect(self.open_bulk_edit)
 
-        self.bulk_action_button = QPushButton("Групповые операции")
-        self.bulk_action_button.setObjectName("secondary")
+        self.bulk_action_button = make_button("Групповые операции", "secondary", parent=self)
         self.bulk_action_button.setToolTip(
             "Рабочее место, выдача или статус сразу для нескольких записей"
         )
         self.bulk_action_button.clicked.connect(self.open_bulk_action)
 
-        self.doc_button = QPushButton("Документ")
-        self.doc_button.setObjectName("secondary")
+        self.doc_button = make_button("Документ", "secondary", parent=self)
         self.doc_button.setToolTip(
             "Печать: акт приёма-передачи, лист рабочего места или паспорт техники"
         )
         self.doc_button.clicked.connect(self.print_record_document)
 
-        self.transfer_button = QPushButton("Передать дела")
-        self.transfer_button.setObjectName("secondary")
+        self.transfer_button = make_button("Передать дела", "secondary", parent=self)
         self.transfer_button.setToolTip(
             "Увольнение или перевод: техника, рабочие места и статус"
         )
         self.transfer_button.clicked.connect(self.open_transfer)
         self.transfer_button.setVisible(self.ENTITY == "users")
 
-        self.labels_button = QPushButton("Наклейки")
-        self.labels_button.setObjectName("secondary")
+        self.labels_button = make_button("Наклейки", "secondary", parent=self)
         self.labels_button.setToolTip("Печать наклеек с инвентарными номерами")
         self.labels_button.clicked.connect(self.print_labels)
 
-        self.export_button = QPushButton("Экспорт")
-        self.export_button.setObjectName("secondary")
+        self.export_button = make_button("Экспорт", "secondary", parent=self)
         self.export_button.setMenu(self._build_export_menu())
 
         # Кнопки в два ряда: в один ряд они не вмещаются и текст обрезается.
@@ -222,6 +222,10 @@ class EntityTab(QWidget):
         root.addLayout(tools)
 
         # Таблица с сортировкой через прокси.
+        table_card = Card(self)
+        table_layout = QVBoxLayout(table_card)
+        table_layout.setContentsMargins(8, 8, 8, 8)
+        table_layout.setSpacing(6)
         self.view = QTableView(self)
         self.proxy.setSourceModel(self.model)
         self.proxy.setSortCaseSensitivity(Qt.CaseInsensitive)
@@ -243,14 +247,17 @@ class EntityTab(QWidget):
                 self.view.setItemDelegateForColumn(
                     column_index, self.status_delegate
                 )
-        root.addWidget(self.view, 1)
+        table_layout.addWidget(self.view, 1)
+        self.empty_state = EmptyState("Записей пока нет", table_card)
+        self.empty_state.setVisible(False)
+        table_layout.addWidget(self.empty_state)
+        root.addWidget(table_card, 1)
 
         hint_row = QHBoxLayout()
         self.hint = QLabel("")
         self.hint.setObjectName("hint")
         self.hint.setWordWrap(True)
-        self.more_button = QPushButton("Показать ещё")
-        self.more_button.setObjectName("secondary")
+        self.more_button = make_button("Показать ещё", "secondary", parent=self)
         self.more_button.setToolTip(
             "Подгрузить следующую часть списка: лимит строк задан в настройках"
         )
@@ -356,6 +363,8 @@ class EntityTab(QWidget):
         self.more_button.setVisible(
             bool(limited) and shown >= int(limited) and shown < total
         )
+        if hasattr(self, "empty_state"):
+            self.empty_state.setVisible(shown == 0)
 
     def _load_more(self) -> None:
         """Подгружает следующую часть списка."""
@@ -484,6 +493,23 @@ class EntityTab(QWidget):
             button.setEnabled(editable)
         if not editable:
             self.add_button.setToolTip("Роль «Просмотр»: действия недоступны")
+
+    def refresh_theme(self) -> None:
+        """Обновляет иконки кнопок и заголовок после смены темы."""
+        if hasattr(self, "page_header"):
+            self.page_header.refresh_theme()
+        for button in (
+            getattr(self, name, None)
+            for name in (
+                "add_button", "import_button", "card_button", "edit_button",
+                "delete_button", "history_button", "date_button", "bulk_button",
+                "bulk_action_button", "doc_button", "transfer_button",
+                "labels_button", "export_button", "more_button",
+                "save_filter_button", "filters_button",
+            )
+        ):
+            if button is not None and hasattr(button, "refresh_theme"):
+                button.refresh_theme()
 
     def _saved_filters(self) -> list[dict]:
         """Сохранённые условия этого раздела текущего пользователя."""

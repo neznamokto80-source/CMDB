@@ -395,3 +395,91 @@ def test_overview_theme_switch_repaints(window, qapp):
     qapp.processEvents()
     assert overview.table is not None
     assert overview.donut is not None
+
+
+def test_computers_tab_open_and_data(window, services, qapp):
+    """Раздел «Компьютеры» открывается и показывает созданные записи."""
+    services.computers.create({"inventory_no": "PC-1", "status": "active"}, "tester")
+    services.computers.create({"inventory_no": "PC-2", "status": "storage"}, "tester")
+
+    computers = window.computers_tab
+    window.show_section(computers)
+    computers.refresh()
+    qapp.processEvents()
+
+    assert window.current_section() is computers
+    assert computers.page_header is not None
+    assert computers.view is not None
+    assert computers.empty_state is not None
+    assert computers.model.rowCount() == 2
+
+
+def test_computers_tab_search_and_filter(window, services, qapp):
+    """Поиск и фильтр по статусу сужают список компьютеров."""
+    services.computers.create({"inventory_no": "PC-1", "status": "active"}, "tester")
+    services.computers.create({"inventory_no": "PC-2", "status": "storage"}, "tester")
+
+    computers = window.computers_tab
+    window.show_section(computers)
+    computers.refresh()
+    qapp.processEvents()
+    assert computers.model.rowCount() == 2
+
+    computers.search.setText("PC-1")
+    computers.search.trigger_now()
+    qapp.processEvents()
+    assert computers.model.rowCount() == 1
+    assert computers.model.row_dict(0)["inventory_no"] == "PC-1"
+
+    computers.search.setText("")
+    computers.search.trigger_now()
+    qapp.processEvents()
+    assert computers.model.rowCount() == 2
+
+    computers.filters.set_values({"status": "storage"})
+    qapp.processEvents()
+    assert computers.model.rowCount() == 1
+    assert computers.model.row_dict(0)["inventory_no"] == "PC-2"
+
+    computers.filters.reset()
+    qapp.processEvents()
+    assert computers.model.rowCount() == 2
+
+
+def test_computers_tab_selection(window, services, qapp):
+    """Выбор строки возвращает ключ записи."""
+    services.computers.create({"inventory_no": "PC-1", "status": "active"}, "tester")
+
+    computers = window.computers_tab
+    window.show_section(computers)
+    computers.refresh()
+    qapp.processEvents()
+
+    computers.view.selectRow(0)
+    qapp.processEvents()
+    assert computers.selected_key() == "PC-1"
+
+
+def test_computers_tab_theme_switch(window, services, qapp):
+    """Смена темы на лету не ломает раздел «Компьютеры»."""
+    services.computers.create({"inventory_no": "PC-1", "status": "active"}, "tester")
+
+    computers = window.computers_tab
+    window.show_section(computers)
+    computers.refresh()
+    qapp.processEvents()
+
+    from ui import style
+    from ui.design import tokens
+
+    style.apply_theme(qapp, tokens.THEME_NAMES["light"])
+    computers.refresh_theme()
+    computers.refresh()
+    qapp.processEvents()
+    assert computers.view is not None
+
+    style.apply_theme(qapp, tokens.THEME_NAMES["dark"])
+    computers.refresh_theme()
+    computers.refresh()
+    qapp.processEvents()
+    assert computers.view is not None
