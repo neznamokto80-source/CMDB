@@ -14,7 +14,6 @@ from PyQt5.QtWidgets import (
     QHeaderView,
     QLabel,
     QMessageBox,
-    QPushButton,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
@@ -24,6 +23,7 @@ from PyQt5.QtWidgets import (
 from services import AppServices
 from ui import style
 from ui.design import icons as design_icons
+from ui.design.widgets import Card, EmptyState, PageHeader, make_button
 from utils.errors import CmdbError
 from utils.timeutil import to_local_text
 from utils.validators import STATUS_LABELS
@@ -52,8 +52,13 @@ class DraftsTab(QWidget):
 
     def _build_ui(self) -> None:
         root = QVBoxLayout(self)
-        root.setContentsMargins(12, 12, 12, 12)
-        root.setSpacing(10)
+        root.setContentsMargins(16, 16, 16, 16)
+        root.setSpacing(12)
+
+        self.page_header = PageHeader(
+            "Черновики", "Неполные записи всех разделов", self
+        )
+        root.addWidget(self.page_header)
 
         hint = QLabel(
             "Неполные записи хранятся отдельно и не попадают в свои разделы. "
@@ -66,20 +71,22 @@ class DraftsTab(QWidget):
 
         actions = QHBoxLayout()
         actions.setSpacing(8)
-        self.open_button = QPushButton("Открыть")
-        self.open_button.setObjectName("primary")
+        self.open_button = make_button("Открыть", "primary", parent=self)
         self.open_button.clicked.connect(self.open_selected)
-        self.delete_button = QPushButton("Удалить")
-        self.delete_button.setObjectName("danger")
+        self.delete_button = make_button("Удалить", "danger", parent=self)
         self.delete_button.clicked.connect(self.delete_selected)
-        self.refresh_button = QPushButton("Обновить")
-        self.refresh_button.setObjectName("secondary")
+        self.refresh_button = make_button("Обновить", "secondary", parent=self)
         self.refresh_button.clicked.connect(self.refresh)
         actions.addWidget(self.open_button)
         actions.addWidget(self.delete_button)
         actions.addWidget(self.refresh_button)
         actions.addStretch(1)
         root.addLayout(actions)
+
+        table_card = Card(self)
+        table_layout = QVBoxLayout(table_card)
+        table_layout.setContentsMargins(8, 8, 8, 8)
+        table_layout.setSpacing(6)
 
         self.table = QTableWidget(0, len(COLUMNS))
         self.table.setObjectName("overview_table")
@@ -98,11 +105,20 @@ class DraftsTab(QWidget):
         header.setSectionResizeMode(3, QHeaderView.ResizeToContents)
         header.setSectionResizeMode(4, QHeaderView.ResizeToContents)
         self.table.doubleClicked.connect(lambda _index: self.open_selected())
-        root.addWidget(self.table, 1)
+        table_layout.addWidget(self.table, 1)
 
+        self.empty_state = EmptyState("Черновиков нет.", table_card)
+        self.empty_state.setVisible(False)
+        table_layout.addWidget(self.empty_state)
+
+        root.addWidget(table_card, 1)
+
+        # Совместимость со старым интерфейсом: метка пустого состояния.
         self.empty_label = QLabel("Черновиков нет.")
         self.empty_label.setObjectName("hint")
+        self.empty_label.setVisible(False)
         root.addWidget(self.empty_label)
+
         self.apply_role()
 
     def apply_role(self) -> None:
@@ -135,7 +151,9 @@ class DraftsTab(QWidget):
                     item.setData(Qt.UserRole, status)
                 item.setToolTip(value)
                 self.table.setItem(row_index, column, item)
-        self.empty_label.setVisible(not self._rows)
+        empty = not self._rows
+        self.empty_state.setVisible(empty)
+        self.empty_label.setVisible(False)
 
     def _selected(self) -> dict | None:
         index = self.table.currentRow()
@@ -183,6 +201,14 @@ class DraftsTab(QWidget):
     def showEvent(self, event) -> None:  # noqa: N802 - имя из Qt
         super().showEvent(event)
         self.refresh()
+
+    def refresh_theme(self) -> None:
+        """Обновляет иконки после смены темы."""
+        for button in (self.open_button, self.delete_button, self.refresh_button):
+            if hasattr(button, "refresh_theme"):
+                button.refresh_theme()
+        if hasattr(self, "page_header"):
+            self.page_header.refresh_theme()
 
 
 __all__ = ["DraftsTab"]

@@ -483,3 +483,181 @@ def test_computers_tab_theme_switch(window, services, qapp):
     computers.refresh()
     qapp.processEvents()
     assert computers.view is not None
+
+
+def test_drafts_tab_open_and_data(window, services, qapp):
+    """Раздел «Черновики» открывается и показывает сохранённый черновик."""
+    services.computers.create(
+        {"inventory_no": "PC-1", "status": "active"}, "tester", draft=True
+    )
+
+    drafts = window.drafts_tab
+    window.show_section(drafts)
+    drafts.refresh()
+    qapp.processEvents()
+
+    assert window.current_section() is drafts
+    assert drafts.page_header is not None
+    assert drafts.table is not None
+    assert drafts.empty_state is not None
+    assert len(drafts._rows) == 1
+    assert drafts._rows[0]["key"] == "PC-1"
+
+
+def test_drafts_tab_theme_switch(window, services, qapp):
+    """Смена темы на лету не ломает раздел «Черновики»."""
+    services.computers.create(
+        {"inventory_no": "PC-1", "status": "active"}, "tester", draft=True
+    )
+
+    drafts = window.drafts_tab
+    window.show_section(drafts)
+    drafts.refresh()
+    qapp.processEvents()
+
+    from ui import style
+    from ui.design import tokens
+
+    style.apply_theme(qapp, tokens.THEME_NAMES["light"])
+    drafts.refresh_theme()
+    drafts.refresh()
+    qapp.processEvents()
+    assert drafts.table is not None
+
+    style.apply_theme(qapp, tokens.THEME_NAMES["dark"])
+    drafts.refresh_theme()
+    drafts.refresh()
+    qapp.processEvents()
+    assert drafts.table is not None
+
+
+def test_audit_tab_open_and_data(window, services, qapp):
+    """Раздел «История изменений» открывается и показывает действия."""
+    services.computers.create({"inventory_no": "PC-1", "status": "active"}, "tester")
+
+    audit = window.audit_tab
+    window.show_section(audit)
+    audit.refresh()
+    qapp.processEvents()
+
+    assert window.current_section() is audit
+    assert audit.page_header is not None
+    assert audit.view is not None
+    assert audit.empty_state is not None
+    assert audit.model.rowCount() >= 1
+
+
+def test_audit_tab_filter(window, services, qapp):
+    """Фильтр по таблице и поиск по ключу сужают журнал."""
+    services.computers.create({"inventory_no": "PC-1", "status": "active"}, "tester")
+    services.workplaces.create({"code": "РМ-1", "location": "Каб. 1", "status": "active"}, "tester")
+
+    audit = window.audit_tab
+    window.show_section(audit)
+    audit.refresh()
+    qapp.processEvents()
+    total = audit.model.rowCount()
+    assert total >= 2
+
+    for index in range(audit.table_combo.count()):
+        if audit.table_combo.itemData(index) == "workplaces":
+            audit.table_combo.setCurrentIndex(index)
+            break
+    qapp.processEvents()
+    assert audit.model.rowCount() >= 1
+
+    audit.search.setText("РМ-1")
+    audit.search.trigger_now()
+    qapp.processEvents()
+    assert audit.model.rowCount() >= 1
+
+    audit.search.setText("")
+    audit.search.trigger_now()
+    qapp.processEvents()
+    # Вернуть фильтр «Все объекты».
+    audit.table_combo.setCurrentIndex(0)
+    qapp.processEvents()
+    assert audit.model.rowCount() >= 2
+
+
+def test_audit_tab_theme_switch(window, services, qapp):
+    """Смена темы на лету не ломает раздел «История изменений»."""
+    services.computers.create({"inventory_no": "PC-1", "status": "active"}, "tester")
+
+    audit = window.audit_tab
+    window.show_section(audit)
+    audit.refresh()
+    qapp.processEvents()
+
+    from ui import style
+    from ui.design import tokens
+
+    style.apply_theme(qapp, tokens.THEME_NAMES["light"])
+    audit.refresh_theme()
+    audit.refresh()
+    qapp.processEvents()
+    assert audit.view is not None
+
+    style.apply_theme(qapp, tokens.THEME_NAMES["dark"])
+    audit.refresh_theme()
+    audit.refresh()
+    qapp.processEvents()
+    assert audit.view is not None
+
+
+def test_reports_tab_open_and_data(window, services, qapp):
+    """Раздел «Отчёты» открывается и строит отчёт."""
+    services.computers.create({"inventory_no": "PC-1", "status": "active"}, "tester")
+
+    reports = window.reports_tab
+    window.show_section(reports)
+    reports.refresh()
+    qapp.processEvents()
+
+    assert window.current_section() is reports
+    assert reports.page_header is not None
+    assert reports.table is not None
+    assert reports.empty_state is not None
+    assert reports.table.rowCount() > 0
+
+
+def test_reports_tab_action(window, services, qapp):
+    """Смена отчёта перестраивает таблицу."""
+    services.computers.create({"inventory_no": "PC-1", "status": "active"}, "tester")
+
+    reports = window.reports_tab
+    window.show_section(reports)
+    reports.refresh()
+    qapp.processEvents()
+    first_rows = reports.table.rowCount()
+
+    if reports.report_combo.count() > 1:
+        reports.report_combo.setCurrentIndex(1)
+        qapp.processEvents()
+    assert reports.table is not None
+    assert reports.hint.text()
+
+
+def test_reports_tab_theme_switch(window, services, qapp):
+    """Смена темы на лету не ломает раздел «Отчёты»."""
+    services.computers.create({"inventory_no": "PC-1", "status": "active"}, "tester")
+
+    reports = window.reports_tab
+    window.show_section(reports)
+    reports.refresh()
+    qapp.processEvents()
+
+    from ui import style
+    from ui.design import tokens
+
+    style.apply_theme(qapp, tokens.THEME_NAMES["light"])
+    reports.refresh_theme()
+    reports.refresh()
+    qapp.processEvents()
+    assert reports.table is not None
+
+    style.apply_theme(qapp, tokens.THEME_NAMES["dark"])
+    reports.refresh_theme()
+    reports.refresh()
+    qapp.processEvents()
+    assert reports.table is not None

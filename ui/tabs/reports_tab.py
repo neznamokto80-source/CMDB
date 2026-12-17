@@ -19,7 +19,6 @@ from PyQt5.QtWidgets import (
     QHeaderView,
     QLabel,
     QMessageBox,
-    QPushButton,
     QSpinBox,
     QTableWidget,
     QTableWidgetItem,
@@ -27,6 +26,7 @@ from PyQt5.QtWidgets import (
     QWidget,
 )
 
+from ui.design.widgets import Card, EmptyState, PageHeader, make_button
 from services.report_service import REPORTS
 from utils.export import ExportUnavailable, default_name, export_csv, export_excel
 from ui.design.qss import print_css
@@ -50,9 +50,13 @@ class ReportsTab(QWidget):
     def _build_ui(self) -> None:
         root = QVBoxLayout(self)
         root.setContentsMargins(16, 16, 16, 16)
-        root.setSpacing(10)
+        root.setSpacing(12)
+
+        self.page_header = PageHeader("Отчёты", "Готовые срезы данных", self)
+        root.addWidget(self.page_header)
 
         top = QHBoxLayout()
+        top.setSpacing(8)
         top.addWidget(QLabel("Отчёт:"))
         self.report_combo = QComboBox()
         for value, label in REPORTS:
@@ -66,12 +70,16 @@ class ReportsTab(QWidget):
         self.days_spin.setValue(30)
         self.days_spin.valueChanged.connect(self.refresh)
         top.addWidget(self.days_spin)
-        refresh = QPushButton("Обновить")
-        refresh.setObjectName("secondary")
+        refresh = make_button("Обновить", "secondary", parent=self)
         refresh.clicked.connect(self.refresh)
         top.addWidget(refresh)
         top.addStretch(1)
         root.addLayout(top)
+
+        table_card = Card(self)
+        table_layout = QVBoxLayout(table_card)
+        table_layout.setContentsMargins(8, 8, 8, 8)
+        table_layout.setSpacing(6)
 
         self.table = QTableWidget(0, 0, self)
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
@@ -80,17 +88,21 @@ class ReportsTab(QWidget):
         self.table.verticalHeader().setVisible(False)
         self.table.horizontalHeader().setStretchLastSection(True)
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.Interactive)
-        root.addWidget(self.table, 1)
+        table_layout.addWidget(self.table, 1)
+
+        self.empty_state = EmptyState("Нет данных для отчёта.", table_card)
+        self.empty_state.setVisible(False)
+        table_layout.addWidget(self.empty_state)
+
+        root.addWidget(table_card, 1)
 
         buttons = QHBoxLayout()
-        export = QPushButton("Экспорт в Excel")
-        export.setObjectName("primary")
+        buttons.setSpacing(8)
+        export = make_button("Экспорт в Excel", "primary", parent=self)
         export.clicked.connect(self.export_excel)
-        csv_button = QPushButton("Экспорт в CSV")
-        csv_button.setObjectName("secondary")
+        csv_button = make_button("Экспорт в CSV", "secondary", parent=self)
         csv_button.clicked.connect(self.export_csv)
-        print_button = QPushButton("Печать")
-        print_button.setObjectName("secondary")
+        print_button = make_button("Печать", "secondary", parent=self)
         print_button.clicked.connect(self.print_report)
         buttons.addWidget(export)
         buttons.addWidget(csv_button)
@@ -120,6 +132,8 @@ class ReportsTab(QWidget):
             self.hint.setText(f"Не удалось построить отчёт: {exc}")
             self.table.setRowCount(0)
             self.table.setColumnCount(0)
+            if hasattr(self, "empty_state"):
+                self.empty_state.setVisible(True)
             return
         columns = self.report["columns"]
         rows = self.report["rows"]
@@ -136,6 +150,8 @@ class ReportsTab(QWidget):
             f"{self.report['title']}: строк {len(rows)}. "
             "Отчёт только читает данные, правки не вносятся."
         )
+        if hasattr(self, "empty_state"):
+            self.empty_state.setVisible(len(rows) == 0)
 
     # ------------------------------------------------------------------ #
     #  Выгрузка и печать
@@ -226,6 +242,11 @@ class ReportsTab(QWidget):
             QMessageBox.warning(self, "Печать", f"Не удалось записать файл:\n{exc}")
             return
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
+
+    def refresh_theme(self) -> None:
+        """Обновляет элементы после смены темы."""
+        if hasattr(self, "page_header"):
+            self.page_header.refresh_theme()
 
 
 __all__ = ["ReportsTab"]
