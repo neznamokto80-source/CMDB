@@ -650,6 +650,47 @@ def test_audit_tab_device_type_filter(window, services, qapp):
     qapp.processEvents()
 
 
+def test_quality_tab_open_and_data(window, services, qapp):
+    """Раздел «Качество данных» открывается и строит отчёт."""
+    services.computers.create({"inventory_no": "PC-1", "status": "active"}, "tester")
+
+    quality = window.quality_tab
+    window.show_section(quality)
+    quality.refresh()
+    qapp.processEvents()
+
+    assert window.current_section() is quality
+    assert quality.page_header is not None
+    assert quality.table is not None
+    assert quality.empty_state is not None
+    assert quality.hint.text()
+
+
+def test_quality_tab_theme_switch(window, services, qapp):
+    """Смена темы не ломает раздел «Качество данных»."""
+    services.computers.create({"inventory_no": "PC-1", "status": "active"}, "tester")
+
+    quality = window.quality_tab
+    window.show_section(quality)
+    quality.refresh()
+    qapp.processEvents()
+
+    from ui import style
+    from ui.design import tokens
+
+    style.apply_theme(qapp, tokens.THEME_NAMES["light"])
+    quality.refresh_theme()
+    quality.refresh()
+    qapp.processEvents()
+    assert quality.table is not None
+
+    style.apply_theme(qapp, tokens.THEME_NAMES["dark"])
+    quality.refresh_theme()
+    quality.refresh()
+    qapp.processEvents()
+    assert quality.table is not None
+
+
 def test_reports_tab_open_and_data(window, services, qapp):
     """Раздел «Отчёты» открывается и строит отчёт."""
     services.computers.create({"inventory_no": "PC-1", "status": "active"}, "tester")
