@@ -605,6 +605,51 @@ def test_audit_tab_theme_switch(window, services, qapp):
     assert audit.view is not None
 
 
+def test_audit_tab_device_type_filter(window, services, qapp):
+    """Фильтры «Компьютеры» и «Принтеры» находят технику своих видов."""
+    services.computers.create({"inventory_no": "PC-1", "status": "active"}, "tester")
+    services.printers.create({"inventory_no": "PR-1", "status": "active"}, "tester")
+    services.workplaces.create({"code": "РМ-1", "location": "Каб. 1", "status": "active"}, "tester")
+
+    audit = window.audit_tab
+    window.show_section(audit)
+    audit.refresh()
+    qapp.processEvents()
+
+    def keys_for(value: str) -> set[str]:
+        for index in range(audit.table_combo.count()):
+            if audit.table_combo.itemData(index) == value:
+                audit.table_combo.setCurrentIndex(index)
+                break
+        qapp.processEvents()
+        return {str(row.get("business_key")) for row in audit.model.rows}
+
+    computer_keys = keys_for("computers")
+    assert "PC-1" in computer_keys
+    assert "PR-1" not in computer_keys
+
+    printer_keys = keys_for("printers")
+    assert "PR-1" in printer_keys
+    assert "PC-1" not in printer_keys
+
+    workplace_keys = keys_for("workplaces")
+    assert any(key.startswith("РМ") for key in workplace_keys)
+
+    audit.table_combo.setCurrentIndex(0)
+    qapp.processEvents()
+    audit.search.setText("PC-1")
+    audit.search.trigger_now()
+    qapp.processEvents()
+    assert audit.model.rowCount() >= 1
+    assert all("PC-1" in str(row.get("business_key")) for row in audit.model.rows)
+
+    audit.search.setText("")
+    audit.search.trigger_now()
+    qapp.processEvents()
+    audit.table_combo.setCurrentIndex(0)
+    qapp.processEvents()
+
+
 def test_reports_tab_open_and_data(window, services, qapp):
     """Раздел «Отчёты» открывается и строит отчёт."""
     services.computers.create({"inventory_no": "PC-1", "status": "active"}, "tester")
