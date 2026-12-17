@@ -691,6 +691,72 @@ def test_quality_tab_theme_switch(window, services, qapp):
     assert quality.table is not None
 
 
+def test_cartridges_tab_open_and_data(window, services, qapp):
+    """Раздел «Картриджи» открывается и показывает модели."""
+    services.maintenance.add_cartridge("HP 106A", "", "test", user="tester")
+
+    cartridges = window.cartridges_tab
+    window.show_section(cartridges)
+    cartridges.refresh()
+    qapp.processEvents()
+
+    assert window.current_section() is cartridges
+    assert cartridges.page_header is not None
+    assert cartridges.table is not None
+    assert cartridges.empty_state is not None
+    assert cartridges.table.rowCount() >= 1
+
+
+def test_cartridges_tab_filter(window, services, qapp):
+    """Поиск по модели сужает список картриджей."""
+    services.maintenance.add_cartridge("HP 106A", "", "test", user="tester")
+    services.maintenance.add_cartridge("CF283A", "", "test2", user="tester")
+
+    cartridges = window.cartridges_tab
+    window.show_section(cartridges)
+    cartridges.refresh()
+    qapp.processEvents()
+    assert cartridges.table.rowCount() >= 2
+
+    cartridges.search.setText("HP 106A")
+    cartridges.search.trigger_now()
+    qapp.processEvents()
+    assert cartridges.table.rowCount() >= 1
+    assert all(
+        "HP 106A" in str(cartridges.table.item(row, 0).text())
+        for row in range(cartridges.table.rowCount())
+    )
+
+    cartridges.search.setText("")
+    cartridges.search.trigger_now()
+    qapp.processEvents()
+
+
+def test_cartridges_tab_theme_switch(window, services, qapp):
+    """Смена темы не ломает раздел «Картриджи»."""
+    services.maintenance.add_cartridge("HP 106A", "", "test", user="tester")
+
+    cartridges = window.cartridges_tab
+    window.show_section(cartridges)
+    cartridges.refresh()
+    qapp.processEvents()
+
+    from ui import style
+    from ui.design import tokens
+
+    style.apply_theme(qapp, tokens.THEME_NAMES["light"])
+    cartridges.refresh_theme()
+    cartridges.refresh()
+    qapp.processEvents()
+    assert cartridges.table is not None
+
+    style.apply_theme(qapp, tokens.THEME_NAMES["dark"])
+    cartridges.refresh_theme()
+    cartridges.refresh()
+    qapp.processEvents()
+    assert cartridges.table is not None
+
+
 def test_reports_tab_open_and_data(window, services, qapp):
     """Раздел «Отчёты» открывается и строит отчёт."""
     services.computers.create({"inventory_no": "PC-1", "status": "active"}, "tester")
