@@ -77,8 +77,6 @@ HIDDEN_IMPORTS = [
     "web.db",
     # Внешние СУБД: драйверы подключаются по имени движка.
     "psycopg2",
-    "pyodbc",
-    "oracledb",
 ]
 
 # Пакеты, у которых модули подключаются по строковым именам (uvicorn:
@@ -107,6 +105,9 @@ EXCLUDED_MODULES = [
     "pandas",
     "numpy",
     "matplotlib",
+    # oracledb тяжёлый: для Oracle запускайте из исходников с установленным
+    # пакетом oracledb (см. docs/DATABASES.md); сборка остаётся < 100 МБ.
+    "oracledb",
     "tkinter",
 ]
 
