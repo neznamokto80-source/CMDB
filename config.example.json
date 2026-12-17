@@ -1,6 +1,16 @@
 {
   "database": {
+    "engine": "sqlite",
     "path": "data/cmdb.db",
+    "host": "localhost",
+    "port": 0,
+    "name": "cmdb",
+    "user": "",
+    "password": "",
+    "driver": "",
+    "dsn": "",
+    "sslmode": "",
+    "options": "",
     "timeout": 10.0,
     "network_mode": "auto",
     "journal_mode": "",

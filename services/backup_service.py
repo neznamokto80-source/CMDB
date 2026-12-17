@@ -30,6 +30,7 @@ from pathlib import Path
 
 from db.connection import Database
 from utils import backup_crypto, dpapi
+from utils.errors import DatabaseError
 from utils.timeutil import now_utc
 
 logger = logging.getLogger(__name__)
@@ -84,6 +85,11 @@ class BackupService:
     # ------------------------------------------------------------------ #
     def create(self, kind: str = "daily") -> dict:
         """Создаёт архив и возвращает сведения о нём."""
+        if getattr(self.db, "is_external", False):
+            raise DatabaseError(
+                "Архивная копия файла доступна только для SQLite. "
+                "Для внешней СУБД используйте её штатное резервное копирование."
+            )
         kind = kind if kind in KINDS else "daily"
         self.folder.mkdir(parents=True, exist_ok=True)
         work = Path(tempfile.mkdtemp(prefix="cmdb_backup_"))
@@ -251,6 +257,8 @@ class BackupService:
 
     def is_due(self, hours: int = 24) -> bool:
         """Пора ли делать ежедневную копию."""
+        if getattr(self.db, "is_external", False):
+            return False
         last = self.last()
         if last is None:
             return True

@@ -28,7 +28,19 @@ CONFIG_NAME = "config.json"
 
 DEFAULTS: dict = {
     "database": {
+        # Движок БД: sqlite (файл), postgresql, mssql или oracle.
+        "engine": "sqlite",
         "path": "data/cmdb.db",
+        # Параметры подключения к внешней СУБД (engine != sqlite).
+        "host": "localhost",
+        "port": 0,                 # 0 — порт по умолчанию для движка
+        "name": "cmdb",           # имя базы (PostgreSQL, MSSQL) или служба (Oracle)
+        "user": "",
+        "password": "",           # лучше задать CMDB_DB_PASSWORD в окружении
+        "driver": "",             # ODBC-драйвер для MSSQL; пусто — подобрать
+        "dsn": "",                # готовая строка подключения (перекрывает поля)
+        "sslmode": "",            # PostgreSQL: disable, require, verify-full…
+        "options": "",            # дополнительные параметры строки подключения
         # Автоопределение сети по UNC-пути; true/false — принудительно.
         "network_mode": "auto",
         "timeout": 10.0,
@@ -166,6 +178,56 @@ class AppConfig:
     def value(self, section: str, key: str, default=None):
         return self.section(section).get(key, default)
 
+    # --- движок и подключение ---
+    @property
+    def db_engine(self) -> str:
+        """Движок БД: sqlite, postgresql, mssql или oracle."""
+        from db.dialect import normalize_engine
+
+        return normalize_engine(self.value("database", "engine", "sqlite"))
+
+    @property
+    def db_is_external(self) -> bool:
+        """True для внешней СУБД (PostgreSQL, MSSQL, Oracle)."""
+        return self.db_engine != "sqlite"
+
+    @property
+    def db_settings(self) -> dict:
+        """Параметры подключения к внешней СУБД."""
+        section = self.section("database")
+        try:
+            port = int(section.get("port") or 0)
+        except (TypeError, ValueError):
+            port = 0
+        password = str(section.get("password") or "")
+        env_password = os.environ.get("CMDB_DB_PASSWORD")
+        if env_password:
+            password = env_password
+        return {
+            "host": str(section.get("host") or "localhost").strip(),
+            "port": port,
+            "name": str(section.get("name") or "cmdb").strip(),
+            "user": str(section.get("user") or "").strip(),
+            "password": password,
+            "driver": str(section.get("driver") or "").strip(),
+            "dsn": str(section.get("dsn") or "").strip(),
+            "sslmode": str(section.get("sslmode") or "").strip(),
+            "options": str(section.get("options") or "").strip(),
+        }
+
+    @property
+    def db_target(self) -> str:
+        """Короткое описание базы для интерфейса и журнала."""
+        if not self.db_is_external:
+            return str(self.db_path)
+        from db.dialect import get_dialect
+
+        title = get_dialect(self.db_engine).title
+        settings = self.db_settings
+        if settings.get("dsn"):
+            return f"{title}: DSN"
+        return f"{title}: {settings['host']}/{settings['name']}"
+
     # --- расположение файлов ---
     @property
     def db_path(self) -> Path:
@@ -194,6 +256,8 @@ class AppConfig:
     @property
     def db_is_network(self) -> bool:
         """Лежит ли БД на сетевом ресурсе."""
+        if self.db_is_external:
+            return False
         mode = self.value("database", "network_mode", "auto")
         if isinstance(mode, bool):
             return mode

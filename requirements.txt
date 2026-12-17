@@ -10,6 +10,11 @@ openpyxl>=3.1
 # Шифрование резервных копий (AES-256-GCM)
 cryptography>=41
 
+# Внешние СУБД (необязательно: нужен только драйвер выбранного движка)
+psycopg2-binary>=2.9
+pyodbc>=5.0
+oracledb>=2.0
+
 # Веб-версия (FastAPI и uvicorn) ставится сразу вместе с программой
 -r web/requirements.txt
 

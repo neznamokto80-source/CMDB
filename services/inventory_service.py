@@ -179,26 +179,30 @@ class InventoryService:
             raise CmdbError("Не указан инвентарный номер")
         with self.db.transaction() as conn:
             target = key_device_id(conn, equipment_type, number)
-            conn.execute(
-                "INSERT INTO inventory_checks_data"
-                "(session_id, device_id, workplace_id, result,"
-                " checked_at, checked_by, comment)"
-                " VALUES (?,?,?,?,?,?,?)"
-                " ON CONFLICT(session_id, device_id)"
-                " DO UPDATE SET result = excluded.result,"
-                " checked_at = excluded.checked_at,"
-                " checked_by = excluded.checked_by,"
-                " comment = excluded.comment",
-                (
-                    int(session_id),
-                    target,
-                    None,
-                    result,
-                    now_utc(),
-                    self.user,
-                    (comment or "").strip()[:200] or None,
-                ),
+            moment = now_utc()
+            note = (comment or "").strip()[:200] or None
+            cursor = conn.execute(
+                "UPDATE inventory_checks_data SET result = ?, checked_at = ?,"
+                " checked_by = ?, comment = ?"
+                " WHERE session_id = ? AND device_id = ?",
+                (result, moment, self.user, note, int(session_id), target),
             )
+            if not cursor.rowcount:
+                conn.execute(
+                    "INSERT INTO inventory_checks_data"
+                    "(session_id, device_id, workplace_id, result,"
+                    " checked_at, checked_by, comment)"
+                    " VALUES (?,?,?,?,?,?,?)",
+                    (
+                        int(session_id),
+                        target,
+                        None,
+                        result,
+                        moment,
+                        self.user,
+                        note,
+                    ),
+                )
         return RESULT_LABELS[result]
 
     def unmark(self, session_id: int, equipment_type: str,

@@ -40,7 +40,11 @@ class SessionService:
             moment = now_utc()
             with self.db.transaction() as conn:
                 conn.execute(
-                    "INSERT OR REPLACE INTO app_sessions"
+                    "DELETE FROM app_sessions WHERE session_id = ?",
+                    (self.session_id,),
+                )
+                conn.execute(
+                    "INSERT INTO app_sessions"
                     "(session_id, user_login, host_name, started_at, heartbeat)"
                     " VALUES (?,?,?,?,?)",
                     (self.session_id, self.user, self.host, moment, moment),

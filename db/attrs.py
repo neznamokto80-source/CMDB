@@ -385,20 +385,17 @@ def entities_for(code: str) -> list[str]:
     ]
 
 
-def _columns(conn: sqlite3.Connection, table: str) -> set[str]:
+def _columns(conn, table: str) -> set[str]:
     """Имена колонок таблицы (пустое множество, если таблицы нет)."""
-    try:
-        rows = conn.execute(f"PRAGMA table_info({table})").fetchall()
-    except sqlite3.Error:
-        return set()
-    return {str(row[1]) for row in rows}
+    from db.introspect import table_columns
+
+    return table_columns(conn, table)
 
 
-def _table_exists(conn: sqlite3.Connection, table: str) -> bool:
-    row = conn.execute(
-        "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)
-    ).fetchone()
-    return row is not None
+def _table_exists(conn, table: str) -> bool:
+    from db.introspect import table_exists
+
+    return table_exists(conn, table)
 
 
 @contextmanager

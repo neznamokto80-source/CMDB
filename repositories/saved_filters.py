@@ -53,14 +53,19 @@ class SavedFilterRepository:
         }
         payload = json.dumps(clean, ensure_ascii=False)
         moment = now_utc()
-        self.db.execute(
-            "INSERT INTO saved_filters(entity, login, name, values_json,"
-            " created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)"
-            " ON CONFLICT(entity, login, name) DO UPDATE SET"
-            " values_json = excluded.values_json,"
-            " updated_at = excluded.updated_at",
-            (entity, login, title, payload, moment, moment),
-        )
+        # Переносимый вариант upsert: UPDATE, а если строки нет — INSERT.
+        with self.db.transaction() as conn:
+            cursor = conn.execute(
+                "UPDATE saved_filters SET values_json = ?, updated_at = ?"
+                " WHERE entity = ? AND login = ? AND name = ?",
+                (payload, moment, entity, login, title),
+            )
+            if not cursor.rowcount:
+                conn.execute(
+                    "INSERT INTO saved_filters(entity, login, name, values_json,"
+                    " created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
+                    (entity, login, title, payload, moment, moment),
+                )
 
     def delete(self, entity: str, login: str, name: str) -> None:
         """Удаляет набор условий."""

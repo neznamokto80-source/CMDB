@@ -12,6 +12,7 @@ import json
 import logging
 
 from db.connection import Database
+from utils.timeutil import now_utc
 
 logger = logging.getLogger(__name__)
 
@@ -58,14 +59,21 @@ class FilterStateRepository:
             self.clear(entity, login)
             return
         payload = json.dumps(clean, ensure_ascii=False)
-        self.db.execute(
-            "INSERT INTO filter_state(entity, login, values_json, updated_at)"
-            " VALUES (?, ?, ?, datetime('now'))"
-            " ON CONFLICT(entity, login) DO UPDATE SET"
-            " values_json = excluded.values_json,"
-            " updated_at = excluded.updated_at",
-            (entity, login, payload),
-        )
+        moment = now_utc()
+        # Переносимый вариант upsert: UPDATE, а если строки нет — INSERT.
+        with self.db.transaction() as conn:
+            cursor = conn.execute(
+                "UPDATE filter_state SET values_json = ?, updated_at = ?"
+                " WHERE entity = ? AND login = ?",
+                (payload, moment, entity, login),
+            )
+            if not cursor.rowcount:
+                conn.execute(
+                    "INSERT INTO filter_state"
+                    "(entity, login, values_json, updated_at)"
+                    " VALUES (?, ?, ?, ?)",
+                    (entity, login, payload, moment),
+                )
 
     def clear(self, entity: str, login: str) -> None:
         """Стирает условия раздела."""

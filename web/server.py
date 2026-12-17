@@ -235,7 +235,15 @@ class WebServerController:
                 return {"ok": False, "message": detail}
 
         env = os.environ.copy()
-        env["CMDB_WEB_DB"] = str(self.db_path)
+        try:
+            external = load_config().db_is_external
+        except Exception:  # noqa: BLE001 - без конфига работает SQLite
+            external = False
+        if external:
+            # Внешняя СУБД: сервер сам прочитает engine и параметры из config.json.
+            env.pop("CMDB_WEB_DB", None)
+        else:
+            env["CMDB_WEB_DB"] = str(self.db_path)
         env["CMDB_WEB_ADMIN_TOKEN"] = self.token
         env["PYTHONPATH"] = str(self.root)
         # Ключ подписи сеанса: без него сервер не запустится.

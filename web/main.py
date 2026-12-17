@@ -1120,7 +1120,10 @@ def create_app(path: str | None = None,
     application.state.settings = settings
     application.state.config = config
     application.state.database = database
-    application.state.db_path = database_path(path)
+    application.state.db_path = (
+        database.target if getattr(database, "is_external", False)
+        else database_path(path)
+    )
     sessions = WebSessionService(
         database, settings.secret, settings.idle_minutes,
         settings.admin_idle_minutes, settings.absolute_hours,
@@ -1272,7 +1275,8 @@ def create_app(path: str | None = None,
         def stop() -> None:
             time.sleep(0.3)
             try:
-                database.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+                if getattr(database, "engine", "sqlite") == "sqlite":
+                    database.execute("PRAGMA wal_checkpoint(TRUNCATE)")
             except Exception:  # noqa: BLE001 - выходим в любом случае
                 pass
             os._exit(0)

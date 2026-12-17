@@ -1,5 +1,27 @@
 # Журнал изменений
 
+## 3.12.0 (2026-12-17)
+
+Работа с внешними СУБД: PostgreSQL, MSSQL и Oracle.
+
+* В `config.json` добавлен выбор движка `database.engine` (sqlite,
+  postgresql, mssql, oracle) и параметры подключения: host, port, name,
+  user, password, driver, dsn, sslmode, options. Пароль можно задать
+  переменной `CMDB_DB_PASSWORD`.
+* Новый слой диалектов (`db/dialect.py`) переводит запросы и схему:
+  заполнители, IFNULL/COALESCE, cf()/LOWER, GROUP_CONCAT/STRING_AGG/LISTAGG,
+  LIMIT/FETCH, LIKE/ILIKE, ||/+, COLLATE NOCASE, IDENTITY, частичные
+  уникальные индексы (для Oracle — через CASE), представления.
+* Новый слой подключения (`db/external.py`): драйверы psycopg2, pyodbc,
+  oracledb; строки результата как sqlite3.Row, lastrowid, транзакции,
+  перевод ошибок драйверов в sqlite3.Error.
+* Полная схема для внешних СУБД (`db/schema_full.sql`, генератор
+  `tools/make_external_schema.py`) создаётся при первом подключении.
+* Программа, веб-версия и CLI работают с выбранным движком; для внешних
+  СУБД файловые копии не делаются (используйте копии СУБД).
+* Документация: `docs/DATABASES.md`. Тесты: `tests/test_dialects.py`.
+* Версия продукта — 3.12.0.
+
 ## 3.11.0 (2026-12-17)
 
 Редизайн интерфейса: единая дизайн-система для программы и веб-версии.

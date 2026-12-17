@@ -75,6 +75,10 @@ HIDDEN_IMPORTS = [
     "web.forms",
     "web.access",
     "web.db",
+    # Внешние СУБД: драйверы подключаются по имени движка.
+    "psycopg2",
+    "pyodbc",
+    "oracledb",
 ]
 
 # Пакеты, у которых модули подключаются по строковым именам (uvicorn:
@@ -86,6 +90,7 @@ DATAS = [
     (PROJECT_ROOT / "config.example.json", "."),
     (PROJECT_ROOT / "db" / "schema.sql", "db"),
     (PROJECT_ROOT / "db" / "schema_views.sql", "db"),
+    (PROJECT_ROOT / "db" / "schema_full.sql", "db"),
     (PROJECT_ROOT / "assets", "assets"),
     (PROJECT_ROOT / "docs", "docs"),
     (PROJECT_ROOT / "README.md", "."),
@@ -102,7 +107,6 @@ EXCLUDED_MODULES = [
     "pandas",
     "numpy",
     "matplotlib",
-    "oracledb",
     "tkinter",
 ]
 
@@ -211,6 +215,7 @@ def check_project() -> bool:
         PROJECT_ROOT / "config.example.json",
         PROJECT_ROOT / "db" / "schema.sql",
         PROJECT_ROOT / "db" / "schema_views.sql",
+        PROJECT_ROOT / "db" / "schema_full.sql",
         PROJECT_ROOT / "assets" / "cmdb.ico",
         PROJECT_ROOT / "main.py",
         PROJECT_ROOT / "run_gui.py",

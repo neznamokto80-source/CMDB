@@ -131,7 +131,9 @@ class AttributeValueRepository:
             raise ValidationError("code", f"Неизвестный справочник: {code}")
         conn = self.db.connection()
         table = attr_table(code)
-        columns = {str(row[1]) for row in conn.execute(f"PRAGMA table_info({table})")}
+        from db.introspect import table_columns
+
+        columns = table_columns(conn, table)
         extras = [
             column for column in
             ("comment", "manufacturer", "operator", "ownership_type")
@@ -200,7 +202,9 @@ class AttributeValueRepository:
         """Пишет дополнительные поля значения: комментарий, производитель…"""
         if not details:
             return
-        existing = {str(row[1]) for row in conn.execute(f"PRAGMA table_info({table})")}
+        from db.introspect import table_columns
+
+        existing = table_columns(conn, table)
         updates = [
             column for column in ATTR_EXTRA_COLUMNS
             if column in details and column in existing
@@ -240,7 +244,9 @@ class AttributeValueRepository:
                 return attr_id, False
             columns = ["value_text", "valid_from", "created_by"]
             params: list = [text, moment, user or None]
-            existing = {str(row[1]) for row in conn.execute(f"PRAGMA table_info({table})")}
+            from db.introspect import table_columns
+
+            existing = table_columns(conn, table)
             if details:
                 for column in ATTR_EXTRA_COLUMNS:
                     if column in details and column in existing:
@@ -271,7 +277,9 @@ class AttributeValueRepository:
         table = attr_table(code)
         moment = now_utc()
         with self.db.transaction() as conn:
-            columns = {str(row[1]) for row in conn.execute(f"PRAGMA table_info({table})")}
+            from db.introspect import table_columns
+
+            columns = table_columns(conn, table)
             extras = [c for c in ATTR_EXTRA_COLUMNS if c in columns]
             select = "id, value_text" + "".join(f", {c}" for c in extras)
             row = conn.execute(

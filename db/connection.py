@@ -22,6 +22,13 @@ from pathlib import Path
 from typing import Iterator, Sequence
 
 from db.attrs import ensure_attribute_layer
+from db.dialect import get_dialect, normalize_engine
+from db.external import connect_external
+from db.introspect import (
+    list_tables as _list_tables,
+    list_views as _list_views,
+    schema_objects as _schema_objects,
+)
 from db.migrations import (
     SCHEMA_VERSION,
     apply_migrations,
@@ -110,6 +117,7 @@ REQUIRED_OBJECTS = REQUIRED_TABLES + REQUIRED_VIEWS + REQUIRED_INDEXES
 
 _schema_cache: str | None = None
 _views_cache: str | None = None
+_full_schema_cache: str | None = None
 
 
 def schema_sql() -> str:
@@ -138,6 +146,20 @@ def schema_views_sql() -> str:
         except OSError as exc:
             raise DatabaseError(f"Не найден файл представлений {path}: {exc}") from exc
     return _views_cache
+
+
+def schema_full_sql() -> str:
+    """Полная схема для внешних СУБД (таблицы, индексы, представления)."""
+    global _full_schema_cache
+    if _full_schema_cache is None:
+        path = resource_path("db", "schema_full.sql")
+        try:
+            _full_schema_cache = path.read_text(encoding="utf-8")
+        except OSError as exc:
+            raise DatabaseError(
+                f"Не найден файл полной схемы {path}: {exc}"
+            ) from exc
+    return _full_schema_cache
 
 
 def file_state(path: Path) -> str:
@@ -184,29 +206,35 @@ def connect(
 def is_locked_error(exc: BaseException) -> bool:
     """Похожа ли ошибка на занятую блокировку БД."""
     text = str(exc).lower()
-    return "locked" in text or "busy" in text
+    return any(
+        marker in text
+        for marker in (
+            "locked", "busy", "deadlock", "could not serialize",
+            "lock timeout", "lock wait",
+        )
+    )
 
 
-def drop_all_views(conn: sqlite3.Connection) -> list[str]:
+def drop_all_views(conn) -> list[str]:
     """Удаляет все представления перед миграцией.
 
     Старые представления ссылаются на таблицы, которые миграция пересобирает.
     SQLite не даёт менять такую таблицу, пока зависимое представление
     существует. Представления создаются заново после миграций.
     """
-    names = [
-        str(row[0])
-        for row in conn.execute("SELECT name FROM sqlite_master WHERE type='view'")
-    ]
+    names = _list_views(conn)
+    external = bool(getattr(conn, "is_external", False))
     for name in names:
-        conn.execute(f'DROP VIEW IF EXISTS "{name}"')
+        if external:
+            conn.execute(f"DROP VIEW {name}")
+        else:
+            conn.execute(f'DROP VIEW IF EXISTS "{name}"')
     return names
 
 
-def schema_objects(conn: sqlite3.Connection) -> set[str]:
+def schema_objects(conn) -> set[str]:
     """Имена всех таблиц, индексов, представлений и триггеров."""
-    rows = conn.execute("SELECT name FROM sqlite_master").fetchall()
-    return {str(row[0]) for row in rows}
+    return _schema_objects(conn)
 
 
 def verify_schema(conn: sqlite3.Connection) -> list[str]:
@@ -280,17 +308,74 @@ def backup_before_migration(
     return dest
 
 
+def ensure_external_database(
+    engine: str,
+    settings: dict | None = None,
+    timeout: float = 10.0,
+) -> bool:
+    """Готовит схему во внешней СУБД (PostgreSQL, MSSQL, Oracle).
+
+    Свежая база получает полную схему из db/schema_full.sql в диалекте
+    выбранной СУБД. Для уже существующей базы недостающие объекты
+    создаются, описание схемы и слой атрибутов обновляются. Старые версии
+    схемы внешней СУБД автоматически не мигрируются: нужна схема v24.
+    """
+    name = normalize_engine(engine)
+    conn = connect_external(name, settings, timeout)
+    try:
+        tables = set(_list_tables(conn))
+        created = not ({"workplaces_data", "schema_version"} & tables)
+        version = current_version(conn)
+        if not created and 0 < version < SCHEMA_VERSION:
+            logger.warning(
+                "Внешняя БД %s имеет схему v%s, ожидается v%s: "
+                "автоматическая миграция внешних СУБД не выполняется",
+                name, version, SCHEMA_VERSION,
+            )
+        logger.info("Проверяю схему внешней БД %s (версия %s)", name, version)
+        conn.executescript(schema_full_sql())
+        if current_version(conn) == 0:
+            conn.execute(
+                "INSERT INTO schema_version(version) VALUES (?)",
+                (SCHEMA_VERSION,),
+            )
+        ensure_schema_docs(conn)
+        ensure_attribute_layer(conn)
+        missing = verify_schema(conn)
+        if missing:
+            raise DatabaseError(
+                "В схеме внешней БД отсутствуют объекты: " + ", ".join(missing)
+            )
+        logger.info(
+            "%s: %s (схема v%s)",
+            "БД создана" if created else "БД открыта",
+            name, current_version(conn),
+        )
+        return created
+    except sqlite3.Error as exc:
+        logger.exception("Ошибка схемы внешней БД %s: %s", name, exc)
+        raise DatabaseError(f"Ошибка при создании схемы: {exc}") from exc
+    finally:
+        conn.close()
+
+
 def ensure_database(
     path: Path,
     timeout: float = 10.0,
     journal_mode: str = "WAL",
     busy_timeout_ms: int = 10_000,
+    engine: str = "sqlite",
+    settings: dict | None = None,
 ) -> bool:
     """Проверяет БД и при необходимости создаёт её.
 
     Возвращает True, если файл создан этим вызовом, и False, если БД уже
     существовала (схема всё равно проверяется и дополняется).
+    Для внешних СУБД (engine != sqlite) файл не используется: схема
+    создаётся в самой СУБД.
     """
+    if normalize_engine(engine) != "sqlite":
+        return ensure_external_database(engine, settings, timeout)
     path = Path(path)
     state = file_state(path)
     if state == "corrupt":
@@ -381,7 +466,12 @@ from utils.netlock import LOCK_NAME, WriteLock  # noqa: E402 - нужен до �
 
 
 class Database:
-    """Обёртка над sqlite3: соединение на поток, повторы и транзакции."""
+    """Обёртка над БД: соединение на поток, повторы и транзакции.
+
+    engine: sqlite (по умолчанию), postgresql, mssql или oracle.
+    Для внешних СУБД path — локальный каталог данных (вложения, копии),
+    а параметры подключения передаются в settings.
+    """
 
     def __init__(
         self,
@@ -391,25 +481,51 @@ class Database:
         busy_timeout_ms: int = 10_000,
         retries: int = 3,
         serialize_writes: bool = False,
+        engine: str = "sqlite",
+        settings: dict | None = None,
     ):
+        self.engine = normalize_engine(engine)
+        self.settings = dict(settings or {})
+        self.dialect = get_dialect(self.engine)
         self.path = Path(path)
         self.timeout = float(timeout)
         self.journal_mode = journal_mode
         self.busy_timeout_ms = int(busy_timeout_ms)
         self.retries = max(1, int(retries))
-        # Сетевой режим: запись идёт через замок «одна запись за раз».
-        self.serialize_writes = bool(serialize_writes)
+        # Сетевой режим SQLite: запись идёт через замок «одна запись за раз».
+        self.serialize_writes = bool(serialize_writes) and self.engine == "sqlite"
         self.lock_path = self.path.with_name(LOCK_NAME)
         self._local = threading.local()
 
+    @property
+    def is_external(self) -> bool:
+        return self.engine != "sqlite"
+
+    @property
+    def target(self) -> str:
+        """Описание базы для интерфейса и журнала."""
+        if not self.is_external:
+            return str(self.path)
+        host = self.settings.get("host") or ""
+        name = self.settings.get("name") or ""
+        if self.settings.get("dsn"):
+            return f"{self.dialect.title}: DSN"
+        return f"{self.dialect.title}: {host}/{name}".rstrip("/")
+
     # --- соединение ---------------------------------------------------
-    def connection(self) -> sqlite3.Connection:
+    def connection(self):
         """Соединение текущего потока (создаётся при первом обращении)."""
         conn = getattr(self._local, "conn", None)
         if conn is None:
-            conn = connect(
-                self.path, self.timeout, self.journal_mode, self.busy_timeout_ms
-            )
+            if self.is_external:
+                conn = connect_external(
+                    self.engine, self.settings, self.timeout
+                )
+            else:
+                conn = connect(
+                    self.path, self.timeout, self.journal_mode,
+                    self.busy_timeout_ms,
+                )
             self._local.conn = conn
         return conn
 
@@ -503,7 +619,14 @@ class Database:
         При работе нескольких пользователей ежедневная копия достаточна,
         а копирование на каждый запуск только нагружало бы сеть.
         force=True — копия создаётся сразу (кнопка «Создать копию сейчас»).
+        Для внешних СУБД файловая копия не делается: копию снимает сама СУБД.
         """
+        if self.is_external:
+            logger.info(
+                "Резервная копия файла не создаётся для %s: "
+                "используйте резервное копирование СУБД", self.dialect.title,
+            )
+            return None
         dest_dir = Path(dest_dir)
         dest_dir.mkdir(parents=True, exist_ok=True)
         today = datetime.now().strftime("%Y%m%d")

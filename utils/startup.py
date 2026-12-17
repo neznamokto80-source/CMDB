@@ -89,7 +89,7 @@ def show_db_error(title: str, text: str, cfg: AppConfig, parent=None) -> str:
     box.setIcon(QMessageBox.Critical)
     box.setWindowTitle(title)
     box.setText(text)
-    box.setInformativeText(f"Файл БД: {cfg.db_path}\nЖурнал: {log_file_path()}")
+    box.setInformativeText(f"База данных: {cfg.db_target}\nЖурнал: {log_file_path()}")
     log_button = box.addButton("Открыть лог", QMessageBox.ActionRole)
     path_button = box.addButton("Указать другой путь к БД", QMessageBox.ActionRole)
     exit_button = box.addButton("Выход", QMessageBox.RejectRole)
@@ -109,7 +109,42 @@ def prepare_database(cfg: AppConfig, parent=None) -> Database | None:
 
     Возвращает Database или None, если пользователь решил выйти.
     """
-    logger.info("Подготовка БД: %s", cfg.db_path)
+    logger.info("Подготовка БД: %s", cfg.db_target)
+    # Внешняя СУБД: файла нет, схема создаётся в самой СУБД.
+    if cfg.db_is_external:
+        try:
+            ensure_database(
+                cfg.db_path,
+                timeout=cfg.timeout,
+                engine=cfg.db_engine,
+                settings=cfg.db_settings,
+            )
+        except (DatabaseError, ValueError) as exc:
+            logger.exception("Не удалось подготовить внешнюю БД %s", cfg.db_target)
+            show_db_error("Ошибка базы данных", str(exc), cfg, parent)
+            return None
+        database = Database(
+            cfg.db_path,
+            timeout=cfg.timeout,
+            retries=cfg.retries,
+            engine=cfg.db_engine,
+            settings=cfg.db_settings,
+        )
+        missing = verify_schema(database.connection())
+        if missing:
+            logger.error("В схеме внешней БД %s не хватает объектов: %s",
+                         cfg.db_target, missing)
+            database.close()
+            show_db_error(
+                "Схема неполная",
+                "Не хватает объектов: " + ", ".join(missing),
+                cfg,
+                parent,
+            )
+            return None
+        logger.info("БД готова к работе: %s", cfg.db_target)
+        return database
+
     # 1. Драйвер sqlite3 (встроен в Python, но в урезанных сборках бывает нет).
     try:
         sqlite3.connect(":memory:").close()

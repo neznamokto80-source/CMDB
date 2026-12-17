@@ -46,11 +46,21 @@ def _export_columns(entity: str) -> list[tuple[str, str]]:
     return [(field.name, field.label) for field in FIELDS[entity]]
 
 
+def _ensure(database: Database) -> None:
+    """Создаёт схему в том движке, с которым открыта база."""
+    ensure_database(
+        database.path,
+        timeout=database.timeout,
+        engine=database.engine,
+        settings=database.settings,
+    )
+
+
 def cmd_init_db(database: Database, _args) -> int:
     """Создаёт БД и схему."""
-    ensure_database(database.path)
+    _ensure(database)
     stats = database.stats()
-    print(f"БД готова: {database.path}")
+    print(f"БД готова: {database.target}")
     print(
         "Записей: РМ {workplaces}, ПК {computers}, принтеры {printers}, "
         "мониторы {monitors}".format(**stats)
@@ -60,7 +70,7 @@ def cmd_init_db(database: Database, _args) -> int:
 
 def cmd_demo(database: Database, args) -> int:
     """Наполняет БД демонстрационными данными."""
-    ensure_database(database.path)
+    _ensure(database)
     config = load_config()
     created = seed_demo(database, config.current_user, args.count)
     print("Создано:", ", ".join(f"{key} {value}" for key, value in created.items()))
@@ -70,7 +80,7 @@ def cmd_demo(database: Database, args) -> int:
 def cmd_stats(database: Database, _args) -> int:
     """Печатает счётчики."""
     stats = database.stats()
-    print(f"Файл БД: {database.path}")
+    print(f"База данных: {database.target}")
     print(f"Версия схемы: {database.schema_version()}")
     for key, value in stats.items():
         print(f"  {key:12s} {value}")
@@ -200,7 +210,12 @@ def main(argv: list[str] | None = None) -> int:
         int(config.value("logging", "backup_count", 5)),
     )
 
-    database = Database(config.db_path, float(config.value("database", "timeout", 10.0)))
+    database = Database(
+        config.db_path,
+        float(config.value("database", "timeout", 10.0)),
+        engine=config.db_engine,
+        settings=config.db_settings,
+    )
     handlers = {
         "init-db": cmd_init_db,
         "demo": cmd_demo,

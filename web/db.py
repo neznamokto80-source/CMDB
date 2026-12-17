@@ -48,7 +48,29 @@ def open_database(path: str | Path | None = None) -> Database:
 
     Если схемы нет или она старая, её создаёт и обновляет тот же код, что и
     в приложении. Поэтому веб-версия видит те же данные и ту же историю.
+    Движок берётся из config.json (database.engine): sqlite, postgresql,
+    mssql или oracle. Явный путь или CMDB_WEB_DB всегда означают SQLite.
     """
+    explicit = path is not None or bool(str(os.environ.get("CMDB_WEB_DB") or "").strip())
+    if not explicit:
+        try:
+            cfg = load_config()
+        except Exception:  # noqa: BLE001 - без конфига остаётся SQLite
+            cfg = None
+        if cfg is not None and cfg.db_is_external:
+            ensure_database(
+                cfg.db_path,
+                timeout=cfg.timeout,
+                engine=cfg.db_engine,
+                settings=cfg.db_settings,
+            )
+            return Database(
+                cfg.db_path,
+                timeout=cfg.timeout,
+                retries=5,
+                engine=cfg.db_engine,
+                settings=cfg.db_settings,
+            )
     db_path = database_path(path)
     ensure_database(db_path)
     return Database(
