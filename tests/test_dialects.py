@@ -238,9 +238,18 @@ class _FakeCursor:
             self.description = [("lastval",)]
             self._rows = [(42,)]
             self.rowcount = 1
+        elif "INFORMATION_SCHEMA.COLUMNS" in upper:
+            # У таблицы t нет колонки IDENTITY за автоинкрементом.
+            self.description = [("column_name",)]
+            self._rows = []
+            self.rowcount = 0
         elif upper.startswith("SELECT"):
             self.description = [("id",), ("name",)]
             self._rows = [(1, "Тест")]
+            self.rowcount = 1
+        elif "RETURNING" in upper:
+            self.description = [("id",)]
+            self._rows = [(42,)]
             self.rowcount = 1
         else:
             self.description = None
