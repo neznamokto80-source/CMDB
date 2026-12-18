@@ -70,9 +70,6 @@ class ReportsTab(QWidget):
         self.days_spin.setValue(30)
         self.days_spin.valueChanged.connect(self.refresh)
         top.addWidget(self.days_spin)
-        refresh = make_button("Обновить", "secondary", parent=self)
-        refresh.clicked.connect(self.refresh)
-        top.addWidget(refresh)
         top.addStretch(1)
         root.addLayout(top)
 

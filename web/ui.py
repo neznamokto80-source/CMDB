@@ -107,7 +107,7 @@ a:hover {{ text-decoration: underline; }}
   font-weight: 600; line-height: 1.3; }}
 .side-brand {{ display: flex; align-items: center; gap: 8px; padding: 4px 8px 12px;
   font-size: 16px; font-weight: 700; color: var(--text); }}
-.side-brand svg {{ color: var(--accent); }}
+.side-brand svg {{ color: var(--muted); }}
 .sidebar a {{ display: flex; align-items: center; gap: 9px; color: var(--text);
   padding: 8px 10px; border-radius: 6px; margin: 1px 0; font-size: 13px; }}
 .sidebar a svg {{ flex: 0 0 16px; opacity: .8; }}
@@ -213,7 +213,8 @@ input[type=checkbox] {{ width: auto; }}
 .row-actions {{ display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }}
 .row-actions form, td form {{ margin: 0; }}
 .row-actions .btn {{ padding: 5px 10px; font-size: 12px; white-space: nowrap; }}
-table {{ border-collapse: collapse; width: 100%; background: var(--surface);
+table {{ border-collapse: collapse; width: 100%; min-width: 100%;
+  background: var(--surface);
   border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }}
 th {{ background: var(--header); color: var(--muted); font-weight: 600;
   font-size: 11px; text-align: left; padding: 9px 12px;
@@ -237,14 +238,20 @@ td.number, th.number {{ text-align: right; }}
 .chip {{ display: inline-block; border-radius: 10px; padding: 2px 9px;
   font-size: 11px; font-weight: 600; background: var(--surface2);
   color: var(--muted); border: 1px solid var(--border); }}
-.chip.ok {{ color: var(--ok); border-color: var(--ok); background: transparent; }}
-.chip.info {{ color: var(--accent); border-color: var(--accent);
-  background: transparent; }}
-.chip.warn {{ color: var(--warn); border-color: var(--warn);
-  background: transparent; }}
-.chip.danger {{ color: var(--error); border-color: var(--error);
-  background: transparent; }}
-.chip.muted {{ color: var(--muted); border-color: var(--border); }}
+.chip.ok {{ color: var(--text); border-color: var(--ok);
+  background: rgba(16, 185, 129, .18);
+  background: color-mix(in srgb, var(--ok) 18%, var(--surface)); }}
+.chip.info {{ color: var(--text); border-color: var(--accent);
+  background: rgba(6, 182, 212, .18);
+  background: color-mix(in srgb, var(--accent) 18%, var(--surface)); }}
+.chip.warn {{ color: var(--text); border-color: var(--warn);
+  background: rgba(245, 158, 11, .18);
+  background: color-mix(in srgb, var(--warn) 18%, var(--surface)); }}
+.chip.danger {{ color: var(--text); border-color: var(--error);
+  background: rgba(239, 68, 68, .18);
+  background: color-mix(in srgb, var(--error) 18%, var(--surface)); }}
+.chip.muted {{ color: var(--text); border-color: var(--border);
+  background: var(--surface2); }}
 .error {{ background: var(--surface2); border: 1px solid var(--error);
   color: var(--error); border-radius: 6px; padding: 8px 12px; margin: 0 0 10px;
   font-weight: 600; }}
@@ -319,7 +326,7 @@ td.number, th.number {{ text-align: right; }}
   font-size: 12px; }}
 .ov-menu-body a:hover {{ background: var(--hover); text-decoration: none; }}
 .ov-menu-body a.active {{ color: var(--accent); font-weight: 600; }}
-.ov-table {{ border: none; background: transparent; }}
+.ov-table {{ border: none; background: transparent; width: 100%; }}
 .ov-table th {{ background: transparent; border-top: 1px solid var(--border);
   border-bottom: 1px solid var(--border); padding: 8px 10px; }}
 .ov-table td {{ padding: 8px 10px; }}
@@ -513,6 +520,19 @@ FILTER_SCRIPT = """
     });
   });
 
+  // Сохранение условий фильтра: имя спрашиваем и отправляем вместе с формой.
+  document.querySelectorAll('[data-save-filter]').forEach(function (button) {
+    button.addEventListener('click', function () {
+      var form = button.closest('form');
+      if (!form) return;
+      var name = window.prompt('Название условий:');
+      if (!name || !name.trim()) return;
+      var input = form.querySelector('#save-filter-name');
+      if (input) input.value = name.trim();
+      form.submit();
+    });
+  });
+
   // Кнопка «Отмена»: назад по истории браузера.
   document.querySelectorAll('[data-back]').forEach(function (button) {
     button.addEventListener('click', function (event) {
@@ -657,7 +677,6 @@ SECTIONS: tuple[tuple[str, str, bool], ...] = (
     ("/overview", "Обзор", False),
     ("/search", "Поиск", False),
     ("/drafts", "Черновики", False),
-    ("/entity/computers", "Компьютеры", False),
     ("/entity/workplaces", "Рабочие места", False),
     ("/entity/users", "Пользователи", False),
     ("/software", "Программы и лицензии", False),
@@ -665,9 +684,13 @@ SECTIONS: tuple[tuple[str, str, bool], ...] = (
     ("/reports", "Отчёты", False),
     ("/audit", "История изменений", False),
 )
+#: Группа «Компьютеры»: ПК и ноутбуки.
+COMPUTER_SECTIONS: tuple[tuple[str, str, bool], ...] = (
+    ("/entity/computers", "ПК", False),
+    ("/entity/laptops", "Ноутбуки", False),
+)
 #: Группа «Оборудование»: виды техники и картриджи.
 EQUIPMENT_SECTIONS: tuple[tuple[str, str, bool], ...] = (
-    ("/entity/laptops", "Ноутбуки", False),
     ("/entity/printers", "Принтеры", False),
     ("/entity/monitors", "Мониторы", False),
     ("/entity/phones", "Телефоны", False),
@@ -692,6 +715,12 @@ _ICON_PATHS = {
     "search": "<circle cx='11' cy='11' r='6'/><path d='M20 20l-4.5-4.5'/>",
     "computer": "<rect x='3' y='4' width='18' height='12' rx='2'/>"
                 "<path d='M8 20h8M12 16v4'/>",
+    "laptop": "<rect x='4' y='5' width='16' height='10' rx='2'/>"
+              "<path d='M2 19h20'/>",
+    "boxes": "<path d='M12 3l4 2.2v4.6L12 12 8 9.8V5.2z'/>"
+             "<path d='M6 12l4 2.2v4.6L6 21l-4-2.2v-4.6z'/>"
+             "<path d='M18 12l4 2.2v4.6L18 21l-4-2.2v-4.6z'/>"
+             "<path d='M8 5.2L4 7.4M16 5.2l4 2.2M6 14.2l-4 2.2M18 14.2l4 2.2'/>",
     "device": "<rect x='3' y='5' width='18' height='14' rx='2'/>"
               "<path d='M7 10h10M7 14h6'/>",
     "workplace": "<path d='M3 7h18M5 7v13M19 7v13M5 13h14'/>",
@@ -735,7 +764,7 @@ _LINK_ICONS = {
     "/search": "search",
     "/drafts": "note",
     "/entity/computers": "computer",
-    "/entity/laptops": "computer",
+    "/entity/laptops": "laptop",
     "/entity/printers": "device",
     "/entity/monitors": "computer",
     "/entity/phones": "device",
@@ -799,6 +828,15 @@ def layout(title: str, account: dict | None, body: str, active: str = "",
         links = [_menu_link(href, label, active)
                  for href, label, admin_only in SECTIONS
                  if is_admin or not admin_only]
+        computer_links = [
+            _menu_link(href, label, active)
+            for href, label, admin_only in COMPUTER_SECTIONS
+            if is_admin or not admin_only
+        ]
+        links.append(
+            "<details class='nav-group'><summary>Компьютеры</summary>"
+            + "".join(computer_links) + "</details>"
+        )
         equipment_links = [
             _menu_link(href, label, active)
             for href, label, admin_only in EQUIPMENT_SECTIONS
@@ -826,7 +864,7 @@ def layout(title: str, account: dict | None, body: str, active: str = "",
         sync_time = datetime.now().strftime("%H:%M")
         sidebar = (
             "<div class='sidebar'>"
-            f"<div class='side-brand'>{icon('overview', 20)}<span>CMDB</span></div>"
+            f"<div class='side-brand'>{icon('boxes', 20)}<span>CMDB</span></div>"
             f"{''.join(links)}"
             "<div class='conn-card'>"
             "<div class='conn-row'><span class='conn-dot'></span>"
@@ -858,6 +896,8 @@ def layout(title: str, account: dict | None, body: str, active: str = "",
             "<input name='q' placeholder='Поиск по CMDB…' aria-label='Поиск'>"
             "</form>"
             "<span class='spacer'></span>"
+            f"<a class='icon-btn' href='{esc(target)}' title='Обновить'>"
+            f"{icon('sync', 18)}</a>"
             f"{toggle}"
             f"<div class='who'><b>{esc(account.get('login'))}</b>"
             f"<span>{esc(role_label)}{esc(scope)}</span></div>"
@@ -870,7 +910,9 @@ def layout(title: str, account: dict | None, body: str, active: str = "",
         f"<!doctype html><html lang='ru' data-theme='{theme_attr}'><head>"
         "<meta charset='utf-8'>"
         "<meta name='viewport' content='width=device-width, initial-scale=1'>"
-        f"<title>{esc(title)} — CMDB</title><style{marker}>{CSS}</style>"
+        f"<title>{esc(title)} — CMDB</title>"
+        "<link rel='icon' href='/favicon.ico'>"
+        f"<style{marker}>{CSS}</style>"
         "</head><body>"
         f"<div class='shell'>{sidebar}<div class='content'>"
         f"{topbar}<div class='page-head'><div><h1>{esc(title)}</h1>"
@@ -890,6 +932,7 @@ def login_layout(body: str, nonce: str = "", theme: str = "dark") -> str:
         "<meta charset='utf-8'>"
         "<meta name='viewport' content='width=device-width, initial-scale=1'>"
         "<title>Вход — CMDB</title>"
+        "<link rel='icon' href='/favicon.ico'>"
         f"<style{marker}>{CSS}</style></head><body>{body}</body></html>"
     )
 
@@ -950,6 +993,7 @@ __all__ = [
     "DARK",
     "LIGHT",
     "SECTIONS",
+    "COMPUTER_SECTIONS",
     "EQUIPMENT_SECTIONS",
     "REFERENCE_SECTIONS",
     "LAST_SECTIONS",

@@ -80,10 +80,6 @@ class LinksTab(QWidget):
         self.type_combo.currentIndexChanged.connect(lambda _index: self.refresh())
         filter_row.addWidget(self.type_combo)
 
-        refresh_button = QPushButton("Обновить")
-        refresh_button.setObjectName("secondary")
-        refresh_button.clicked.connect(self.refresh)
-        filter_row.addWidget(refresh_button)
         root.addLayout(filter_row)
 
         actions = QHBoxLayout()

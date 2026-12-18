@@ -21,6 +21,7 @@ from PyQt5.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+from ui.design.widgets import Card, EmptyState, PageHeader, make_button
 from ui.tablefit import fit_columns
 
 
@@ -42,7 +43,12 @@ class ValuesTab(QWidget):
     def _build_ui(self) -> None:
         root = QVBoxLayout(self)
         root.setContentsMargins(16, 16, 16, 16)
-        root.setSpacing(10)
+        root.setSpacing(12)
+
+        self.page_header = PageHeader(
+            "Значения справочников", "Кабинеты, КЕ, модели и другие значения форм", self
+        )
+        root.addWidget(self.page_header)
 
         hint = QLabel(
             "Значения подсказываются в формах и фильтрах. Переименование "
@@ -53,7 +59,11 @@ class ValuesTab(QWidget):
         hint.setWordWrap(True)
         root.addWidget(hint)
 
-        self.table = QTableWidget(0, 4, self)
+        table_card = Card(self)
+        table_layout = QVBoxLayout(table_card)
+        table_layout.setContentsMargins(8, 8, 8, 8)
+        table_layout.setSpacing(6)
+        self.table = QTableWidget(0, 4, table_card)
         self.table.setHorizontalHeaderLabels(
             ["Атрибут", "Значение", "Записей", "Применимо к"]
         )
@@ -64,19 +74,18 @@ class ValuesTab(QWidget):
         self.table.verticalHeader().setVisible(False)
         self.table.horizontalHeader().setStretchLastSection(True)
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.Interactive)
-        root.addWidget(self.table, 1)
+        table_layout.addWidget(self.table, 1)
+        self.empty_state = EmptyState("Значений нет.", table_card)
+        self.empty_state.setVisible(False)
+        table_layout.addWidget(self.empty_state)
+        root.addWidget(table_card, 1)
 
         row = QHBoxLayout()
-        refresh = QPushButton("Обновить")
-        refresh.setObjectName("secondary")
-        refresh.clicked.connect(self.refresh)
-        rename = QPushButton("Переименовать")
-        rename.setObjectName("primary")
+        row.setSpacing(8)
+        rename = make_button("Переименовать", "primary", parent=self)
         rename.clicked.connect(self.rename_value)
-        delete = QPushButton("Удалить")
-        delete.setObjectName("danger")
+        delete = make_button("Удалить", "danger", parent=self)
         delete.clicked.connect(self.delete_value)
-        row.addWidget(refresh)
         row.addWidget(rename)
         row.addWidget(delete)
         row.addStretch(1)
@@ -104,6 +113,7 @@ class ValuesTab(QWidget):
                     cell.setData(Qt.UserRole, item)
                 self.table.setItem(row, column, cell)
         fit_columns(self.table)
+        self.empty_state.setVisible(not self.items)
         self.table.setColumnWidth(2, max(180, self.table.columnWidth(2)))
 
     def _selected(self) -> dict | None:

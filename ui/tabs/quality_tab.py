@@ -8,21 +8,30 @@
 from __future__ import annotations
 
 from PyQt5.QtCore import Qt, pyqtSignal
+from PyQt5.QtGui import QColor
 from PyQt5.QtWidgets import (
     QAbstractItemView,
-    QHBoxLayout,
     QHeaderView,
     QLabel,
+    QStyledItemDelegate,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
     QWidget,
 )
 
-from ui import style
-from ui.design.widgets import Card, EmptyState, PageHeader, make_button
+from ui.design import theme
+from ui.design.widgets import Card, EmptyState, PageHeader
 from ui.design.theme import theme_manager
 from ui.tablefit import fit_columns
+
+
+class ProblemDelegate(QStyledItemDelegate):
+    """Красный текст проблемы; цвет берётся из темы при каждой отрисовке."""
+
+    def initStyleOption(self, option, index) -> None:  # noqa: N802 - имя из Qt
+        super().initStyleOption(option, index)
+        option.palette.setColor(option.palette.Text, theme.color("danger"))
 
 
 class QualityTab(QWidget):
@@ -70,6 +79,7 @@ class QualityTab(QWidget):
         self.table.verticalHeader().setVisible(False)
         self.table.horizontalHeader().setStretchLastSection(True)
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.Interactive)
+        self.table.setItemDelegateForColumn(0, ProblemDelegate(self.table))
         self.table.doubleClicked.connect(self._open_row)
         table_layout.addWidget(self.table, 1)
 
@@ -79,13 +89,6 @@ class QualityTab(QWidget):
 
         root.addWidget(table_card, 1)
 
-        actions = QHBoxLayout()
-        actions.setSpacing(8)
-        refresh = make_button("Обновить", "secondary", parent=self)
-        refresh.clicked.connect(self.refresh)
-        actions.addWidget(refresh)
-        actions.addStretch(1)
-        root.addLayout(actions)
 
     def refresh(self) -> None:
         """Перечитывает отчёт."""
@@ -101,7 +104,6 @@ class QualityTab(QWidget):
         self.table.setRowCount(len(self.issues))
         for row, issue in enumerate(self.issues):
             problem = QTableWidgetItem(str(issue["problem"]))
-            problem.setForeground(style.error_color())
             problem.setData(Qt.UserRole, str(issue["entity"]))
             self.table.setItem(row, 0, problem)
             self.table.setItem(row, 1, QTableWidgetItem(str(issue["object"])))
@@ -127,12 +129,8 @@ class QualityTab(QWidget):
             self.empty_state.setVisible(empty)
 
     def refresh_theme(self, *_args) -> None:
-        """Обновляет цвет проблем после смены темы."""
-        color = style.error_color()
-        for row in range(self.table.rowCount()):
-            item = self.table.item(row, 0)
-            if item is not None:
-                item.setForeground(color)
+        """Перерисовывает таблицу после смены темы."""
+        self.table.viewport().update()
         if hasattr(self, "page_header"):
             self.page_header.refresh_theme()
 

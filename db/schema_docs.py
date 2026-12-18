@@ -237,6 +237,7 @@ TABLES: dict[str, tuple[str, dict[str, str]]] = {
             "changed_at": "Когда (UTC)",
             "changed_by": "Кто изменил запись",
             "details": "JSON с изменёнными полями: было и стало",
+            "device_id": "ID техники для фильтра журнала",
         },
     ),
     "statuses": (

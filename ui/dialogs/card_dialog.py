@@ -185,9 +185,6 @@ class CardDialog(QDialog):
         self.edit_button = QPushButton("Изменить")
         self.edit_button.setObjectName("primary")
         self.edit_button.clicked.connect(self._edit)
-        self.refresh_button = QPushButton("Обновить")
-        self.refresh_button.setObjectName("secondary")
-        self.refresh_button.clicked.connect(self.reload)
         self.document_button = QPushButton("Документ")
         self.document_button.setObjectName("secondary")
         self.document_button.setToolTip(
@@ -223,7 +220,6 @@ class CardDialog(QDialog):
         buttons.addWidget(self.document_button)
         buttons.addWidget(self.attachments_button)
         buttons.addWidget(self.transfer_button)
-        buttons.addWidget(self.refresh_button)
         buttons.addStretch(1)
         buttons.addWidget(close_button)
         root.addLayout(buttons)

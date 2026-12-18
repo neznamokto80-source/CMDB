@@ -29,6 +29,7 @@ from services.inventory_service import RESULTS
 from utils.documents import inventory_protocol, write_document
 from utils.errors import CmdbError
 from utils.timeutil import to_local_text
+from ui.design.widgets import Card, EmptyState, PageHeader, make_button
 from ui.tablefit import fit_columns
 
 
@@ -50,7 +51,12 @@ class InventoryTab(QWidget):
     def _build_ui(self) -> None:
         root = QVBoxLayout(self)
         root.setContentsMargins(16, 16, 16, 16)
-        root.setSpacing(10)
+        root.setSpacing(12)
+
+        self.page_header = PageHeader(
+            "Инвентаризация", "Проверка техники: найдено, не найдено, лишнее", self
+        )
+        root.addWidget(self.page_header)
 
         hint = QLabel(
             "Инвентаризация отмечает, что нашли, чего нет и что лишнее. "
@@ -61,22 +67,22 @@ class InventoryTab(QWidget):
         root.addWidget(hint)
 
         top = QHBoxLayout()
+        top.setSpacing(8)
         top.addWidget(QLabel("Проверка:"))
         self.session_combo = QComboBox()
         self.session_combo.setMinimumWidth(320)
         self.session_combo.currentIndexChanged.connect(self._on_session_changed)
         top.addWidget(self.session_combo, 1)
-        self.start_button = QPushButton("Новая проверка")
-        self.start_button.setObjectName("primary")
+        self.start_button = make_button("Новая проверка", "primary", parent=self)
         self.start_button.clicked.connect(self._start)
-        self.close_button = QPushButton("Закрыть проверку")
-        self.close_button.setObjectName("secondary")
+        self.close_button = make_button("Закрыть проверку", "secondary", parent=self)
         self.close_button.clicked.connect(self._close)
         top.addWidget(self.start_button)
         top.addWidget(self.close_button)
         root.addLayout(top)
 
         scan_row = QHBoxLayout()
+        scan_row.setSpacing(8)
         scan_row.addWidget(QLabel("Сканировать номер:"))
         self.scan_edit = QLineEdit()
         self.scan_edit.setPlaceholderText(
@@ -84,13 +90,16 @@ class InventoryTab(QWidget):
         )
         self.scan_edit.returnPressed.connect(self._scan)
         scan_row.addWidget(self.scan_edit, 1)
-        self.mark_button = QPushButton("Найдено")
-        self.mark_button.setObjectName("primary")
+        self.mark_button = make_button("Найдено", "primary", parent=self)
         self.mark_button.clicked.connect(lambda: self._mark_selected("ok"))
         scan_row.addWidget(self.mark_button)
         root.addLayout(scan_row)
 
-        self.table = QTableWidget(0, 7, self)
+        table_card = Card(self)
+        table_layout = QVBoxLayout(table_card)
+        table_layout.setContentsMargins(8, 8, 8, 8)
+        table_layout.setSpacing(6)
+        self.table = QTableWidget(0, 7, table_card)
         self.table.setHorizontalHeaderLabels(
             ["Отметка", "Тип", "Инвентарный №", "Модель", "Кабинет", "РМ", "Расположение"]
         )
@@ -101,31 +110,28 @@ class InventoryTab(QWidget):
         self.table.verticalHeader().setVisible(False)
         self.table.horizontalHeader().setStretchLastSection(True)
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.Interactive)
-        root.addWidget(self.table, 1)
+        table_layout.addWidget(self.table, 1)
+        self.empty_state = EmptyState("Проверок нет. Нажмите «Новая проверка».", table_card)
+        self.empty_state.setVisible(False)
+        table_layout.addWidget(self.empty_state)
+        root.addWidget(table_card, 1)
 
         buttons = QHBoxLayout()
-        missing = QPushButton("Не найдено")
-        missing.setObjectName("danger")
+        buttons.setSpacing(8)
+        missing = make_button("Не найдено", "danger", parent=self)
         missing.clicked.connect(lambda: self._mark_selected("missing"))
-        extra = QPushButton("Лишнее")
-        extra.setObjectName("secondary")
+        extra = make_button("Лишнее", "secondary", parent=self)
         extra.clicked.connect(lambda: self._mark_selected("extra"))
-        clear = QPushButton("Снять отметку")
-        clear.setObjectName("secondary")
+        clear = make_button("Снять отметку", "secondary", parent=self)
         clear.clicked.connect(self._unmark_selected)
         self.mark_buttons = (missing, extra, clear)
-        protocol = QPushButton("Протокол")
-        protocol.setObjectName("primary")
+        protocol = make_button("Протокол", "primary", parent=self)
         protocol.clicked.connect(self._print_protocol)
-        refresh = QPushButton("Обновить")
-        refresh.setObjectName("secondary")
-        refresh.clicked.connect(self.refresh)
         buttons.addWidget(missing)
         buttons.addWidget(extra)
         buttons.addWidget(clear)
         buttons.addWidget(protocol)
         buttons.addStretch(1)
-        buttons.addWidget(refresh)
         root.addLayout(buttons)
 
         self.progress = QLabel("")
@@ -184,6 +190,7 @@ class InventoryTab(QWidget):
         self.items = []
         if self.session_id is None:
             self.table.setRowCount(0)
+            self.empty_state.setVisible(True)
             self.progress.setText("Проверок нет. Нажмите «Новая проверка».")
             return
         try:
@@ -194,6 +201,7 @@ class InventoryTab(QWidget):
             self.items = []
             totals = {"ok": 0, "missing": 0, "extra": 0, "total": 0}
         self.table.setRowCount(len(self.items))
+        self.empty_state.setVisible(not self.items)
         for row, item in enumerate(self.items):
             values = (
                 str(item.get("result_label") or "—"),

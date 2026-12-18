@@ -254,9 +254,9 @@ class MainWindow(QMainWindow):
         add_item("Обзор", self.overview_tab, icon_name="layout-dashboard")
         add_item("Поиск", self.search_tab, icon_name="search")
         add_item("Черновики", self.drafts_tab, icon_name="file-text")
-        computers_item = add_item(
-            "Компьютеры", self.computers_tab, icon_name="monitor"
-        )
+        # «Компьютеры» — только группа, внутри «ПК» и «Ноутбуки».
+        computers_item = add_group("Компьютеры", "monitor")
+        add_item("ПК", self.computers_tab, computers_item, "monitor")
         add_item("Ноутбуки", self.laptops_tab, computers_item, "laptop")
         computers_item.setExpanded(False)
 
@@ -307,6 +307,7 @@ class MainWindow(QMainWindow):
             self.overview_tab.sectionRequested.connect(self._open_overview_section)
         self.drafts_tab.openRequested.connect(self.open_record)
         self.drafts_tab.recordsChanged.connect(self._on_records_changed)
+        self.audit_tab.openRequested.connect(self.open_record)
 
         # Правка справочника меняет подписи и списки статусов во всех разделах.
         self.statuses_tab.recordsChanged.connect(self._on_statuses_changed)

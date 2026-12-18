@@ -180,7 +180,8 @@ CREATE TABLE IF NOT EXISTS audit_log (
     action       TEXT NOT NULL,   -- CREATE | UPDATE | DELETE | ATTACH | DETACH
     changed_at   TEXT NOT NULL,
     changed_by   TEXT NOT NULL,
-    details      TEXT             -- JSON: {поле: [было, стало]}
+    details      TEXT,            -- JSON: {поле: [было, стало]}
+    device_id    INTEGER          -- ID техники для быстрого фильтра
 );
 CREATE INDEX IF NOT EXISTS ix_audit_key
     ON audit_log(table_name, business_key, changed_at DESC);

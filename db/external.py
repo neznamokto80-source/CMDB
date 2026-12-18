@@ -211,6 +211,33 @@ class ExternalConnection:
         self._identity_cache[key] = column
         return column
 
+    def _postgres_identity_column(self, table: str) -> str | None:
+        """Колонка IDENTITY у таблицы PostgreSQL (для RETURNING)."""
+        key = table.strip('"').lower()
+        cache_key = "pg:" + key
+        if cache_key in self._identity_cache:
+            return self._identity_cache[cache_key]
+        column = None
+        try:
+            raw = self._raw.cursor()
+            raw.execute(
+                "SELECT column_name FROM information_schema.columns"
+                " WHERE table_schema = current_schema()"
+                " AND table_name = %s"
+                " AND (is_identity = 'YES'"
+                "      OR column_default LIKE 'nextval%%')"
+                " ORDER BY ordinal_position LIMIT 1",
+                (key,),
+            )
+            row = raw.fetchone()
+            raw.close()
+            if row is not None:
+                column = str(row[0])
+        except Exception:  # noqa: BLE001 - нет прав/старая версия
+            column = None
+        self._identity_cache[cache_key] = column
+        return column
+
     def _last_insert_id(self, sql: str, cursor) -> int | None:
         if not re.match(r"\s*INSERT\b", sql, re.I):
             return None
@@ -285,12 +312,37 @@ class ExternalConnection:
                             )
                         except Exception:  # noqa: BLE001
                             out_var = None
+                returning = False
+                if self.engine == "postgresql" and re.match(
+                    r"\s*INSERT\b", text, re.I
+                ) and "RETURNING" not in text.upper():
+                    match = re.match(
+                        r'\s*INSERT\s+INTO\s+("?[\w]+"?)', text, re.I
+                    )
+                    column = (
+                        self._postgres_identity_column(match.group(1))
+                        if match else None
+                    )
+                    if column:
+                        text = (
+                            text.rstrip().rstrip(";")
+                            + f' RETURNING "{column}"'
+                        )
+                        returning = True
                 if bind:
                     raw.execute(text, bind)
                 else:
                     raw.execute(text)
                 columns = [item[0] for item in (raw.description or [])]
                 lastrowid = None
+                if returning:
+                    try:
+                        row = raw.fetchone()
+                        lastrowid = (
+                            int(row[0]) if row and row[0] is not None else None
+                        )
+                    except Exception:  # noqa: BLE001
+                        lastrowid = None
                 if out_var is not None:
                     try:
                         value = out_var.get_value()

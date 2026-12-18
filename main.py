@@ -271,6 +271,9 @@ def main(argv: list[str] | None = None) -> int:
     try:
         logger.info("Создаю QApplication")
         app = QApplication(sys.argv[:1])
+        from ui.design.dialogs import install_dialog_filter
+
+        install_dialog_filter(app)
         app.setApplicationName(APP_NAME)
         app.setApplicationVersion(APP_VERSION)
         install_excepthook()

@@ -110,15 +110,15 @@ class CartridgeDialog(QDialog):
                     self.selected_printers.append(number)
             self._refresh_printers()
 
-        buttons = QDialogButtonBox(
-            QDialogButtonBox.Ok | QDialogButtonBox.Cancel, self
-        )
-        buttons.button(QDialogButtonBox.Ok).setText("Сохранить")
-        buttons.button(QDialogButtonBox.Ok).setObjectName("primary")
-        buttons.button(QDialogButtonBox.Cancel).setText("Отмена")
-        buttons.accepted.connect(self.accept)
-        buttons.rejected.connect(self.reject)
-        layout.addWidget(buttons)
+        buttons = QHBoxLayout()
+        buttons.addStretch(1)
+        cancel_button = make_button("Отмена", "ghost", parent=self)
+        cancel_button.clicked.connect(self.reject)
+        save_button = make_button("Сохранить", "primary", parent=self)
+        save_button.clicked.connect(self.accept)
+        buttons.addWidget(cancel_button)
+        buttons.addWidget(save_button)
+        layout.addLayout(buttons)
 
     def _load_printers(self) -> None:
         """Заполняет выпадающий список принтеров из справочника принтеров."""
@@ -260,10 +260,8 @@ class CartridgesTab(QWidget):
         self.edit_button.clicked.connect(self.open_edit)
         self.delete_button = make_button("Удалить", "danger", parent=self)
         self.delete_button.clicked.connect(self.open_delete)
-        refresh = make_button("Обновить", "secondary", parent=self)
-        refresh.clicked.connect(self.refresh)
         for button in (
-            self.add_button, self.edit_button, self.delete_button, refresh
+            self.add_button, self.edit_button, self.delete_button
         ):
             actions.addWidget(button)
         actions.addStretch(1)

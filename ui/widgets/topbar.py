@@ -221,11 +221,6 @@ class TopBar(QFrame):
         brand_layout.addLayout(brand_text)
         layout.addWidget(brand)
 
-        separator = QFrame(self)
-        separator.setObjectName("topbar_separator")
-        separator.setFixedWidth(1)
-        layout.addWidget(separator)
-
         self.search = GlobalSearch(services, self)
         self.search.searchRequested.connect(self.searchRequested)
         self.search.openRequested.connect(self.openRequested)
@@ -312,11 +307,8 @@ class TopBar(QFrame):
         self.set_theme(theme.current_theme_id())
 
     def _apply_logo(self) -> None:
-        icon = style.app_icon()
-        if icon.isNull():
-            self.logo_icon.setPixmap(icons.icon_pixmap("boxes", 26))
-        else:
-            self.logo_icon.setPixmap(icon.pixmap(QSize(26, 26)))
+        # Логотип как у карточки «Всего оборудования»: цвет зависит от темы.
+        self.logo_icon.setPixmap(icons.icon_pixmap("boxes", 26))
 
 
 __all__ = ["GlobalSearch", "TopBar"]

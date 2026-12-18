@@ -23,6 +23,7 @@ from PyQt5.QtWidgets import (
 
 from services import AppServices
 from services.search_service import SEARCH_KINDS
+from ui.design.widgets import Card, EmptyState, PageHeader, make_button
 from ui.models.search_model import SearchModel
 from ui.widgets.search_widget import SearchLineEdit
 from utils.tasks import FunctionTask
@@ -46,19 +47,24 @@ class SearchTab(QWidget):
 
     def _build_ui(self) -> None:
         root = QVBoxLayout(self)
-        root.setContentsMargins(12, 12, 12, 12)
-        root.setSpacing(10)
+        root.setContentsMargins(16, 16, 16, 16)
+        root.setSpacing(12)
+
+        self.page_header = PageHeader(
+            "Поиск", "Сквозной поиск по рабочим местам, технике и пользователям", self
+        )
+        root.addWidget(self.page_header)
 
         # Сканер штрихкодов и QR работает как клавиатура: ввёл код и Enter.
         scan_row = QHBoxLayout()
+        scan_row.setSpacing(8)
         scan_label = QLabel("Сканировать код:")
         self.scan_edit = SearchLineEdit("Наклейка с QR или штрихкодом", 260)
         self.scan_edit.setToolTip(
             "Наведите сканер и нажмите Enter: карточка откроется сразу"
         )
         self.scan_edit.returnPressed.connect(self.scan_code)
-        self.scan_button = QPushButton("Открыть")
-        self.scan_button.setObjectName("secondary")
+        self.scan_button = make_button("Открыть", "secondary", parent=self)
         self.scan_button.clicked.connect(self.scan_code)
         scan_row.addWidget(scan_label)
         scan_row.addWidget(self.scan_edit, 1)
@@ -66,6 +72,7 @@ class SearchTab(QWidget):
         root.addLayout(scan_row)
 
         row = QHBoxLayout()
+        row.setSpacing(8)
         self.kind_combo = QComboBox(self)
         for value, label in SEARCH_KINDS:
             self.kind_combo.addItem(label, value)
@@ -78,13 +85,16 @@ class SearchTab(QWidget):
         self.search.returnPressed.connect(self.run_search)
         row.addWidget(self.search, 1)
 
-        self.search_button = QPushButton("Найти")
-        self.search_button.setObjectName("primary")
+        self.search_button = make_button("Найти", "primary", parent=self)
         self.search_button.clicked.connect(self.run_search)
         row.addWidget(self.search_button)
         root.addLayout(row)
 
-        self.view = QTableView(self)
+        table_card = Card(self)
+        table_layout = QVBoxLayout(table_card)
+        table_layout.setContentsMargins(8, 8, 8, 8)
+        table_layout.setSpacing(6)
+        self.view = QTableView(table_card)
         self.proxy.setSourceModel(self.model)
         self.proxy.setSortCaseSensitivity(Qt.CaseInsensitive)
         self.view.setModel(self.proxy)
@@ -97,7 +107,11 @@ class SearchTab(QWidget):
         self.view.horizontalHeader().setStretchLastSection(True)
         self.view.horizontalHeader().setSectionResizeMode(QHeaderView.Interactive)
         self.view.doubleClicked.connect(self._open_selected)
-        root.addWidget(self.view, 1)
+        table_layout.addWidget(self.view, 1)
+        self.empty_state = EmptyState("Ничего не найдено.", table_card)
+        self.empty_state.setVisible(False)
+        table_layout.addWidget(self.empty_state)
+        root.addWidget(table_card, 1)
 
         self.hint = QLabel(
             "Показаны все записи выбранного раздела. Введите запрос, чтобы "
@@ -135,6 +149,7 @@ class SearchTab(QWidget):
         self._task = None
         self.search_button.setEnabled(True)
         self.model.set_rows(list(rows or []))
+        self.empty_state.setVisible(self.model.rowCount() == 0)
         fit_columns(self.view)
         text = self.search.text().strip()
         self.hint.setText(
@@ -148,6 +163,7 @@ class SearchTab(QWidget):
         self._task = None
         self.search_button.setEnabled(True)
         self.hint.setText("Поиск не выполнен.")
+        self.empty_state.setVisible(True)
         QMessageBox.warning(self, "Ошибка поиска", message)
 
     # ------------------------------------------------------------------ #

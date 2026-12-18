@@ -15,6 +15,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field as dc_field
 from datetime import date
+from urllib.parse import urlencode
 
 from utils.fields import (
     ENTITY_KEYS,
@@ -321,7 +322,8 @@ def split_filter_operator(text: str) -> tuple[str, str]:
 
 
 def filter_html(action: str, choices: list[Choice], values: dict,
-                hidden: dict | None = None, key: str = "") -> str:
+                hidden: dict | None = None, key: str = "",
+                saved: list[dict] | None = None) -> str:
     """Карточка фильтров: поля со списками и кнопки.
 
     Панель сворачивается кликом по заголовку, как в программе. Состояние
@@ -364,16 +366,35 @@ def filter_html(action: str, choices: list[Choice], values: dict,
         f"<input type='hidden' name='{esc(name)}' value='{esc(value)}'>"
         for name, value in (hidden or {}).items()
     )
+    saved_items = []
+    for item in (saved or []):
+        name = str(item.get("name") or "")
+        item_values = dict(item.get("values") or {})
+        query = urlencode({f"f_{field}": value
+                           for field, value in item_values.items()})
+        saved_items.append(
+            f"<a href='{esc(action)}?{esc(query)}'>{esc(name)}</a>"
+        )
+    if not saved_items:
+        saved_items.append("<span class='muted'>Сохранённых условий нет</span>")
+    saved_html = (
+        "<details class='ov-menu'><summary class='btn'>Мои условия</summary>"
+        f"<div class='ov-menu-body'>{''.join(saved_items)}</div></details>"
+    )
     return (
         f"<details class='panel' data-key='{esc(key)}'>"
         "<summary><span class='title'>Фильтры</span>"
         "<span class='toggle-hint'>Развернуть</span></summary>"
         "<form method='get' action='" + esc(action) + "'>"
         + extra
+        + "<input type='hidden' name='save_name' id='save-filter-name'>"
         + "<div class='filters'>" + "".join(inputs) + "</div>"
         "<div class='actions'><button class='btn btn-primary'>Показать</button>"
-        f"<a class='btn btn-ghost' href='{esc(action)}?reset=1'>Сбросить</a></div>"
-        "</form></details>"
+        f"<a class='btn btn-ghost' href='{esc(action)}?reset=1'>Сбросить</a>"
+        "<button type='button' class='btn' data-save-filter='1'>"
+        "Сохранить условия</button>"
+        + saved_html
+        + "</div></form></details>"
     )
 
 

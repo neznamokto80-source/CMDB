@@ -78,4 +78,7 @@ def qapp():
         pytest.skip("Qt недоступен: нет графического сеанса (QApplication не стартует)")
 
     application = QApplication.instance() or QApplication([])
+    from ui.design.dialogs import install_dialog_filter
+
+    install_dialog_filter(application)
     yield application

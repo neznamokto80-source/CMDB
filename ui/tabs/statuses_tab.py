@@ -28,6 +28,7 @@ from PyQt5.QtWidgets import (
 
 from services import AppServices
 from ui import style
+from ui.design.widgets import Card, EmptyState, PageHeader, make_button
 from ui.widgets.search_widget import SearchLineEdit
 from utils.errors import CmdbError
 from utils.validators import STATUS_SCOPE_LABELS, STATUS_SCOPES
@@ -82,13 +83,15 @@ class StatusDialog(QDialog):
             index = self.scope_combo.findData(str(item["applies_to"]))
             self.scope_combo.setCurrentIndex(index if index >= 0 else 0)
 
-        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel, self)
-        buttons.button(QDialogButtonBox.Ok).setText("Сохранить")
-        buttons.button(QDialogButtonBox.Ok).setObjectName("primary")
-        buttons.button(QDialogButtonBox.Cancel).setText("Отмена")
-        buttons.accepted.connect(self.accept)
-        buttons.rejected.connect(self.reject)
-        layout.addWidget(buttons)
+        buttons = QHBoxLayout()
+        buttons.addStretch(1)
+        cancel_button = make_button("Отмена", "ghost", parent=self)
+        cancel_button.clicked.connect(self.reject)
+        save_button = make_button("Сохранить", "primary", parent=self)
+        save_button.clicked.connect(self.accept)
+        buttons.addWidget(cancel_button)
+        buttons.addWidget(save_button)
+        layout.addLayout(buttons)
 
     def _confirm_scope(self, scope: str) -> bool:
         """Предупреждает, что у записей остался бы неподходящий статус.
@@ -190,8 +193,13 @@ class StatusesTab(QWidget):
 
     def _build_ui(self) -> None:
         root = QVBoxLayout(self)
-        root.setContentsMargins(12, 12, 12, 12)
-        root.setSpacing(10)
+        root.setContentsMargins(16, 16, 16, 16)
+        root.setSpacing(12)
+
+        self.page_header = PageHeader(
+            "Статусы", "Справочник статусов техники, пользователей и рабочих мест", self
+        )
+        root.addWidget(self.page_header)
 
         self.search = SearchLineEdit(
             "Поиск по статусам: код, название, комментарий…", parent=self
@@ -201,29 +209,27 @@ class StatusesTab(QWidget):
         root.addWidget(self.search)
 
         actions = QHBoxLayout()
-        self.add_button = QPushButton("Добавить")
-        self.add_button.setObjectName("primary")
+        actions.setSpacing(8)
+        self.add_button = make_button("Добавить", "primary", parent=self)
         self.add_button.clicked.connect(self.open_create)
-        self.edit_button = QPushButton("Изменить")
-        self.edit_button.setObjectName("secondary")
+        self.edit_button = make_button("Изменить", "secondary", parent=self)
         self.edit_button.clicked.connect(self.open_edit)
-        self.delete_button = QPushButton("Удалить")
-        self.delete_button.setObjectName("danger")
+        self.delete_button = make_button("Удалить", "danger", parent=self)
         self.delete_button.clicked.connect(self.open_delete)
-        refresh_button = QPushButton("Обновить")
-        refresh_button.setObjectName("secondary")
-        refresh_button.clicked.connect(self.refresh)
         for button in (
             self.add_button,
             self.edit_button,
             self.delete_button,
-            refresh_button,
         ):
             actions.addWidget(button)
         actions.addStretch(1)
         root.addLayout(actions)
 
-        self.table = QTableWidget(0, len(COLUMNS), self)
+        table_card = Card(self)
+        table_layout = QVBoxLayout(table_card)
+        table_layout.setContentsMargins(8, 8, 8, 8)
+        table_layout.setSpacing(6)
+        self.table = QTableWidget(0, len(COLUMNS), table_card)
         self.table.setHorizontalHeaderLabels(COLUMNS)
         self.table.setAlternatingRowColors(True)
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
@@ -233,7 +239,11 @@ class StatusesTab(QWidget):
         self.table.horizontalHeader().setStretchLastSection(True)
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.Interactive)
         self.table.doubleClicked.connect(lambda _index: self.open_edit())
-        root.addWidget(self.table, 1)
+        table_layout.addWidget(self.table, 1)
+        self.empty_state = EmptyState("Статусов нет.", table_card)
+        self.empty_state.setVisible(False)
+        table_layout.addWidget(self.empty_state)
+        root.addWidget(table_card, 1)
 
         self.hint = QLabel("")
         self.hint.setObjectName("hint")
@@ -276,6 +286,7 @@ class StatusesTab(QWidget):
                     cell.setTextAlignment(int(Qt.AlignRight | Qt.AlignVCenter))
                 self.table.setItem(row, column, cell)
         fit_columns(self.table)
+        self.empty_state.setVisible(not items)
         shown = f"Найдено: {len(items)}." if query else f"Статусов в справочнике: {len(items)}."
         self.hint.setText(
             f"{shown} «Записей» — сколько актуальных записей используют статус. "

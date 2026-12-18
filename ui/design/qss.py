@@ -134,12 +134,22 @@ QLabel[badge="true"] {
     font-size: ${font_caption}px; font-weight: 600;
     background-color: $chip_bg; color: $chip_text;
 }
-QLabel[badge="true"][status="active"] { background-color: $success_bg; color: $success; }
+QLabel[badge="true"][status="active"] {
+    background-color: $badge_success_bg; color: $badge_success_text;
+}
 QLabel[badge="true"][status="stock"],
-QLabel[badge="true"][status="storage"] { background-color: $accent_bg; color: $accent; }
-QLabel[badge="true"][status="repair"] { background-color: $warning_bg; color: $warning; }
-QLabel[badge="true"][status="written_off"] { background-color: $danger_bg; color: $danger; }
-QLabel[badge="true"][status="archived"] { background-color: $chip_bg; color: $text_muted; }
+QLabel[badge="true"][status="storage"] {
+    background-color: $badge_accent_bg; color: $badge_accent_text;
+}
+QLabel[badge="true"][status="repair"] {
+    background-color: $badge_warning_bg; color: $badge_warning_text;
+}
+QLabel[badge="true"][status="written_off"] {
+    background-color: $badge_danger_bg; color: $badge_danger_text;
+}
+QLabel[badge="true"][status="archived"] {
+    background-color: $badge_muted_bg; color: $badge_muted_text;
+}
 
 QLineEdit, QComboBox, QDateEdit, QDateTimeEdit {
     background-color: $input_bg; color: $input_text; border: 1px solid $input_border;
@@ -212,7 +222,8 @@ QPushButton#secondary:disabled {
     border-color: $button_disabled_border;
 }
 QPushButton#danger {
-    background-color: $danger_button_bg; color: $danger; border: 1px solid $danger;
+    background-color: $danger_button_bg; color: $danger_text;
+    border: 1px solid $danger;
     border-radius: ${radius_lg}px; padding: 10px 20px;
     font-size: ${font_body}px; font-weight: 600;
 }
@@ -236,12 +247,14 @@ QTableView::item:selected, QTableWidget::item:selected {
     background-color: $table_selected; color: $table_selected_text;
 }
 QTableView::item:disabled, QTableWidget::item:disabled { color: $disabled_text; }
+QHeaderView { background-color: $table_header_bg; border: none; }
 QHeaderView::section {
     background-color: $table_header_bg; color: $table_header_text; border: none;
     border-bottom: 1px solid $table_border; border-right: 1px solid $table_border;
     padding: 8px; font-weight: 600; font-size: ${font_small}px;
 }
 QTableCornerButton::section { background-color: $table_header_bg; border: none; }
+QTableView QWidget, QTableWidget QWidget { background-color: $table_bg; }
 
 QTabWidget::pane {
     border: 1px solid $tab_border; border-radius: ${radius_lg}px;

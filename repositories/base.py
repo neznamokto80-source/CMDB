@@ -36,6 +36,7 @@ from utils import validators
 from utils.diff import diff_dicts
 from utils.errors import (
     ConflictError,
+    DatabaseError,
     NotFoundError,
     StaleVersionError,
     ValidationError,
@@ -685,6 +686,10 @@ class VersionedRepository:
             cursor = conn.execute(sql, params)
         except sqlite3.IntegrityError as exc:
             raise ConflictError(self._humanize(exc, values)) from exc
+        if cursor.lastrowid is None:
+            raise DatabaseError(
+                f"Не удалось получить ID новой записи таблицы {self.data_table}"
+            )
         row_id = int(cursor.lastrowid)
         if self.entity_id_column:
             conn.execute(

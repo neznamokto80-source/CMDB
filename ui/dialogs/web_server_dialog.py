@@ -82,9 +82,17 @@ class WebServerDialog(QDialog):
         self.stop_button.clicked.connect(self.stop_local)
         self.open_button = QPushButton("Открыть в браузере")
         self.open_button.clicked.connect(self.open_browser)
+        self.https_button = QPushButton("Включить HTTPS")
+        self.https_button.setObjectName("secondary")
+        self.https_button.setToolTip(
+            "Создать самоподписанный сертификат для входа с телефона "
+            "и другого компьютера"
+        )
+        self.https_button.clicked.connect(self.enable_https)
         local_buttons.addWidget(self.start_button)
         local_buttons.addWidget(self.stop_button)
         local_buttons.addWidget(self.open_button)
+        local_buttons.addWidget(self.https_button)
         local_buttons.addStretch(1)
         local_form.addRow(local_buttons)
         self.local_status = QLabel("Состояние: проверяю…")
@@ -181,6 +189,15 @@ class WebServerDialog(QDialog):
     def open_browser(self) -> None:
         url = self.controller.open_in_browser()
         self.local_status.setText(f"Состояние: открыт браузер — {url}")
+
+    def enable_https(self) -> None:
+        """Создаёт сертификат и включает HTTPS в config.json."""
+        result = self.controller.ensure_https(self.host_edit.text().strip())
+        if result.get("ok"):
+            QMessageBox.information(self, "Веб-сервер", str(result["message"]))
+        else:
+            QMessageBox.warning(self, "Веб-сервер", str(result["message"]))
+        self.refresh_state()
 
     def check_remote(self) -> None:
         status = self.controller.remote_status(

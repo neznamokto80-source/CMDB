@@ -1,7 +1,7 @@
 """Вкладка «Журнал изменений»: кто, когда и что изменил."""
 from __future__ import annotations
 
-from PyQt5.QtCore import QSortFilterProxyModel, Qt
+from PyQt5.QtCore import QSortFilterProxyModel, Qt, pyqtSignal
 from PyQt5.QtWidgets import (
     QAbstractItemView,
     QComboBox,
@@ -9,6 +9,7 @@ from PyQt5.QtWidgets import (
     QHBoxLayout,
     QHeaderView,
     QLabel,
+    QLineEdit,
     QTableView,
     QMessageBox,
     QVBoxLayout,
@@ -23,11 +24,32 @@ from utils.export import default_name, export_csv
 from utils.paths import app_dir
 from ui.tablefit import fit_columns
 
+#: Раздел карточки по имени таблицы в журнале.
+AUDIT_ENTITY_MAP = {
+    "workplaces": "workplaces",
+    "users": "users",
+    "computers": "computers",
+    "laptops": "laptops",
+    "printers": "printers",
+    "monitors": "monitors",
+    "phones": "phones",
+    "workplace_equipment": "links",
+    "user_equipment": "assignments",
+}
+#: Вид техники в таблице devices и раздел интерфейса.
+DEVICE_TYPE_ENTITIES = {
+    "pc": "computers",
+    "laptop": "laptops",
+    "printer": "printers",
+    "monitor": "monitors",
+    "phone": "phones",
+}
+
 # Таблицы, по которым можно фильтровать журнал.
 AUDIT_TABLES = (
     ("", "Все объекты"),
     ("workplaces", "Рабочие места"),
-    ("computers", "Компьютеры"),
+    ("computers", "ПК"),
     ("printers", "Принтеры"),
     ("monitors", "Мониторы"),
     ("workplace_equipment", "Связи"),
@@ -36,6 +58,9 @@ AUDIT_TABLES = (
 
 class AuditTab(QWidget):
     """Просмотр audit_log с фильтрами и выгрузкой."""
+
+    #: Двойной клик: раздел и ключ записи.
+    openRequested = pyqtSignal(str, str)
 
     def __init__(self, services: AppServices, config=None, parent=None):
         super().__init__(parent)
@@ -69,9 +94,15 @@ class AuditTab(QWidget):
         self.search.searchTriggered.connect(lambda _text: self.refresh())
         row.addWidget(self.search, 1)
 
-        refresh_button = make_button("Обновить", "secondary", parent=self)
-        refresh_button.clicked.connect(self.refresh)
-        row.addWidget(refresh_button)
+        self.device_edit = QLineEdit(self)
+        self.device_edit.setPlaceholderText("ID устройства")
+        self.device_edit.setMaximumWidth(120)
+        self.device_edit.setToolTip(
+            "Показать только действия с техникой по её ID"
+        )
+        self.device_edit.returnPressed.connect(self.refresh)
+        self.device_edit.editingFinished.connect(self.refresh)
+        row.addWidget(self.device_edit)
 
         export_button = make_button("Экспорт CSV", "secondary", parent=self)
         export_button.clicked.connect(self.export_csv)
@@ -94,6 +125,7 @@ class AuditTab(QWidget):
         self.view.verticalHeader().setVisible(False)
         self.view.horizontalHeader().setStretchLastSection(True)
         self.view.horizontalHeader().setSectionResizeMode(QHeaderView.Interactive)
+        self.view.doubleClicked.connect(self._open_row)
         table_layout.addWidget(self.view, 1)
 
         self.empty_state = EmptyState("Записей в журнале нет.", table_card)
@@ -108,8 +140,12 @@ class AuditTab(QWidget):
 
     def refresh(self) -> None:
         """Перечитывает журнал с учётом фильтров."""
+        device_text = self.device_edit.text().strip()
+        device_id = int(device_text) if device_text.isdigit() else None
         self.model.refresh(
-            str(self.table_combo.currentData() or ""), self.search.text().strip()
+            str(self.table_combo.currentData() or ""),
+            self.search.text().strip(),
+            device_id,
         )
         fit_columns(self.view)
         self.hint.setText(
@@ -118,6 +154,36 @@ class AuditTab(QWidget):
         )
         if hasattr(self, "empty_state"):
             self.empty_state.setVisible(self.model.rowCount() == 0)
+
+    def _open_row(self, index) -> None:
+        """Двойной клик открывает карточку записи из журнала."""
+        source = self.proxy.mapToSource(index)
+        row = source.row()
+        if not 0 <= row < len(self.model.rows):
+            return
+        item = self.model.rows[row]
+        table = str(item.get("table_name") or "")
+        key = str(item.get("business_key") or "")
+        if not key:
+            return
+        entity = AUDIT_ENTITY_MAP.get(table, "")
+        if table == "devices":
+            entity = self._device_entity(key)
+        if entity:
+            self.openRequested.emit(entity, key)
+
+    def _device_entity(self, inventory_no: str) -> str:
+        """Раздел техники по инвентарному номеру."""
+        try:
+            row = self.services.database.query_one(
+                "SELECT device_type FROM devices WHERE inventory_no = ?",
+                (inventory_no,),
+            )
+        except Exception:  # noqa: BLE001 - журнал не должен падать
+            return ""
+        if row is None:
+            return ""
+        return DEVICE_TYPE_ENTITIES.get(str(row["device_type"] or ""), "")
 
     def export_csv(self) -> None:
         """Выгрузка журнала в CSV."""

@@ -29,6 +29,7 @@ from services.license_service import display_date
 from utils.errors import CmdbError
 from utils.timeutil import parse_iso
 from utils.validators import EQUIPMENT_LABELS
+from ui.design.widgets import Card, PageHeader, make_button
 from ui.tablefit import fit_columns
 from ui.dialogs.software_dialog import (
     DeviceAssignDialog,
@@ -82,15 +83,24 @@ class SoftwareTab(QWidget):
     def _build_ui(self) -> None:
         root = QVBoxLayout(self)
         root.setContentsMargins(16, 16, 16, 16)
-        root.setSpacing(10)
+        root.setSpacing(12)
+
+        self.page_header = PageHeader(
+            "Программы и лицензии", "Учёт программ, ключей, мест и устройств", self
+        )
+        root.addWidget(self.page_header)
 
         self.summary = QLabel("")
         self.summary.setObjectName("hint")
         root.addWidget(self.summary)
 
-        splitter = QSplitter(Qt.Vertical, self)
+        table_card = Card(self)
+        card_layout = QVBoxLayout(table_card)
+        card_layout.setContentsMargins(8, 8, 8, 8)
+        card_layout.setSpacing(6)
+        splitter = QSplitter(Qt.Vertical, table_card)
 
-        self.table = QTableWidget(0, len(LICENSE_COLUMNS), self)
+        self.table = QTableWidget(0, len(LICENSE_COLUMNS), table_card)
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.table.setAlternatingRowColors(True)
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
@@ -118,46 +128,34 @@ class SoftwareTab(QWidget):
         devices_layout.addWidget(self.devices_table, 1)
         splitter.addWidget(devices_page)
         splitter.setSizes([400, 200])
-        root.addWidget(splitter, 1)
+        card_layout.addWidget(splitter, 1)
+        root.addWidget(table_card, 1)
 
         # Два ряда кнопок: программы и лицензии. Иначе текст обрезается.
         buttons = QHBoxLayout()
-        buttons.setSpacing(6)
-        self.add_software_button = QPushButton("Добавить программу…")
-        self.add_software_button.setObjectName("secondary")
+        buttons.setSpacing(8)
+        self.add_software_button = make_button("Добавить программу…", "secondary", parent=self)
         self.add_software_button.clicked.connect(self.add_software)
-        self.edit_software_button = QPushButton("Изменить программу…")
-        self.edit_software_button.setObjectName("secondary")
+        self.edit_software_button = make_button("Изменить программу…", "secondary", parent=self)
         self.edit_software_button.clicked.connect(self.edit_software)
-        self.remove_software_button = QPushButton("Удалить программу")
-        self.remove_software_button.setObjectName("danger")
+        self.remove_software_button = make_button("Удалить программу", "danger", parent=self)
         self.remove_software_button.clicked.connect(self.remove_software)
-        self.add_license_button = QPushButton("Добавить лицензию…")
-        self.add_license_button.setObjectName("primary")
+        self.add_license_button = make_button("Добавить лицензию…", "primary", parent=self)
         self.add_license_button.clicked.connect(self.add_license)
-        self.edit_license_button = QPushButton("Изменить лицензию…")
-        self.edit_license_button.setObjectName("secondary")
+        self.edit_license_button = make_button("Изменить лицензию…", "secondary", parent=self)
         self.edit_license_button.clicked.connect(self.edit_license)
-        self.assign_button = QPushButton("Установить на устройство…")
-        self.assign_button.setObjectName("secondary")
+        self.assign_button = make_button("Установить на устройство…", "secondary", parent=self)
         self.assign_button.clicked.connect(self.assign_device)
-        self.unassign_button = QPushButton("Снять с устройства")
-        self.unassign_button.setObjectName("secondary")
+        self.unassign_button = make_button("Снять с устройства", "secondary", parent=self)
         self.unassign_button.clicked.connect(self.unassign_device)
-        self.remove_button = QPushButton("Удалить лицензию")
-        self.remove_button.setObjectName("danger")
+        self.remove_button = make_button("Удалить лицензию", "danger", parent=self)
         self.remove_button.clicked.connect(self.remove_license)
-        refresh = QPushButton("Обновить")
-        refresh.setObjectName("secondary")
-        refresh.clicked.connect(self.refresh)
-
         for button in (
             self.add_software_button, self.edit_software_button,
             self.remove_software_button,
         ):
             buttons.addWidget(button)
         buttons.addStretch(1)
-        buttons.addWidget(refresh)
         root.addLayout(buttons)
 
         license_buttons = QHBoxLayout()

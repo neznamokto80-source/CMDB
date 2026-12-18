@@ -75,7 +75,7 @@ def _expected_sections(window) -> list[tuple[str, object]]:
         ("Обзор", window.overview_tab),
         ("Поиск", window.search_tab),
         ("Черновики", window.drafts_tab),
-        ("Компьютеры", window.computers_tab),
+        ("ПК", window.computers_tab),
         ("Ноутбуки", window.laptops_tab),
         ("Принтеры", window.printers_tab),
         ("Мониторы", window.monitors_tab),
@@ -258,10 +258,7 @@ def test_overview_uses_real_database_data(window, services, qapp, monkeypatch):
     assert cards["workplaces"].value_label.text() == "1"
     assert cards["users"].value_label.text() == "1"
 
-    assert overview.type_rows["computers"].count_label.text() == "2"
-    assert overview.type_rows["laptops"].count_label.text() == "1"
-    assert overview.type_rows["printers"].count_label.text() == "1"
-    assert overview.type_rows["monitors"].count_label.text() == "0"
+    assert not hasattr(overview, "type_rows")
     assert overview.status_rows["active"].count_label.text() == "2"
     assert overview.status_rows["storage"].count_label.text() == "1"
     assert overview.status_rows["repair"].count_label.text() == "1"

@@ -30,6 +30,7 @@ from PyQt5.QtWidgets import (
 
 from utils.access import ROLES, normalize_role
 from utils.fields import ENTITY_LABELS
+from ui.design.widgets import Card, PageHeader, SectionHeader, make_button
 from ui.dialogs.prefix_dialog import PrefixDialog
 from utils.numbering import NUMBERING_ENTITIES, number_prefix
 from utils.testdb import default_test_db_path
@@ -66,6 +67,11 @@ class SettingsTab(QWidget):
         root.setSpacing(12)
         scroll.setWidget(content)
 
+        self.page_header = PageHeader(
+            "Настройки", "База данных, номера записей, доступ и резервные копии", content
+        )
+        root.addWidget(self.page_header)
+
         intro = QLabel(
             "Настройки сохраняются в config.json рядом с программой. "
             "Путь к базе применяется после перезапуска."
@@ -81,21 +87,21 @@ class SettingsTab(QWidget):
         root.addWidget(self._build_import_export_group())
         root.addStretch(1)
 
-    def _build_database_group(self) -> QGroupBox:
+    def _build_database_group(self) -> Card:
         """Файл базы данных, с которым приложение запускается."""
-        group = QGroupBox("База данных")
+        group = Card()
         layout = QVBoxLayout(group)
         layout.setContentsMargins(16, 12, 16, 12)
         layout.setSpacing(8)
+        layout.addWidget(SectionHeader("База данных", group))
 
         row = QHBoxLayout()
+        row.setSpacing(8)
         self.path_edit = QLineEdit()
         self.path_edit.setPlaceholderText("Путь к файлу .db")
-        browse = QPushButton("Обзор…")
-        browse.setObjectName("secondary")
+        browse = make_button("Обзор…", "secondary", parent=group)
         browse.clicked.connect(self._browse_database)
-        test = QPushButton("Тестовая БД")
-        test.setObjectName("secondary")
+        test = make_button("Тестовая БД", "secondary", parent=group)
         test.setToolTip("Подставить путь к тестовой базе data/cmdb_test.db")
         test.clicked.connect(self._use_test_database)
         row.addWidget(self.path_edit, 1)
@@ -109,20 +115,20 @@ class SettingsTab(QWidget):
         layout.addWidget(self.database_hint)
 
         actions = QHBoxLayout()
-        apply_button = QPushButton("Применить и перезапустить")
-        apply_button.setObjectName("primary")
+        apply_button = make_button("Применить и перезапустить", "primary", parent=group)
         apply_button.clicked.connect(self._apply_database)
         actions.addWidget(apply_button)
         actions.addStretch(1)
         layout.addLayout(actions)
         return group
 
-    def _build_numbering_group(self) -> QGroupBox:
+    def _build_numbering_group(self) -> Card:
         """Префиксы номеров: сводка и отдельное окно заполнения."""
-        group = QGroupBox("Префиксы номеров")
+        group = Card()
         layout = QVBoxLayout(group)
         layout.setContentsMargins(16, 12, 16, 12)
         layout.setSpacing(8)
+        layout.addWidget(SectionHeader("Префиксы номеров", group))
 
         self.numbering_summary = QLabel("")
         self.numbering_summary.setWordWrap(True)
@@ -137,8 +143,7 @@ class SettingsTab(QWidget):
         layout.addWidget(hint)
 
         actions = QHBoxLayout()
-        edit_button = QPushButton("Заполнить префиксы…")
-        edit_button.setObjectName("primary")
+        edit_button = make_button("Заполнить префиксы…", "primary", parent=group)
         edit_button.setToolTip("Открыть окно с полями префиксов")
         edit_button.clicked.connect(self.edit_prefixes)
         actions.addWidget(edit_button)
@@ -148,12 +153,16 @@ class SettingsTab(QWidget):
         layout.addLayout(actions)
         return group
 
-    def _build_access_group(self) -> QGroupBox:
+    def _build_access_group(self) -> Card:
         """Пользователь, роль и кто сейчас работает с базой."""
-        group = QGroupBox("Доступ и активные пользователи")
-        layout = QFormLayout(group)
-        layout.setContentsMargins(16, 12, 16, 12)
+        group = Card()
+        outer = QVBoxLayout(group)
+        outer.setContentsMargins(16, 12, 16, 12)
+        outer.setSpacing(8)
+        outer.addWidget(SectionHeader("Доступ и активные пользователи", group))
+        layout = QFormLayout()
         layout.setSpacing(8)
+        outer.addLayout(layout)
 
         self.user_edit = QLineEdit()
         self.user_edit.setPlaceholderText("Имя для истории и журнала")
@@ -178,11 +187,10 @@ class SettingsTab(QWidget):
         layout.addRow("База", self.network_hint)
 
         row = QHBoxLayout()
-        save = QPushButton("Сохранить доступ")
-        save.setObjectName("primary")
+        row.setSpacing(8)
+        save = make_button("Сохранить доступ", "primary", parent=group)
         save.clicked.connect(self.save_access)
-        show = QPushButton("Кто работает")
-        show.setObjectName("secondary")
+        show = make_button("Кто работает", "secondary", parent=group)
         show.clicked.connect(self.show_active_users)
         row.addWidget(save)
         row.addWidget(show)
@@ -218,19 +226,19 @@ class SettingsTab(QWidget):
             self, "Активные пользователи", "\n".join(lines)
         )
 
-    def _build_backup_group(self) -> QGroupBox:
+    def _build_backup_group(self) -> Card:
         """Резервные копии: каталог, число копий, создание сейчас."""
-        group = QGroupBox("Резервные копии")
+        group = Card()
         layout = QVBoxLayout(group)
         layout.setContentsMargins(16, 12, 16, 12)
         layout.setSpacing(8)
+        layout.addWidget(SectionHeader("Резервные копии", group))
         row = QHBoxLayout()
         row.addWidget(QLabel("Каталог копий:"))
         self.backup_dir_edit = QLineEdit()
         self.backup_dir_edit.setPlaceholderText("data/backup")
         row.addWidget(self.backup_dir_edit, 1)
-        browse = QPushButton("Обзор…")
-        browse.setObjectName("secondary")
+        browse = make_button("Обзор…", "secondary", parent=group)
         browse.clicked.connect(self._browse_backup_dir)
         row.addWidget(browse)
         layout.addLayout(row)
@@ -244,11 +252,9 @@ class SettingsTab(QWidget):
         row2.addStretch(1)
         layout.addLayout(row2)
         actions = QHBoxLayout()
-        create = QPushButton("Создать копию сейчас")
-        create.setObjectName("primary")
+        create = make_button("Создать копию сейчас", "primary", parent=group)
         create.clicked.connect(self._create_backup)
-        save = QPushButton("Сохранить")
-        save.setObjectName("secondary")
+        save = make_button("Сохранить", "secondary", parent=group)
         save.clicked.connect(self.save_backup_settings)
         actions.addWidget(create)
         actions.addWidget(save)
@@ -258,12 +264,16 @@ class SettingsTab(QWidget):
         layout.addLayout(actions)
         return group
 
-    def _build_import_export_group(self) -> QGroupBox:
+    def _build_import_export_group(self) -> Card:
         """Импорт и экспорт: разделитель CSV, строгая проверка кодов."""
-        group = QGroupBox("Импорт и экспорт")
-        layout = QFormLayout(group)
-        layout.setContentsMargins(16, 12, 16, 12)
+        group = Card()
+        outer = QVBoxLayout(group)
+        outer.setContentsMargins(16, 12, 16, 12)
+        outer.setSpacing(8)
+        outer.addWidget(SectionHeader("Импорт и экспорт", group))
+        layout = QFormLayout()
         layout.setSpacing(8)
+        outer.addLayout(layout)
         self.delimiter_edit = QLineEdit()
         self.delimiter_edit.setMaximumWidth(80)
         self.delimiter_edit.setToolTip("Один символ: ; или ,")
@@ -274,8 +284,7 @@ class SettingsTab(QWidget):
         )
         layout.addRow("Строгая проверка кодов", self.lenient_box)
         row = QHBoxLayout()
-        save = QPushButton("Сохранить")
-        save.setObjectName("primary")
+        save = make_button("Сохранить", "primary", parent=group)
         save.clicked.connect(self.save_import_export)
         row.addWidget(save)
         self.import_export_hint = QLabel("")

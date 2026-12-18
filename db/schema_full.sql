@@ -1,5 +1,5 @@
 -- Полная схема CMDB для внешних СУБД.
--- Сгенерировано tools/make_external_schema.py (схема v24).
+-- Сгенерировано tools/make_external_schema.py (схема v25).
 -- Не правьте вручную: пересоберите скриптом.
 
 CREATE TABLE workplaces_data (
@@ -114,7 +114,8 @@ CREATE TABLE audit_log (
     action       TEXT NOT NULL,   -- CREATE | UPDATE | DELETE | ATTACH | DETACH
     changed_at   TEXT NOT NULL,
     changed_by   TEXT NOT NULL,
-    details      TEXT             -- JSON: {поле: [было, стало]}
+    details      TEXT,            -- JSON: {поле: [было, стало]}
+    device_id    INTEGER          -- ID техники для быстрого фильтра
 );
 
 CREATE TABLE statuses (
@@ -952,6 +953,8 @@ CREATE INDEX ix_license_devices_license
     ON license_devices(license_id);
 
 CREATE UNIQUE INDEX ux_cartridges_model_current ON cartridges(model) WHERE deleted = 0;
+
+CREATE INDEX ix_audit_device ON audit_log(device_id, changed_at DESC);
 
 CREATE VIEW workplaces AS
     SELECT w.row_id, w.workplace_id, c.value_text AS code,

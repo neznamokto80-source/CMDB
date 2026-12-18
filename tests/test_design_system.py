@@ -207,7 +207,7 @@ def test_help_dialog_repaints_on_theme_change(qapp):
 def test_import_dialog_and_quality_tab_recolor(qapp, services):
     """Таблицы с сохранёнными цветами обновляются после смены темы."""
     from ui.dialogs.import_dialog import ImportDialog
-    from ui.tabs.quality_tab import QualityTab
+    from ui.tabs.quality_tab import ProblemDelegate, QualityTab
 
     import_dialog = ImportDialog(services, None)
     quality = QualityTab(services)
@@ -224,11 +224,13 @@ def test_import_dialog_and_quality_tab_recolor(qapp, services):
 
         style.apply_theme(qapp, "light")
         assert item.foreground().color().name().upper() == "#DC2626"
-        assert problem.foreground().color().name().upper() == "#DC2626"
+        delegate = quality.table.itemDelegateForColumn(0)
+        assert isinstance(delegate, ProblemDelegate)
+        assert theme.color("danger").name().upper() == "#DC2626"
 
         style.apply_theme(qapp, "dark")
         assert item.foreground().color().name().upper() == "#EF4444"
-        assert problem.foreground().color().name().upper() == "#EF4444"
+        assert theme.color("danger").name().upper() == "#EF4444"
     finally:
         style.apply_theme(qapp, tokens.DEFAULT_THEME)
         import_dialog.deleteLater()

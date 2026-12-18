@@ -75,11 +75,8 @@ class DraftsTab(QWidget):
         self.open_button.clicked.connect(self.open_selected)
         self.delete_button = make_button("Удалить", "danger", parent=self)
         self.delete_button.clicked.connect(self.delete_selected)
-        self.refresh_button = make_button("Обновить", "secondary", parent=self)
-        self.refresh_button.clicked.connect(self.refresh)
         actions.addWidget(self.open_button)
         actions.addWidget(self.delete_button)
-        actions.addWidget(self.refresh_button)
         actions.addStretch(1)
         root.addLayout(actions)
 
@@ -204,7 +201,7 @@ class DraftsTab(QWidget):
 
     def refresh_theme(self) -> None:
         """Обновляет иконки после смены темы."""
-        for button in (self.open_button, self.delete_button, self.refresh_button):
+        for button in (self.open_button, self.delete_button):
             if hasattr(button, "refresh_theme"):
                 button.refresh_theme()
         if hasattr(self, "page_header"):

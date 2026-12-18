@@ -72,6 +72,7 @@ from db.attrs import (
 from repositories.auth_events import EVENT_LABELS, EVENT_REQUEST_BLOCKED
 from services.license_service import KINDS, display_date as license_date
 from repositories.filter_state import FilterStateRepository
+from repositories.saved_filters import SavedFilterRepository
 from services import AppServices
 from services import antivirus
 from services.draft_service import DEVICE_DRAFTS
@@ -90,7 +91,7 @@ from utils.config import load_config
 from utils.documents import inventory_protocol
 from utils.errors import CmdbError, StaleVersionError
 from utils.timeutil import ISO_FORMAT, parse_iso, to_local_text
-from utils.fields import ENTITY_LABELS, FIELDS
+from utils.fields import ENTITY_LABELS, ENTITY_LABELS_PLURAL, FIELDS
 from utils.numbering import (
     NUMBERING_ENTITIES,
     normalize_prefix,
@@ -805,8 +806,7 @@ def _overview_body(database, account: dict, theme: str = "dark",
         f"<details class='ov-menu'><summary class='btn' "
         f"title='Другие действия'>{icon('dots', 16)}</summary>"
         "<div class='ov-menu-body'>"
-        "<a href='/overview'>Обновить</a>"
-        "<a href='/entity/computers'>Открыть «Компьютеры»</a>"
+        "<a href='/entity/computers'>Открыть «ПК»</a>"
         "<a href='/audit'>Журнал изменений</a>"
         "</div></details></div>"
     )
@@ -862,17 +862,20 @@ def _overview_body(database, account: dict, theme: str = "dark",
         + "</tr></thead><tbody>" + rows_html + "</tbody></table></div>"
         + "".join(pager) + "</div>"
     )
-    bottom = (
-        "<div class='ov-bottom'>"
-        + _overview_chart(rows)
-        + "<div class='panel ov-changes'>"
+    changes_panel = (
+        "<div class='panel ov-changes'>"
         "<div class='ov-panel-head'>"
         "<div class='title'>Последние изменения</div>"
         "<div class='tools'><a href='/audit'>Все изменения →</a></div></div>"
         + changes_block
-        + "</div></div>"
+        + "</div>"
     )
-    return f"<div class='ov-cards'>{card_html}</div>{table_panel}{bottom}"
+    return (
+        f"<div class='ov-cards'>{card_html}</div>"
+        + _overview_chart(rows)
+        + table_panel
+        + changes_panel
+    )
 
 
 def _draft_rows(database, account: dict) -> list[dict]:
@@ -889,7 +892,7 @@ def _draft_rows(database, account: dict) -> list[dict]:
         params,
     ):
         entity, section = DEVICE_DRAFTS.get(
-            str(row["device_type"] or ""), ("computers", "Компьютеры")
+            str(row["device_type"] or ""), ("computers", "ПК")
         )
         items.append({
             "entity": entity, "section": section,
@@ -1186,7 +1189,8 @@ def create_app(path: str | None = None,
             account.get("must_change_password")
             or account.get("password_expired")
         ):
-            allowed_paths = ("/password", "/logout", "/login", "/health")
+            allowed_paths = ("/password", "/logout", "/login", "/health",
+                             "/favicon.ico")
             if request.url.path not in allowed_paths:
                 return RedirectResponse("/password", status_code=303)
         response = await call_next(request)
@@ -1214,6 +1218,14 @@ def create_app(path: str | None = None,
     # ------------------------------------------------------------------ #
     #  Служебные
     # ------------------------------------------------------------------ #
+    @application.get("/favicon.ico")
+    def favicon():
+        """Иконка вкладки браузера: та же, что у программы и EXE."""
+        path = Path(__file__).resolve().parent.parent / "assets" / "cmdb.ico"
+        if not path.exists():
+            return Response(status_code=204)
+        return FileResponse(str(path), media_type="image/x-icon")
+
     @application.get("/health")
     def health(request: Request) -> JSONResponse:
         """Короткий ответ без входа; подробности — за входом или по ключу."""
@@ -1600,12 +1612,51 @@ def create_app(path: str | None = None,
             state.save(entity, login, values)
         else:
             values = state.get(entity, login)
+        saved_repo = SavedFilterRepository(database)
+        save_name = str(request.query_params.get("save_name") or "").strip()
+        if save_name and values:
+            saved_repo.save(entity, login, save_name, values)
+            return RedirectResponse(f"/entity/{entity}", status_code=303)
         rows = _entity_rows(database, account, entity, values)
         return _page(
-            request, account, forms.entity_label(entity) + "ы",
-            _list_body(database, entity, rows, values, account),
+            request, account, ENTITY_LABELS_PLURAL.get(
+                entity, forms.entity_label(entity) + "ы"
+            ),
+            _list_body(database, entity, rows, values, account,
+                       saved=saved_repo.list(entity, login)),
             f"/entity/{entity}",
             "Список, фильтры и переход в карточку записи.",
+        )
+
+    @application.get("/entity/{entity}/export.csv")
+    def entity_export(request: Request, entity: str):
+        """Выгрузка списка раздела в CSV с учётом текущих фильтров."""
+        account = _login_or_none(request)
+        if account is None:
+            return _login_redirect()
+        if entity not in FIELDS:
+            return HTMLResponse("Раздел не найден", status_code=404)
+        values = forms.filter_values(request.query_params)
+        if not values:
+            values = FilterStateRepository(database).get(
+                entity, str(account.get("login") or "")
+            )
+        rows = _entity_rows(database, account, entity, values)
+        fields = [item for item in FIELDS.get(entity, ())]
+        key_name = forms.key_field(entity)
+        buffer = io.StringIO()
+        writer = csv.writer(buffer, delimiter=";")
+        writer.writerow(["Ключ"] + [item.label for item in fields])
+        for row in rows:
+            writer.writerow(
+                [str(row.get(key_name) or "")]
+                + [_value_text(item.name, row.get(item.name)) for item in fields]
+            )
+        filename = f"{entity}.csv"
+        return Response(
+            content=buffer.getvalue().encode("utf-8-sig"),
+            media_type="text/csv; charset=utf-8",
+            headers={"Content-Disposition": f"attachment; filename={filename}"},
         )
 
     # ------------------------------------------------------------------ #
@@ -2544,8 +2595,7 @@ def create_app(path: str | None = None,
                 "Добавить программу</a>"
                 + ("<a class='btn btn-primary' href='/software?new=license'>"
                    "Добавить лицензию</a>" if software else "")
-                + "<a class='btn btn-ghost' href='/software'>Обновить</a>"
-                "</div>"
+                + "</div>"
             )
 
         if selected is not None:
@@ -3692,6 +3742,16 @@ def create_app(path: str | None = None,
                    + (chip("доступен", "ok") if antivirus.available()
                       else chip("не найден", "warn"))
                    + "</p>")
+            + card("HTTPS для телефона и другого компьютера",
+                   "<p>Сертификат создаётся одной кнопкой: локальные адреса "
+                   "и имя компьютера попадут в сертификат автоматически.</p>"
+                   "<form method='post' action='/server/https'>"
+                   "<button class='btn btn-primary'>Включить HTTPS</button>"
+                   "</form>"
+                   "<p class='muted'>После включения перезапустите сервер "
+                   "в программе и откройте адрес https://&lt;адрес ПК&gt;:порт. "
+                   "Браузер покажет предупреждение самоподписанного "
+                   "сертификата — выберите «Дополнительно → Перейти».</p>")
             + card("Запуск и остановка",
                    "<p>Сервер запускает и останавливает только программа: "
                    "пункт меню «Веб-сервер…». Там же запуск на другом "
@@ -3701,6 +3761,23 @@ def create_app(path: str | None = None,
         )
         return _page(request, account, "Веб-сервер", body, "/server",
                      "Состояние сервера веб-версии.")
+
+    @application.post("/server/https")
+    def server_https(request: Request):
+        """Создаёт самоподписанный сертификат и включает HTTPS."""
+        account = _login_or_none(request)
+        if account is None:
+            return _login_redirect()
+        if access.denied(account, "admin"):
+            return _denied(account)
+        from web.server import WebServerController
+
+        controller = WebServerController(db_path=application.state.db_path)
+        result = controller.ensure_https()
+        return RedirectResponse(
+            "/server?https=" + ("ok" if result.get("ok") else "error"),
+            status_code=303,
+        )
 
     # ------------------------------------------------------------------ #
     #  API
@@ -3928,13 +4005,13 @@ def _entity_rows(database, account: dict, entity: str,
 
 
 def _list_body(database, entity: str, rows: list[dict], values: dict,
-               account: dict) -> str:
+               account: dict, saved: list[dict] | None = None) -> str:
     """Фильтры, кнопки действий и таблица списка."""
     fields = {item.name for item in FIELDS.get(entity, ())}
     names = [name for name in LIST_PRIORITY if name in fields]
     if not names:
         names = sorted(fields)
-    columns = ["Ключ"] + [_label(entity, name) for name in names]
+    columns = ["Ключ"] + [_label(entity, name) for name in names] + ["Действия"]
     key_name = forms.key_field(entity)
     table_rows = []
     for row in rows:
@@ -3945,13 +4022,23 @@ def _list_body(database, entity: str, rows: list[dict], values: dict,
         cells = [key_cell]
         for name in names:
             cells.append(esc(_value_text(name, row.get(name))))
+        cells.append(
+            "<div class='row-actions'>"
+            f"<a class='btn btn-ghost' href='/entity/{entity}/{esc(key)}'>"
+            "Карточка</a>"
+            f"<a class='btn btn-ghost' "
+            f"href='/entity/{entity}/{esc(key)}/history'>История</a></div>"
+        )
         table_rows.append(cells)
-    actions = ""
+    actions = []
     if can_edit(account):
-        actions = (
+        actions.append(
             f"<a class='btn btn-primary' href='/entity/{entity}/new/form'>"
             "Добавить</a>"
         )
+    actions.append(
+        f"<a class='btn' href='/entity/{entity}/export.csv'>Экспорт CSV</a>"
+    )
     condition, params = scope_sql(database, entity,
                                   department_scope(account))
     return (
@@ -3959,8 +4046,8 @@ def _list_body(database, entity: str, rows: list[dict], values: dict,
                           forms.filter_fields(database, entity,
                                               department_scope(account),
                                               condition, tuple(params)),
-                          values, key=entity)
-        + f"<p class='actions'>{actions}</p>"
+                          values, key=entity, saved=saved)
+        + f"<p class='actions'>{''.join(actions)}</p>"
         + render_table(Table(columns, table_rows,
                              foot=f"Строк: {len(rows)}. Фильтры ищут по "
                                   "части значения."))
