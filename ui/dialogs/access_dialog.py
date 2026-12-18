@@ -33,6 +33,12 @@ from PyQt5.QtWidgets import (
 from utils.access import ROLES, ROLE_LABELS
 from utils.errors import CmdbError
 from ui.design.widgets import set_state
+from ui.dialogs.changes_dialog import (
+    ReviewField,
+    diff_fields,
+    review_changes,
+    snapshot,
+)
 from ui.tablefit import fit_columns
 
 #: Колонки списка: подпись и ключ.
@@ -64,6 +70,7 @@ class UserEditDialog(QDialog):
         self._build_ui()
         self._fill()
         self._update_password_state()
+        self._initial_values = snapshot(self._review_fields())
 
     def _build_ui(self) -> None:
         root = QVBoxLayout(self)
@@ -147,10 +154,10 @@ class UserEditDialog(QDialog):
             QDialogButtonBox.Ok | QDialogButtonBox.Cancel, self
         )
         save = self.buttons.button(QDialogButtonBox.Ok)
-        save.setText("Сохранить")
+        save.setText("Проверить")
         save.setObjectName("primary")
         self.buttons.button(QDialogButtonBox.Cancel).setText("Отмена")
-        self.buttons.accepted.connect(self._save)
+        self.buttons.accepted.connect(self.review)
         self.buttons.rejected.connect(self.reject)
         root.addWidget(self.buttons)
 
@@ -259,6 +266,30 @@ class UserEditDialog(QDialog):
             )
             return None
         return keyword
+
+    def _review_fields(self) -> list[ReviewField]:
+        """Поля учётной записи для окна изменений."""
+        return [
+            ReviewField("login", "Логин", widget=self.login_edit),
+            ReviewField("full_name", "ФИО", widget=self.full_name_edit),
+            ReviewField("department", "Подразделение", widget=self.department_edit),
+            ReviewField("role", "Роль", widget=self.role_combo),
+            ReviewField("active", "Вход разрешён", widget=self.active_check),
+            ReviewField("allow_reset", "Сброс пароля",
+                        widget=self.allow_reset_check),
+            ReviewField("keyword", "Ключевое слово",
+                        widget=self.keyword_edit, secret=True),
+            ReviewField("password", "Пароль",
+                        widget=self.password_edit, secret=True),
+            ReviewField("no_password", "Без пароля",
+                        widget=self.no_password_check),
+        ]
+
+    def review(self) -> None:
+        """Показывает изменения и сохраняет после подтверждения."""
+        changes = diff_fields(self._review_fields(), self._initial_values)
+        if review_changes(self, changes):
+            self._save()
 
     def _save(self) -> None:
         login = self.login_edit.text().strip().lower()

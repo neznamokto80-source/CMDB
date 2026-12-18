@@ -28,6 +28,12 @@ from PyQt5.QtWidgets import (
 )
 
 from ui.design.widgets import Card, EmptyState, PageHeader, make_button
+from ui.dialogs.changes_dialog import (
+    ReviewField,
+    diff_fields,
+    review_changes,
+    snapshot,
+)
 from ui.tablefit import fit_columns
 from ui.widgets.search_widget import SearchLineEdit
 from utils.errors import CmdbError
@@ -110,15 +116,38 @@ class CartridgeDialog(QDialog):
                     self.selected_printers.append(number)
             self._refresh_printers()
 
+        self._initial_values = snapshot(self._review_fields())
+
         buttons = QHBoxLayout()
         buttons.addStretch(1)
         cancel_button = make_button("Отмена", "ghost", parent=self)
         cancel_button.clicked.connect(self.reject)
-        save_button = make_button("Сохранить", "primary", parent=self)
-        save_button.clicked.connect(self.accept)
+        save_button = make_button("Проверить", "primary", parent=self)
+        save_button.clicked.connect(self.review)
         buttons.addWidget(cancel_button)
         buttons.addWidget(save_button)
         layout.addLayout(buttons)
+
+    def _printers_text(self) -> str:
+        """Привязанные принтеры одной строкой."""
+        return ", ".join(
+            self.printer_labels.get(number, number)
+            for number in self.selected_printers
+        )
+
+    def _review_fields(self) -> list[ReviewField]:
+        """Поля картриджа для окна изменений."""
+        return [
+            ReviewField("model", "Модель картриджа", widget=self.model_edit),
+            ReviewField("comment", "Комментарий", widget=self.comment_edit),
+            ReviewField("printers", "Принтеры", getter=self._printers_text),
+        ]
+
+    def review(self) -> None:
+        """Показывает изменения и сохраняет после подтверждения."""
+        changes = diff_fields(self._review_fields(), self._initial_values)
+        if review_changes(self, changes):
+            self.accept()
 
     def _load_printers(self) -> None:
         """Заполняет выпадающий список принтеров из справочника принтеров."""

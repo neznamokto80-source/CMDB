@@ -41,6 +41,12 @@ from PyQt5.QtWidgets import (
 
 from services import AppServices
 from ui import style
+from ui.dialogs.changes_dialog import (
+    ReviewField,
+    diff_fields,
+    review_changes,
+    snapshot,
+)
 from ui.dialogs.values_dialog import ValuesDialog
 from ui.widgets.field_options import field_values
 from utils.errors import CmdbError, StaleVersionError, ValidationError
@@ -115,6 +121,7 @@ class EntityDialog(QDialog):
             self._load(key)
         else:
             self._fill_key_prefix()
+        self._initial_values = snapshot(self._review_fields())
 
     # ------------------------------------------------------------------ #
     #  Построение формы
@@ -166,7 +173,7 @@ class EntityDialog(QDialog):
             QDialogButtonBox.Ok | QDialogButtonBox.Cancel, self
         )
         save_button = self.buttons.button(QDialogButtonBox.Ok)
-        save_button.setText("Сохранить")
+        save_button.setText("Проверить")
         save_button.setObjectName("primary")
         self.buttons.button(QDialogButtonBox.Cancel).setText("Отмена")
         self.draft_button = self.buttons.addButton(
@@ -176,7 +183,7 @@ class EntityDialog(QDialog):
             "Сохранить неполную запись и вернуться к ней позже"
         )
         self.draft_button.clicked.connect(self.accept_draft)
-        self.buttons.accepted.connect(self.accept)
+        self.buttons.accepted.connect(self.review)
         self.buttons.rejected.connect(self.reject)
         # Подсказка про дату: календарь открывается стрелкой у поля.
         if any(field.kind in ("date", "month") for field in self.fields):
@@ -858,6 +865,28 @@ class EntityDialog(QDialog):
             QMessageBox.warning(self, "Не удалось сохранить", str(exc))
             return False
         return True
+
+    def _review_fields(self) -> list[ReviewField]:
+        """Поля формы для окна изменений."""
+        fields: list[ReviewField] = []
+        for field in self.fields:
+            widget = self.widgets.get(field.name)
+            if widget is not None:
+                fields.append(ReviewField(field.name, field.label, widget=widget))
+        for field in self.link_fields:
+            widget = self.link_widgets.get(field.name)
+            if widget is not None:
+                fields.append(ReviewField(field.name, field.label, widget=widget))
+        return fields
+
+    def review(self) -> None:
+        """Проверяет изменения и сохраняет запись после подтверждения."""
+        if self.missing:
+            self.reject()
+            return
+        changes = diff_fields(self._review_fields(), self._initial_values)
+        if review_changes(self, changes):
+            self.accept()
 
     def accept(self) -> None:
         """Сохраняет запись и закрывает диалог только при успехе."""

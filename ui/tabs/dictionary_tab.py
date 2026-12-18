@@ -35,6 +35,12 @@ from db.attrs import (
     ENTITY_TYPES,
 )
 from ui.design.widgets import Card, EmptyState, PageHeader, make_button
+from ui.dialogs.changes_dialog import (
+    ReviewField,
+    diff_fields,
+    review_changes,
+    snapshot,
+)
 from ui.tablefit import fit_columns
 from ui.widgets.search_widget import SearchLineEdit
 from utils.errors import CmdbError
@@ -93,15 +99,42 @@ class DictionaryValueDialog(QDialog):
             grid.addWidget(box, index // 3, index % 3)
         layout.addLayout(grid)
 
+        self._initial_values = snapshot(self._review_fields())
+
         buttons = QHBoxLayout()
         buttons.addStretch(1)
         cancel_button = make_button("Отмена", "ghost", parent=self)
         cancel_button.clicked.connect(self.reject)
-        save_button = make_button("Сохранить", "primary", parent=self)
-        save_button.clicked.connect(self.accept)
+        save_button = make_button("Проверить", "primary", parent=self)
+        save_button.clicked.connect(self.review)
         buttons.addWidget(cancel_button)
         buttons.addWidget(save_button)
         layout.addLayout(buttons)
+
+    def _applies_text(self) -> str:
+        """Отмеченные типы сущностей одной строкой."""
+        return ", ".join(
+            title for entity_type, title in ENTITY_TYPES
+            if self._boxes[entity_type].isChecked()
+        )
+
+    def _review_fields(self) -> list[ReviewField]:
+        """Поля значения справочника для окна изменений."""
+        fields = [ReviewField("value", "Значение", widget=self.value_edit)]
+        for name, edit in self.extra_edits.items():
+            fields.append(ReviewField(
+                name, ATTR_EXTRA_LABELS.get(name, name), widget=edit
+            ))
+        fields.append(ReviewField(
+            "applies", "Применимо к", getter=self._applies_text
+        ))
+        return fields
+
+    def review(self) -> None:
+        """Показывает изменения и сохраняет после подтверждения."""
+        changes = diff_fields(self._review_fields(), self._initial_values)
+        if review_changes(self, changes):
+            self.accept()
 
     def values(self) -> tuple[str, list[str]]:
         """Введённый текст и отмеченные типы сущностей."""

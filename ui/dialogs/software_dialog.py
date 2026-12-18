@@ -21,6 +21,12 @@ from PyQt5.QtWidgets import (
 )
 
 from services.license_service import KINDS
+from ui.dialogs.changes_dialog import (
+    ReviewField,
+    diff_fields,
+    review_changes,
+    snapshot,
+)
 from utils.errors import CmdbError
 
 
@@ -72,16 +78,32 @@ class SoftwareDialog(QDialog):
         form.addRow("Вид", self.kind_combo)
         form.addRow("Примечание", self.notes_edit)
         layout.addLayout(form)
+        self._initial_values = snapshot(self._review_fields())
 
         buttons = QDialogButtonBox(
             QDialogButtonBox.Ok | QDialogButtonBox.Cancel, self
         )
-        buttons.button(QDialogButtonBox.Ok).setText("Сохранить")
+        buttons.button(QDialogButtonBox.Ok).setText("Проверить")
         buttons.button(QDialogButtonBox.Ok).setObjectName("primary")
         buttons.button(QDialogButtonBox.Cancel).setText("Отмена")
-        buttons.accepted.connect(self.accept)
+        buttons.accepted.connect(self.review)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
+
+    def _review_fields(self) -> list[ReviewField]:
+        """Поля программы для окна изменений."""
+        return [
+            ReviewField("name", "Название", widget=self.name_edit),
+            ReviewField("vendor", "Изготовитель", widget=self.vendor_edit),
+            ReviewField("kind", "Вид", widget=self.kind_combo),
+            ReviewField("notes", "Примечание", widget=self.notes_edit),
+        ]
+
+    def review(self) -> None:
+        """Показывает изменения и сохраняет после подтверждения."""
+        changes = diff_fields(self._review_fields(), self._initial_values)
+        if review_changes(self, changes):
+            self.accept()
 
     def accept(self) -> None:  # noqa: D401 - имя из Qt
         name = self.name_edit.text().strip()
@@ -171,16 +193,33 @@ class LicenseDialog(QDialog):
         hint.setObjectName("hint")
         hint.setWordWrap(True)
         layout.addWidget(hint)
+        self._initial_values = snapshot(self._review_fields())
 
         buttons = QDialogButtonBox(
             QDialogButtonBox.Ok | QDialogButtonBox.Cancel, self
         )
-        buttons.button(QDialogButtonBox.Ok).setText("Сохранить")
+        buttons.button(QDialogButtonBox.Ok).setText("Проверить")
         buttons.button(QDialogButtonBox.Ok).setObjectName("primary")
         buttons.button(QDialogButtonBox.Cancel).setText("Отмена")
-        buttons.accepted.connect(self.accept)
+        buttons.accepted.connect(self.review)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
+
+    def _review_fields(self) -> list[ReviewField]:
+        """Поля лицензии для окна изменений."""
+        return [
+            ReviewField("software", "Программа", widget=self.software_combo),
+            ReviewField("key", "Ключ", widget=self.key_edit),
+            ReviewField("seats", "Оплачено мест", widget=self.seats_spin),
+            ReviewField("until", "Действует до", widget=self.until_edit),
+            ReviewField("notes", "Примечание", widget=self.notes_edit),
+        ]
+
+    def review(self) -> None:
+        """Показывает изменения и сохраняет после подтверждения."""
+        changes = diff_fields(self._review_fields(), self._initial_values)
+        if review_changes(self, changes):
+            self.accept()
 
     def _until_text(self) -> str:
         if self.until_edit.date() == QDate(2000, 1, 1):

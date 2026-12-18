@@ -29,6 +29,12 @@ from PyQt5.QtWidgets import (
 from services import AppServices
 from ui import style
 from ui.design.widgets import Card, EmptyState, PageHeader, make_button
+from ui.dialogs.changes_dialog import (
+    ReviewField,
+    diff_fields,
+    review_changes,
+    snapshot,
+)
 from ui.widgets.search_widget import SearchLineEdit
 from utils.errors import CmdbError
 from utils.validators import STATUS_SCOPE_LABELS, STATUS_SCOPES
@@ -83,12 +89,14 @@ class StatusDialog(QDialog):
             index = self.scope_combo.findData(str(item["applies_to"]))
             self.scope_combo.setCurrentIndex(index if index >= 0 else 0)
 
+        self._initial_values = snapshot(self._review_fields())
+
         buttons = QHBoxLayout()
         buttons.addStretch(1)
         cancel_button = make_button("Отмена", "ghost", parent=self)
         cancel_button.clicked.connect(self.reject)
-        save_button = make_button("Сохранить", "primary", parent=self)
-        save_button.clicked.connect(self.accept)
+        save_button = make_button("Проверить", "primary", parent=self)
+        save_button.clicked.connect(self.review)
         buttons.addWidget(cancel_button)
         buttons.addWidget(save_button)
         layout.addLayout(buttons)
@@ -139,6 +147,21 @@ class StatusDialog(QDialog):
         box.addButton("Отмена", QMessageBox.RejectRole)
         box.exec_()
         return box.clickedButton() is change_button
+
+    def _review_fields(self) -> list[ReviewField]:
+        """Поля статуса для окна изменений."""
+        return [
+            ReviewField("code", "Код", widget=self.code_edit),
+            ReviewField("label", "Название", widget=self.label_edit),
+            ReviewField("scope", "Применяется к", widget=self.scope_combo),
+            ReviewField("comment", "Комментарий", widget=self.comment_edit),
+        ]
+
+    def review(self) -> None:
+        """Показывает изменения и сохраняет после подтверждения."""
+        changes = diff_fields(self._review_fields(), self._initial_values)
+        if review_changes(self, changes):
+            self.accept()
 
     def _save(self) -> bool:
         """Пишет статус через сервис. False — диалог остаётся открытым."""
