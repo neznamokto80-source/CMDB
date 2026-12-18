@@ -13,6 +13,9 @@
     --onefile падает с «DLL load failed»;
   * hidden-import'ы фильтруются по фактической импортируемости, поэтому
     отсутствие openpyxl или pytest не ломает сборку;
+  * сборка идёт только на проверенном Python 3.11–3.12: на Python 3.14
+    PyQt5 5.15 даёт сбои запуска и плагина Qt (инцидент v3.14.0);
+  * в готовом EXE проверяется наличие плагина Qt platforms/qwindows.dll;
   * версия приложения в имя EXE не попадает: она видна только в справке
     приложения, поэтому обновление версии не меняет путь к файлу на сетевом
     диске и ярлыки пользователей продолжают работать.
@@ -44,6 +47,9 @@ try:
     from gui.version import APP_VERSION
 except Exception:  # pragma: no cover - сборка не должна падать из-за версии
     APP_VERSION = "0"
+
+# Проверенные версии Python для PyQt5 5.15 (CI собирает на 3.12).
+SUPPORTED_PYTHON = ((3, 11), (3, 12))
 
 # Обязательные для PyQt5 модули: без них EXE не запускается.
 HIDDEN_IMPORTS = [
@@ -357,6 +363,35 @@ def copy_runtime_files() -> None:
         print(f"  рабочие файлы: {target}")
 
 
+def check_python_version() -> bool:
+    """Не позволяет собирать EXE на непроверенной версии Python."""
+    current = sys.version_info[:2]
+    if current not in SUPPORTED_PYTHON:
+        print(
+            f"  [ошибка] Python {sys.version.split()[0]} не поддерживается сборкой: "
+            "нужен Python 3.11 или 3.12 (на 3.14 ломается запуск PyQt5/Qt)."
+        )
+        return False
+    print(f"  Python: {sys.version.split()[0]}")
+    return True
+
+
+def check_qt_platform(path: Path) -> tuple[bool, str]:
+    """Проверяет, что в EXE попал плагин Qt platforms/qwindows.dll."""
+    try:
+        from PyInstaller.archive.readers import CArchiveReader
+
+        toc = CArchiveReader(str(path)).toc
+    except Exception as exc:  # noqa: BLE001 - проверка не должна скрывать причину
+        return False, f"не удалось прочитать архив EXE: {exc}"
+    plugin = str(
+        Path("PyQt5") / "Qt5" / "plugins" / "platforms" / "qwindows.dll"
+    )
+    if plugin not in toc:
+        return False, "в EXE нет плагина Qt platforms/qwindows.dll"
+    return True, "плагин Qt platforms/qwindows.dll есть"
+
+
 def check_exe(path: Path) -> tuple[bool, str]:
     """Проверяет, что файл — настоящий запускаемый EXE.
 
@@ -401,6 +436,10 @@ def verify_dist() -> bool:
     for item in files:
         fine, note = check_exe(item)
         print(f"  {item.relative_to(DIST_DIR)}: {'OK' if fine else 'ОШИБКА'} — {note}")
+        if item.name.lower() == "cmdb.exe" and fine:
+            qt_ok, qt_note = check_qt_platform(item)
+            print(f"    Qt: {'OK' if qt_ok else 'ОШИБКА'} — {qt_note}")
+            fine = fine and qt_ok
         ok = ok and fine
     return ok
 
@@ -448,6 +487,9 @@ def main(argv: list[str] | None = None) -> int:
 
     onefile = not args.dir
     print("Режим:", "onefile" if onefile else "onedir")
+
+    if not check_python_version():
+        return 2
 
     ensure_pyinstaller()
     ensure_pyqt5()
