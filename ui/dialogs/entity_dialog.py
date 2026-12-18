@@ -15,9 +15,10 @@
 """
 from __future__ import annotations
 
+import html
 import logging
 
-from PyQt5.QtCore import QDate, QRegExp
+from PyQt5.QtCore import QDate, QRegExp, Qt
 from PyQt5.QtGui import QRegExpValidator
 from PyQt5.QtWidgets import (
     QComboBox,
@@ -54,6 +55,7 @@ from utils.fields import (
     status_options,
 )
 from utils.numbering import number_prefix
+from utils.soft_hints import find_suggestion, hint_text
 from utils.validators import STATUS_LABELS
 
 logger = logging.getLogger(__name__)
@@ -91,6 +93,9 @@ class EntityDialog(QDialog):
         self.widgets: dict[str, QWidget] = {}
         self.link_widgets: dict[str, QComboBox] = {}
         self.pickers: dict[str, QToolButton] = {}
+        self.hints: dict[str, QLabel] = {}
+        self._hint_values: dict[str, str] = {}
+        self._hint_fields = {field.name: field for field in self.fields}
         self.missing = False
         self._opened_valid_from = ""
         self._values_filled = False
@@ -129,6 +134,17 @@ class EntityDialog(QDialog):
             self.widgets[field.name] = widget
             caption = field.label + (" *" if field.required else "")
             self.form.addRow(caption, self._with_picker(field, widget))
+            if self._has_soft_hint(field):
+                hint = QLabel()
+                hint.setObjectName("soft_hint")
+                hint.setTextFormat(Qt.RichText)
+                hint.setWordWrap(True)
+                hint.linkActivated.connect(
+                    lambda _link, name=field.name: self._apply_soft_hint(name)
+                )
+                hint.hide()
+                self.hints[field.name] = hint
+                self.form.addRow("", hint)
 
         for field in self.link_fields:
             widget = self._make_link_widget(field)
@@ -272,6 +288,14 @@ class EntityDialog(QDialog):
         elif field.max_len and field.max_len <= 100:
             edit.setMaxLength(field.max_len)
 
+        if self._has_soft_hint(field):
+            edit.textEdited.connect(
+                lambda text, name=field.name: self._update_soft_hint(name, text)
+            )
+            combo.activated.connect(
+                lambda _index, name=field.name: self._clear_soft_hint(name)
+            )
+
         return combo
 
     def _with_link_picker(self, field: Field, widget: QWidget) -> QWidget:
@@ -380,8 +404,15 @@ class EntityDialog(QDialog):
         if isinstance(widget, QComboBox):
             widget.setEditText(number)
             edit = widget.lineEdit()
-            edit.setReadOnly(True)
-            edit.setToolTip(note)
+            if self.ENTITY == "users" and name == "login":
+                # Логин можно изменить: подсказка покажет уже существующий.
+                edit.setToolTip(
+                    "Логин выдан автоматически. При вводе подсказка "
+                    "покажет уже существующий логин."
+                )
+            else:
+                edit.setReadOnly(True)
+                edit.setToolTip(note)
         else:
             widget.setText(number)
             widget.setReadOnly(True)
@@ -401,12 +432,21 @@ class EntityDialog(QDialog):
             return
         self._values_filled = True
         for field in self.fields:
-            if field.name == self.key_field() or field.kind in ("combo", "reference", "date"):
+            if field.kind in ("combo", "reference", "date"):
+                continue
+            if field.name == self.key_field() and field.name != "login":
                 continue
             widget = self.widgets[field.name]
             if not isinstance(widget, QComboBox):
                 continue
-            values = field_values(self.services, self.ENTITY, field)
+            if field.name == "login":
+                values = [
+                    str(row.get("login") or "").strip()
+                    for row in self.services.users.list_current("", "", 1000)
+                ]
+                values = [value for value in values if value]
+            else:
+                values = field_values(self.services, self.ENTITY, field)
             text = widget.currentText()
             widget.blockSignals(True)
             widget.clear()
@@ -555,6 +595,64 @@ class EntityDialog(QDialog):
             widget.setEditText(value)
             return
         widget.setText(value)
+
+    # ------------------------------------------------------------------ #
+    #  Мягкая подсказка существующего значения
+    # ------------------------------------------------------------------ #
+    def _has_soft_hint(self, field: Field) -> bool:
+        """Есть ли у поля мягкая подсказка уже введённого значения."""
+        if field.kind in ("date", "month", "combo", "reference"):
+            return False
+        if field.name == self.key_field() and field.name != "login":
+            return False
+        return True
+
+    def _clear_soft_hint(self, name: str) -> None:
+        """Прячет подсказку поля."""
+        hint = self.hints.get(name)
+        if hint is not None:
+            hint.hide()
+        self._hint_values.pop(name, None)
+
+    def _update_soft_hint(self, name: str, text: str) -> None:
+        """Показывает существующее значение, похожее на введённый текст."""
+        hint = self.hints.get(name)
+        widget = self.widgets.get(name)
+        if hint is None or not isinstance(widget, QComboBox):
+            return
+        candidates: list[str] = []
+        seen: set[str] = set()
+        for index in range(widget.count()):
+            data = widget.itemData(index)
+            value = str(data if data not in (None, "") else widget.itemText(index))
+            value = value.strip()
+            if not value or value in seen:
+                continue
+            seen.add(value)
+            candidates.append(value)
+        field = self._hint_fields.get(name)
+        suggestion = find_suggestion(
+            text, candidates, name, field.kind if field else ""
+        )
+        if suggestion is None:
+            self._clear_soft_hint(name)
+            return
+        if not suggestion.unique and str(text).strip() == suggestion.value:
+            self._clear_soft_hint(name)
+            return
+        self._hint_values[name] = suggestion.value
+        label = html.escape(hint_text(suggestion))
+        hint.setText(f"<a href='apply'>{label}</a>")
+        hint.setToolTip("Нажмите, чтобы подставить значение в поле")
+        hint.show()
+
+    def _apply_soft_hint(self, name: str) -> None:
+        """Подставляет значение из мягкой подсказки в поле."""
+        value = self._hint_values.get(name)
+        if not value:
+            return
+        self._apply_value(name, value)
+        self._clear_soft_hint(name)
 
     # ------------------------------------------------------------------ #
     #  Данные

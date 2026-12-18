@@ -27,6 +27,7 @@ from utils.fields import (
     entity_status_scope,
     status_options,
 )
+from utils.soft_hints import UNIQUE_FIELDS
 from web.ui import esc
 
 #: Предел числа подсказок в одном списке.
@@ -428,10 +429,15 @@ def form_html(action: str, choices: list[Choice], hidden: dict | None = None,
             widget = (f"<input id='{field_id}' name='{esc(choice.name)}'"
                       f" value='{esc(choice.value)}' inputmode='numeric'>")
         else:
+            unique_attr = " data-unique='1'" if choice.name in UNIQUE_FIELDS else ""
             widget = (f"<input id='{field_id}' name='{esc(choice.name)}'"
                       f" value='{esc(choice.value)}'"
-                      f" list='list_{esc(choice.name)}' autocomplete='off'>"
-                      f"{_datalist(choice)}")
+                      f" list='list_{esc(choice.name)}' autocomplete='off'"
+                      f" data-soft-hint='sh_{field_id}'"
+                      f" data-field='{esc(choice.name)}'"
+                      f" data-kind='{esc(choice.kind)}'{unique_attr}>"
+                      f"{_datalist(choice)}"
+                      f"<div class='soft-hint' id='sh_{field_id}' hidden></div>")
         parts.append(
             "<div>"
             f"<label for='{field_id}'>{esc(label)}</label>{widget}"

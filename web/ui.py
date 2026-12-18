@@ -181,6 +181,8 @@ input[type=checkbox] {{ width: auto; }}
 .w-340 {{ max-width: 340px; }}
 .btn-block {{ width: 100%; }}
 .hint-line {{ font-size: 11px; margin-top: 2px; color: var(--muted); }}
+.soft-hint {{ font-size: 12px; margin-top: 4px; }}
+.soft-hint a {{ color: var(--accent); cursor: pointer; }}
 .combo {{ position: relative; }}
 .combo input {{ padding-right: 34px; }}
 .combo-arrow {{ position: absolute; right: 1px; top: 1px; bottom: 1px;
@@ -500,6 +502,85 @@ FILTER_SCRIPT = """
     document.addEventListener('click', function (event) {
       if (!wrap.contains(event.target)) close();
     });
+  });
+
+  // Мягкая подсказка существующего значения: клик подставляет его в поле.
+  function normalizeHint(value) {
+    return String(value || '').replace(/ё/g, 'е').replace(/Ё/g, 'Е')
+      .trim().replace(/\s+/g, ' ').toLowerCase();
+  }
+  function isHintWord(text) {
+    return text.length >= 4 && /^[a-zа-я]+$/.test(text);
+  }
+  function hintDistance(a, b) {
+    if (Math.abs(a.length - b.length) > 2) return 3;
+    var prev = [], cur, i, j;
+    for (j = 0; j <= b.length; j++) prev[j] = j;
+    for (i = 1; i <= a.length; i++) {
+      cur = [i];
+      for (j = 1; j <= b.length; j++) {
+        cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1,
+          prev[j - 1] + (a.charAt(i - 1) === b.charAt(j - 1) ? 0 : 1));
+      }
+      prev = cur;
+    }
+    return prev[b.length];
+  }
+  function showSoftHint(input) {
+    var box = document.getElementById(input.dataset.softHint);
+    if (!box) return;
+    var query = normalizeHint(input.value);
+    if (!query) { box.hidden = true; return; }
+    var field = input.dataset.field || '';
+    var kind = input.dataset.kind || '';
+    var unique = input.dataset.unique === '1';
+    var noFuzzy = ['serial_no', 'mac', 'ip', 'phone', 'phone_number',
+                   'imei', 'inventory_no', 'code', 'ke'].indexOf(field) >= 0 ||
+                  ['int', 'float', 'ip', 'mac'].indexOf(kind) >= 0;
+    var options = input.list ? Array.prototype.slice.call(input.list.options) : [];
+    var best = null;
+    var seen = {};
+    options.forEach(function (option) {
+      var value = String(option.value || option.textContent || '').trim();
+      if (!value || seen[value]) return;
+      seen[value] = true;
+      var candidate = normalizeHint(value);
+      if (!candidate) return;
+      if (candidate === query) {
+        if (!best || best.kind !== 'exact') best = { value: value, kind: 'exact' };
+        return;
+      }
+      if (noFuzzy || (best && best.kind === 'exact')) return;
+      if (!isHintWord(query) || !isHintWord(candidate)) return;
+      var dist = hintDistance(query, candidate);
+      if (dist >= 1 && dist <= 2 && (!best || dist < best.dist)) {
+        best = { value: value, kind: 'similar', dist: dist };
+      }
+    });
+    if (!best) { box.hidden = true; return; }
+    if (best.kind === 'exact' && !unique &&
+        String(input.value).trim() === best.value) {
+      box.hidden = true; return;
+    }
+    var label = best.kind === 'exact'
+      ? (unique ? 'Уже есть: ' : 'Есть значение: ') + best.value
+      : 'Похожее значение: ' + best.value;
+    box.textContent = '';
+    var link = document.createElement('a');
+    link.href = '#';
+    link.textContent = label;
+    link.addEventListener('mousedown', function (event) { event.preventDefault(); });
+    link.addEventListener('click', function (event) {
+      event.preventDefault();
+      input.value = best.value;
+      box.hidden = true;
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    box.appendChild(link);
+    box.hidden = false;
+  }
+  document.querySelectorAll('input[data-soft-hint]').forEach(function (input) {
+    input.addEventListener('input', function () { showSoftHint(input); });
   });
 
   // Выбор вида техники сразу показывает номера этого вида.
