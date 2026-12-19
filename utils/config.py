@@ -73,6 +73,8 @@ DEFAULTS: dict = {
     # сервера. public_url — адрес для QR-кодов на наклейках: пусто — писать
     # только номер, пример: https://cmdb.local:8000
     "web": {
+        "host": "127.0.0.1",
+        "port": 8000,
         "public_url": "",
         "secret": "",
         "idle_minutes": 20,

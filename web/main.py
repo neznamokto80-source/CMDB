@@ -3922,8 +3922,47 @@ def create_app(path: str | None = None,
             esc(to_local_text(str(last_export.get("exported_at") or "")))
             if last_export.get("exported_at") else "выгрузки ещё нет"
         )
+        from utils.qr import qr_data_uri, qr_available, web_url
+
+        section: dict = {}
+        try:
+            section = dict(application.state.config.section("web") or {})
+        except Exception:  # noqa: BLE001 - конфиг без раздела web
+            section = {}
+        phone_url = web_url(section)
+        qr_uri = qr_data_uri(phone_url, scale=5)
+        if qr_uri:
+            qr_html = (
+                f"<p><img src='{qr_uri}' alt='QR-код ссылки на веб-версию' "
+                "width='180' height='180'></p>"
+            )
+        elif not qr_available():
+            qr_html = (
+                "<p class='muted'>QR-код недоступен: не установлена "
+                "библиотека segno. Откройте ссылку вручную.</p>"
+            )
+        else:
+            qr_html = ""
+        phone_card = card(
+            "С телефона",
+            f"<p>Откройте с телефона: <b>{esc(phone_url)}</b></p>"
+            + qr_html
+            + "<ol><li>Подключите телефон к той же сети, что и компьютер."
+            "</li><li>Наведите камеру на QR-код или откройте ссылку "
+            "вручную.</li><li>Войдите тем же логином и паролем, что и "
+            "в браузере.</li></ol>"
+            "<p class='muted'>Ссылка берётся из web.public_url в config.json. "
+            "Если поле пустое — из адреса компьютера в сети, порта и HTTPS. "
+            "При смене IP-адреса ссылка меняется. Камера в браузере "
+            "телефона работает только по https:// (самоподписанный "
+            "сертификат — примите предупреждение) или на localhost.</p>"
+            "<p class='muted'>Чтобы открыть страницу с телефона, "
+            "разрешите порт в брандмауэре Windows и запускайте сервер "
+            "с адресом 0.0.0.0.</p>",
+        )
         body = (
-            card("Сервер работает",
+            phone_card
+            + card("Сервер работает",
                  f"<p>Адрес: <b>{esc(request.base_url)}</b></p>"
                  f"<p>База: <code>{esc(application.state.db_path)}</code></p>"
                  f"<p>Схема: v{esc(database.schema_version())}</p>"
