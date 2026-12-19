@@ -41,6 +41,8 @@ DEFAULTS: dict = {
         "dsn": "",                # готовая строка подключения (перекрывает поля)
         "sslmode": "",            # PostgreSQL: disable, require, verify-full…
         "options": "",            # дополнительные параметры строки подключения
+        # MSSQL: вход от пользователя Windows (Trusted_Connection=yes).
+        "windows_auth": True,
         # Автоопределение сети по UNC-пути; true/false — принудительно.
         "network_mode": "auto",
         "timeout": 10.0,
@@ -170,10 +172,12 @@ class AppConfig:
     path: Path
     data: dict = field(default_factory=dict)
     local_dir: Path | None = None
+    load_error: str = ""
 
     # --- доступ к секциям ---
     def section(self, name: str) -> dict:
-        return self.data.get(name, {}) or {}
+        value = self.data.get(name, {})
+        return value if isinstance(value, dict) else {}
 
     def value(self, section: str, key: str, default=None):
         return self.section(section).get(key, default)
@@ -213,6 +217,7 @@ class AppConfig:
             "dsn": str(section.get("dsn") or "").strip(),
             "sslmode": str(section.get("sslmode") or "").strip(),
             "options": str(section.get("options") or "").strip(),
+            "windows_auth": bool(section.get("windows_auth", True)),
         }
 
     @property
@@ -376,22 +381,270 @@ def config_path() -> Path:
     return target
 
 
+class ConfigError(ValueError):
+    """Ошибка в config.json с понятным текстом для пользователя."""
+
+
+def _type_name(value) -> str:
+    if isinstance(value, bool):
+        return "да/нет"
+    if isinstance(value, int):
+        return "целое число"
+    if isinstance(value, float):
+        return "число"
+    if isinstance(value, str):
+        return "строка"
+    if isinstance(value, list):
+        return "список"
+    if isinstance(value, dict):
+        return "объект"
+    return "пустое значение" if value is None else type(value).__name__
+
+
+def validate_config(config) -> list[str]:
+    """Проверяет типы и диапазоны config.json. Возвращает список ошибок.
+
+    Проверяются только присутствующие поля, поэтому функцию можно звать
+    для неполного конфига в тестах. Текст ошибок — по-русски, с именем поля.
+    """
+    problems: list[str] = []
+    if isinstance(config, AppConfig):
+        data = config.data if isinstance(config.data, dict) else {}
+        load_error = str(getattr(config, "load_error", "") or "")
+    elif isinstance(config, dict):
+        data = config
+        load_error = ""
+    else:
+        return ["config.json: нужен объект настроек."]
+    if load_error:
+        problems.append("config.json: " + load_error)
+    if not isinstance(data, dict):
+        return problems + ["config.json: корень файла должен быть объектом { }."]
+
+    def say(section: str, key: str, label: str, rule: str) -> None:
+        problems.append(
+            f"«{section}.{key}» ({label}): {rule}."
+        )
+
+    def section(name: str) -> dict | None:
+        if name not in data:
+            return {}
+        value = data[name]
+        if not isinstance(value, dict):
+            problems.append(
+                f"Раздел «{name}»: нужен объект {{ }}, а указано — {_type_name(value)}."
+            )
+            return None
+        return value
+
+    def check_str(sec: str, s: dict, key: str, label: str,
+                  required: bool = False) -> None:
+        if key not in s:
+            return
+        value = s[key]
+        if not isinstance(value, str):
+            say(sec, key, label, f"нужна строка, а указано — {_type_name(value)}")
+        elif required and not value.strip():
+            say(sec, key, label, "значение не должно быть пустым")
+
+    def check_bool(sec: str, s: dict, key: str, label: str) -> None:
+        if key in s and not isinstance(s[key], bool):
+            say(sec, key, label,
+                f"нужно значение да/нет (true/false), а указано — {_type_name(s[key])}")
+
+    def check_int(sec: str, s: dict, key: str, label: str,
+                  low: int, high: int) -> None:
+        if key not in s or s[key] is None:
+            return
+        value = s[key]
+        if isinstance(value, bool) or not isinstance(value, int):
+            say(sec, key, label,
+                f"нужно целое число от {low} до {high}, а указано — {_type_name(value)}")
+        elif not low <= value <= high:
+            say(sec, key, label, f"число {value} вне диапазона от {low} до {high}")
+
+    def check_num(sec: str, s: dict, key: str, label: str,
+                  low: float, high: float) -> None:
+        if key not in s or s[key] is None:
+            return
+        value = s[key]
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            say(sec, key, label,
+                f"нужно число от {low} до {high}, а указано — {_type_name(value)}")
+        elif not low <= float(value) <= high:
+            say(sec, key, label, f"число {value} вне диапазона от {low} до {high}")
+
+    def check_choice(sec: str, s: dict, key: str, label: str,
+                     allowed: tuple[str, ...]) -> None:
+        if key not in s:
+            return
+        value = s[key]
+        if not isinstance(value, str):
+            say(sec, key, label,
+                f"нужна строка, а указано — {_type_name(value)}")
+        elif value not in allowed:
+            say(sec, key, label,
+                "допустимо: " + ", ".join(allowed))
+
+    sec = section("database")
+    if sec is not None:
+        check_str("database", sec, "engine", "тип базы")
+        if isinstance(sec.get("engine"), str):
+            try:
+                from db.dialect import normalize_engine
+                normalize_engine(sec["engine"])
+            except ValueError:
+                say("database", "engine", "тип базы",
+                    "допустимо: sqlite, postgresql, mssql, oracle")
+        check_str("database", sec, "path", "путь к файлу базы", required=True)
+        check_str("database", sec, "host", "сервер")
+        check_str("database", sec, "name", "имя базы")
+        check_str("database", sec, "user", "пользователь")
+        check_str("database", sec, "password", "пароль")
+        check_str("database", sec, "driver", "драйвер ODBC")
+        check_str("database", sec, "dsn", "строка подключения DSN")
+        check_str("database", sec, "sslmode", "режим SSL")
+        check_str("database", sec, "options", "параметры подключения")
+        check_int("database", sec, "port", "порт", 0, 65535)
+        check_num("database", sec, "timeout", "таймаут", 0.1, 300)
+        check_int("database", sec, "busy_timeout_ms", "ожидание блокировки", 0, 600000)
+        check_int("database", sec, "retries", "число повторов", 0, 50)
+        check_int("database", sec, "backup_keep", "сколько копий хранить", 1, 1000)
+        check_str("database", sec, "backup_dir", "каталог копий", required=True)
+        check_choice("database", sec, "journal_mode", "режим журнала",
+                     ("auto", "WAL", "DELETE"))
+        check_bool("database", sec, "backup_on_start", "копия при запуске")
+        check_bool("database", sec, "windows_auth", "вход Windows для MSSQL")
+        if "serialize_writes" in sec:
+            value = sec["serialize_writes"]
+            if value is not None and not isinstance(value, bool):
+                say("database", "serialize_writes", "запись по очереди",
+                    "нужно true, false или пусто")
+        if "network_mode" in sec:
+            value = sec["network_mode"]
+            if value not in ("auto", True, False):
+                say("database", "network_mode", "сетевой режим",
+                    "допустимо: auto, true или false")
+
+    sec = section("logging")
+    if sec is not None:
+        check_str("logging", sec, "dir", "каталог журналов", required=True)
+        check_choice("logging", sec, "level", "уровень журнала",
+                     ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"))
+        check_int("logging", sec, "max_bytes", "размер файла журнала",
+                  1024, 1_000_000_000)
+        check_int("logging", sec, "backup_count", "число старых журналов", 1, 100)
+
+    sec = section("ui")
+    if sec is not None:
+        check_str("ui", sec, "theme", "тема")
+        check_int("ui", sec, "table_limit", "лимит строк", 50, 100000)
+        check_bool("ui", sec, "show_welcome", "приветствие")
+
+    sec = section("web")
+    if sec is not None:
+        check_str("web", sec, "public_url", "адрес для QR")
+        check_str("web", sec, "secret", "ключ подписи сеанса")
+        if isinstance(sec.get("secret"), str) and sec["secret"].strip():
+            secret = sec["secret"].strip()
+            if len(secret) < 16 or secret == "change-me-please":
+                say("web", "secret", "ключ подписи сеанса",
+                    "нужен свой ключ не короче 16 символов, примеры запрещены")
+        check_int("web", sec, "idle_minutes", "время без действий", 1, 1440)
+        check_int("web", sec, "admin_idle_minutes", "время без действий администратора",
+                  1, 1440)
+        check_int("web", sec, "session_hours", "срок сеанса", 1, 720)
+        check_int("web", sec, "password_iterations", "повторов хеша пароля",
+                  10000, 10_000_000)
+        check_bool("web", sec, "secure_cookie", "защищённая cookie")
+        check_bool("web", sec, "https_only", "только HTTPS")
+        check_bool("web", sec, "backup_daily", "ежедневная копия")
+        check_str("web", sec, "ssl_certfile", "файл сертификата")
+        check_str("web", sec, "ssl_keyfile", "файл ключа")
+        check_str("web", sec, "health_token", "ключ проверки здоровья")
+        if "trusted_proxies" in sec:
+            value = sec["trusted_proxies"]
+            if not isinstance(value, list) or any(not isinstance(x, str) for x in value):
+                say("web", "trusted_proxies", "доверенные прокси",
+                    "нужен список строк, например [\"127.0.0.1\"]")
+
+    sec = section("export")
+    if sec is not None:
+        check_str("export", sec, "dir", "каталог выгрузок", required=True)
+        check_str("export", sec, "csv_delimiter", "разделитель CSV", required=True)
+        if isinstance(sec.get("csv_delimiter"), str) and len(sec["csv_delimiter"]) != 1:
+            say("export", "csv_delimiter", "разделитель CSV",
+                "нужен один символ, например ; или ,")
+        check_str("export", sec, "csv_encoding", "кодировка CSV", required=True)
+        check_bool("export", sec, "excel_enabled", "экспорт Excel")
+
+    sec = section("security")
+    if sec is not None:
+        check_int("security", sec, "attachments_quota_mb", "квота вложений", 0, 10_000_000)
+        check_int("security", sec, "backup_keep_daily", "хранить ежедневных копий",
+                  1, 1000)
+        check_int("security", sec, "backup_keep_update", "хранить копий обновления",
+                  1, 1000)
+        check_bool("security", sec, "backup_encrypt", "шифровать копии")
+        check_choice("security", sec, "backup_encryption", "шифрование копий",
+                     ("aes", "none"))
+        check_str("security", sec, "backup_key_file", "файл ключа копий")
+        check_int("security", sec, "audit_export_hours", "выгрузка журнала", 1, 8760)
+        check_bool("security", sec, "require_readonly_app_dir",
+                   "только каталог для чтения")
+
+    sec = section("validation")
+    if sec is not None:
+        check_bool("validation", sec, "lenient_codes", "мягкая проверка кодов")
+
+    sec = section("access")
+    if sec is not None:
+        check_choice("access", sec, "role", "роль", ("admin", "editor", "viewer"))
+
+    for name in ("numbering", "saved_filters", "import_mapping"):
+        sec = section(name)
+        if sec is None:
+            continue
+        if name == "numbering":
+            for key, value in sec.items():
+                if not isinstance(value, str):
+                    say("numbering", key, "префикс номера",
+                        f"нужна строка, а указано — {_type_name(value)}")
+    return problems
+
+
+def ensure_valid_config(config) -> None:
+    """Поднимает ConfigError, если config.json содержит ошибки."""
+    problems = validate_config(config)
+    if problems:
+        raise ConfigError(
+            "config.json содержит ошибки. Исправьте файл и запустите снова:\n- "
+            + "\n- ".join(problems)
+        )
+
+
 def load_config(path: Path | None = None) -> AppConfig:
     """Читает config.json (создаёт при отсутствии) и дополняет умолчаниями."""
     target = Path(path) if path is not None else config_path()
     loaded: dict = {}
+    load_error = ""
     if target.exists():
         try:
             content = json.loads(target.read_text(encoding="utf-8"))
             if not isinstance(content, dict):
-                raise ValueError("корень config.json должен быть объектом")
+                raise ValueError("корень config.json должен быть объектом { }")
             loaded = content
-        except (OSError, ValueError):
+        except OSError as exc:
+            load_error = f"не удалось прочитать файл: {exc}"
+            loaded = {}
+        except ValueError as exc:
+            load_error = f"файл не является правильным JSON: {exc}"
             loaded = {}
     cfg = AppConfig(
         path=target,
         data=_merge(DEFAULTS, loaded),
         local_dir=user_data_dir(),
+        load_error=load_error,
     )
     if not target.exists():
         save_config(cfg)

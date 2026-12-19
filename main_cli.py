@@ -22,7 +22,7 @@ from services import AppServices
 from services.auth_service import AuthService
 from services.backup_service import BackupService
 from services.consistency_service import ConsistencyService
-from utils.config import load_config
+from utils.config import ConfigError, ensure_valid_config, load_config
 from utils.demo import seed_demo
 from utils.export import default_name, export_csv
 from utils.fields import FIELDS
@@ -203,6 +203,11 @@ def main(argv: list[str] | None = None) -> int:
     """Запуск консольного режима."""
     args = build_parser().parse_args(argv if argv is not None else sys.argv[1:])
     config = load_config()
+    try:
+        ensure_valid_config(config)
+    except ConfigError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
     setup_logging(
         config.log_dir,
         str(config.value("logging", "level", "INFO")),

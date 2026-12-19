@@ -12,6 +12,7 @@ from PyQt5.QtWidgets import (
     QDialog,
     QDialogButtonBox,
     QFormLayout,
+    QHBoxLayout,
     QInputDialog,
     QLabel,
     QLineEdit,
@@ -27,11 +28,14 @@ from utils.errors import CmdbError
 class LoginDialog(QDialog):
     """Логин и пароль; после успешного входа — запись пользователя."""
 
-    def __init__(self, auth, parent=None):
+    def __init__(self, auth, parent=None, config=None):
         super().__init__(parent)
         self.auth = auth
+        self.config = config
         #: Заполняется после успешного входа: {login, role, department, ...}.
         self.user: dict | None = None
+        #: True — пользователь изменил БД; приложение откроет её заново.
+        self.database_changed = False
         self.setWindowTitle("Вход в CMDB")
         self.setMinimumWidth(420)
         self.setWindowFlags(self.windowFlags() & ~Qt.WindowContextHelpButtonHint)
@@ -71,13 +75,25 @@ class LoginDialog(QDialog):
         set_state(self.error_label, "error")
         root.addWidget(self.error_label)
 
+        links = QHBoxLayout()
         self.forgot_button = QPushButton("Забыли пароль?")
         self.forgot_button.setObjectName("secondary")
         self.forgot_button.setToolTip(
             "Сбросить пароль по ключевому слову"
         )
         self.forgot_button.clicked.connect(self.open_reset)
-        root.addWidget(self.forgot_button)
+        self.database_button = QPushButton("База данных…")
+        self.database_button.setObjectName("secondary")
+        self.database_button.setToolTip(
+            "Выбрать базу данных и настроить подключение "
+            "(SQLite, PostgreSQL, MSSQL, Oracle)"
+        )
+        self.database_button.clicked.connect(self.open_database)
+        self.database_button.setEnabled(self.config is not None)
+        links.addWidget(self.forgot_button)
+        links.addWidget(self.database_button)
+        links.addStretch(1)
+        root.addLayout(links)
 
         buttons = QDialogButtonBox(
             QDialogButtonBox.Ok | QDialogButtonBox.Cancel, self
@@ -105,6 +121,16 @@ class LoginDialog(QDialog):
             return
         self.user = user
         self.accept()
+
+    def open_database(self) -> None:
+        """Меню выбора БД и настроек подключения."""
+        if self.config is None:
+            return
+        from ui.dialogs.database_dialog import DatabaseDialog
+        dialog = DatabaseDialog(self.config, self)
+        if dialog.exec_() == QDialog.Accepted:
+            self.database_changed = True
+            self.accept()
 
     def open_reset(self) -> None:
         """Сброс забытого пароля по ключевому слову."""

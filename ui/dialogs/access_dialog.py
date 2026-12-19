@@ -407,6 +407,12 @@ class AccessDialog(QDialog):
         self.password_button = QPushButton("Сменить пароль…")
         self.password_button.setObjectName("secondary")
         self.password_button.clicked.connect(self.reset_password)
+        self.database_button = QPushButton("База данных…")
+        self.database_button.setObjectName("secondary")
+        self.database_button.setToolTip(
+            "Выбрать базу данных и настроить подключение"
+        )
+        self.database_button.clicked.connect(self.open_database_settings)
         self.lock_button = QPushButton("Блокировать / разблокировать")
         self.lock_button.setObjectName("secondary")
         self.lock_button.clicked.connect(self.toggle_lock)
@@ -420,6 +426,7 @@ class AccessDialog(QDialog):
         buttons.addWidget(self.add_button)
         buttons.addWidget(self.edit_button)
         buttons.addWidget(self.password_button)
+        buttons.addWidget(self.database_button)
         buttons.addWidget(self.lock_button)
         buttons.addWidget(self.active_button)
         buttons.addStretch(1)
@@ -433,7 +440,25 @@ class AccessDialog(QDialog):
         if not self.services.can_admin:
             self.add_button.setEnabled(False)
             self.add_button.setToolTip("Доступно только администратору")
+            self.database_button.setEnabled(False)
+            self.database_button.setToolTip("Доступно только администратору")
         self._update_buttons()
+
+    def open_database_settings(self) -> None:
+        """Меню выбора БД и настройки подключения."""
+        if not self.services.can_admin:
+            return
+        config = getattr(self.services, "config", None)
+        if config is None:
+            return
+        from ui.dialogs.database_dialog import DatabaseDialog
+        dialog = DatabaseDialog(config, self)
+        if dialog.exec_() == QDialog.Accepted:
+            QMessageBox.information(
+                self, "База данных",
+                "Настройки сохранены. Перезапустите приложение, чтобы "
+                "открыть выбранную базу.",
+            )
 
     def _update_buttons(self) -> None:
         """Кнопки действий активны только при выбранном пользователе."""

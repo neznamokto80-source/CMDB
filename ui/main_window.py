@@ -644,18 +644,8 @@ class MainWindow(QMainWindow):
         dialog = DatabaseDialog(self.config, self)
         if dialog.exec_() != QDialog.Accepted:
             return
-        target = dialog.selected_path()
-        logger.info("Пользователь выбрал другую БД: %s", target)
-        self.config.set("database", "path", str(target))
-        try:
-            self.config.save()
-        except OSError as exc:
-            logger.exception("Не удалось сохранить путь БД в config.json")
-            QMessageBox.warning(
-                self, "Смена базы", f"Не удалось сохранить настройку:\n{exc}"
-            )
-            return
-        self._restart_with_database(target)
+        logger.info("Пользователь выбрал другую БД: %s", self.config.db_target)
+        self._restart_with_database(None)
 
     def open_settings(self) -> None:
         """Открывает раздел «Настройки»: база данных и префиксы номеров."""
@@ -681,14 +671,16 @@ class MainWindow(QMainWindow):
             return
         self._restart_with_database(Path(path))
 
-    def _restart_with_database(self, path: Path) -> None:
+    def _restart_with_database(self, path: Path | None = None) -> None:
         """Запускает новый экземпляр с другой БД и закрывает текущее окно."""
         if getattr(sys, "frozen", False):
             program = sys.executable
-            arguments = ["--db", str(path)]
+            arguments = ["--db", str(path)] if path is not None else []
         else:
             program = sys.executable
-            arguments = [str(app_dir() / "main.py"), "--db", str(path)]
+            arguments = [str(app_dir() / "main.py")]
+            if path is not None:
+                arguments += ["--db", str(path)]
 
         started = QProcess.startDetached(program, arguments, str(app_dir()))
         if not started:

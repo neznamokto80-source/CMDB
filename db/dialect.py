@@ -216,8 +216,17 @@ class Dialect:
             return params
         return list(params or ())
 
-    def translate_ddl(self, statement: str) -> str:
+    def translate_ddl(self, statement: str,
+                      extra_indexed: dict | None = None) -> str:
         return statement
+
+    def script_index_columns(self, script: str) -> dict[str, set[str]]:
+        """Колонки из CREATE INDEX всего скрипта: таблица → колонки.
+
+        Нужно MSSQL: текстовые колонки индексов получают NVARCHAR(450),
+        иначе SQL Server не даёт создать индекс по NVARCHAR(MAX).
+        """
+        return {}
 
     def is_unique_error(self, exc: BaseException) -> bool:
         return False
@@ -267,9 +276,21 @@ class ExternalDialect(Dialect):
                 r"LOWER(\1) = LOWER(?)", text, flags=re.I,
             )
             text = re.sub(r"\s+COLLATE\s+NOCASE\b", "", text, flags=re.I)
+            if self.name in ("mssql", "oracle"):
+                # Булево выражение в ORDER BY запрещено: заменяем на CASE.
+                text = re.sub(
+                    r"([\w.\"]+)\s+IS\s+(NOT\s+)?NULL\s+(ASC|DESC)\b",
+                    lambda m: (
+                        f"CASE WHEN {m.group(1)} IS "
+                        f"{(m.group(2) or '').strip()} NULL".replace("  ", " ")
+                        + f" THEN 1 ELSE 0 END {m.group(3)}"
+                    ),
+                    text, flags=re.I,
+                )
             if self.name == "mssql":
                 text = re.sub(r"\bAS\s+TEXT\b", "AS NVARCHAR(MAX)",
                               text, flags=re.I)
+                text = re.sub(r"\blength\s*\(", "LEN(", text, flags=re.I)
             elif self.name == "oracle":
                 text = re.sub(r"\bAS\s+TEXT\b", "AS VARCHAR2(4000)",
                               text, flags=re.I)
@@ -397,7 +418,25 @@ class ExternalDialect(Dialect):
     def identity_primary_key(self) -> str:
         return "INTEGER PRIMARY KEY AUTOINCREMENT"
 
-    def translate_table(self, statement: str) -> str:
+    def script_index_columns(self, script: str) -> dict[str, set[str]]:
+        """Колонки из CREATE INDEX всего скрипта: таблица → колонки."""
+        result: dict[str, set[str]] = {}
+        pattern = re.compile(
+            r"CREATE\s+(?:UNIQUE\s+)?INDEX\s+(?:IF\s+NOT\s+EXISTS\s+)?"
+            r'(?:"[^"]+"|\w+)\s+ON\s+("[^"]+"|\w+)\s*\(([^)]*)\)',
+            re.I,
+        )
+        for match in pattern.finditer(script):
+            table = match.group(1).strip('"').lower()
+            columns = result.setdefault(table, set())
+            for item in match.group(2).split(","):
+                token = item.strip().strip('"').split()
+                if token:
+                    columns.add(token[0].strip('"').lower())
+        return result
+
+    def translate_table(self, statement: str,
+                        extra_indexed: dict | None = None) -> str:
         match = re.match(
             r"(\s*CREATE\s+TABLE\s+)(IF\s+NOT\s+EXISTS\s+)?"
             r'("[^"]+"|\w+)\s*\((.*)\)\s*$',
@@ -411,6 +450,8 @@ class ExternalDialect(Dialect):
             if_not_exists = ""
         parts = split_top_level(body)
         indexed = self.indexed_text_columns(table_clean, body, parts)
+        if extra_indexed:
+            indexed |= set(extra_indexed.get(table_clean.lower(), set()))
         new_parts: list[str] = []
         for part in parts:
             text = part
@@ -421,8 +462,14 @@ class ExternalDialect(Dialect):
             if column:
                 name, kind, tail = column.group(1), column.group(2).upper(), column.group(3)
                 if (kind == "INTEGER"
-                        and re.search(r"PRIMARY\s+KEY\s+AUTOINCREMENT", tail, re.I)):
-                    tail = re.sub(r"\bPRIMARY\s+KEY\s+AUTOINCREMENT\b", "", tail, flags=re.I)
+                        and re.search(r"\bPRIMARY\s+KEY\b", tail, re.I)
+                        and not re.search(r"\b(?:GENERATED|IDENTITY)\b", tail, re.I)):
+                    # В SQLite INTEGER PRIMARY KEY — псевдоним rowid и
+                    # заполняется сам. Во внешних СУБД это IDENTITY.
+                    tail = re.sub(
+                        r"\bPRIMARY\s+KEY(?:\s+AUTOINCREMENT)?\b", "",
+                        tail, flags=re.I,
+                    )
                     text = f"    {name} {self.identity_primary_key()}{tail}"
                 else:
                     if kind == "TEXT":
@@ -502,10 +549,11 @@ class ExternalDialect(Dialect):
                             result, count=1, flags=re.I)
         return result
 
-    def translate_ddl(self, statement: str) -> str:
+    def translate_ddl(self, statement: str,
+                      extra_indexed: dict | None = None) -> str:
         text = statement.strip()
         if re.match(r"CREATE\s+TABLE\b", text, re.I):
-            return self.translate_table(text)
+            return self.translate_table(text, extra_indexed)
         if re.match(r"CREATE\s+(UNIQUE\s+)?INDEX\b", text, re.I):
             return self.translate_index(text)
         if re.match(r"CREATE\s+VIEW\b", text, re.I):
@@ -576,6 +624,14 @@ class MssqlDialect(ExternalDialect):
     name = "mssql"
     title = "MSSQL"
     placeholder = "?"
+
+    def translate_ddl(self, statement: str,
+                      extra_indexed: dict | None = None) -> str:
+        text = super().translate_ddl(statement, extra_indexed)
+        return _replace_outside(
+            text,
+            lambda t: re.sub(r"\blength\s*\(", "LEN(", t, flags=re.I),
+        )
 
     def translate_runtime(self, sql: str) -> Translation:
         text, ignore = self.base_translate(sql)
@@ -653,24 +709,32 @@ class MssqlDialect(ExternalDialect):
     def timestamp_now(self) -> str:
         return "CONVERT(VARCHAR(20), GETUTCDATE(), 127)"
 
+    @staticmethod
+    def _has_code(exc: BaseException, *codes: int) -> bool:
+        """Есть ли код ошибки SQL Server в тексте pyodbc.
+
+        pyodbc кладёт в args[0] SQLSTATE, а номер ошибки — в текст:
+        «… (2714) (SQLExecDirectW)».
+        """
+        args = getattr(exc, "args", ())
+        if args and isinstance(args[0], int):
+            return args[0] in codes
+        text = " ".join(str(item) for item in args)
+        return any(f"({code})" in text for code in codes)
+
     def is_unique_error(self, exc: BaseException) -> bool:
-        text = str(exc)
-        return getattr(exc, "args", [None])[0] in (2627, 2601) or (
-            "duplicate key" in text.lower() or "unique" in text.lower()
+        text = str(exc).lower()
+        return self._has_code(exc, 2627, 2601) or (
+            "duplicate key" in text or "unique" in text
         )
 
     def is_exists_error(self, exc: BaseException) -> bool:
-        return getattr(exc, "args", [None])[0] in (2714, 1913) or (
-            "already an object" in str(exc).lower()
-            or "already exists" in str(exc).lower()
-        )
+        return self._has_code(exc, 2714, 1913)
 
     def translate_error(self, exc: BaseException) -> BaseException:
         import sqlite3
 
-        if self.is_unique_error(exc) or getattr(exc, "args", [None])[0] in (
-            547, 515, 2628
-        ):
+        if self.is_unique_error(exc) or self._has_code(exc, 547, 515, 2628):
             return sqlite3.IntegrityError(str(exc))
         return sqlite3.OperationalError(str(exc))
 
