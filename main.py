@@ -34,6 +34,7 @@ from utils.logging import (
     setup_logging,
 )
 from utils.paths import app_dir
+from utils.db_warning import take_warning
 from utils.startup import open_log, prepare_database
 
 logger = logging.getLogger(__name__)
@@ -282,6 +283,14 @@ def main(argv: list[str] | None = None) -> int:
         logger.info("Применяю тему: %s", config.theme)
         style.set_app_icon(app)
         style.apply_theme(app, config.theme)
+
+        # Внешняя СУБД: одно короткое предупреждение за сеанс, без запрета работы.
+        engine_warning = take_warning(
+            config.value("database", "engine", "sqlite"), "gui"
+        )
+        if engine_warning:
+            logger.warning("%s", engine_warning)
+            QMessageBox.information(None, "Внешняя СУБД", engine_warning)
 
         # Права папок: база, программа, конфиг и ключ копий.
         key_setting = str(config.value("security", "backup_key_file", "") or "")

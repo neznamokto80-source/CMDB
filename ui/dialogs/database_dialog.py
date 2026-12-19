@@ -23,6 +23,7 @@ from PyQt5.QtWidgets import (
     QVBoxLayout,
 )
 
+from utils.db_warning import warning_for_engine
 from utils.testdb import default_test_db_path, ensure_test_database, create_test_database
 
 
@@ -79,6 +80,16 @@ class DatabaseDialog(QDialog):
         self.hint.setWordWrap(True)
         self.hint.setObjectName("hint")
         layout.addWidget(self.hint)
+
+        # Предупреждение о внешней СУБД: показывается для PostgreSQL,
+        # MSSQL и Oracle, работу не блокирует.
+        self.engine_warning = QLabel("")
+        self.engine_warning.setWordWrap(True)
+        self.engine_warning.setObjectName("hint")
+        layout.addWidget(self.engine_warning)
+        self.show_engine_warning(
+            config.value("database", "engine", "sqlite")
+        )
         layout.addStretch(1)
 
         buttons = QDialogButtonBox(
@@ -90,6 +101,13 @@ class DatabaseDialog(QDialog):
         buttons.accepted.connect(self._accept)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
+
+    def show_engine_warning(self, engine) -> str:
+        """Показывает предупреждение для внешнего движка."""
+        text = warning_for_engine(engine)
+        self.engine_warning.setText(text)
+        self.engine_warning.setVisible(bool(text))
+        return text
 
     # ------------------------------------------------------------------ #
     #  Выбор пути
