@@ -16,6 +16,7 @@
   * сборка идёт только на проверенном Python 3.11–3.12: на Python 3.14
     PyQt5 5.15 даёт сбои запуска и плагина Qt (инцидент v3.14.0);
   * в готовом EXE проверяется наличие плагина Qt platforms/qwindows.dll;
+  * собранный CMDB.exe запускается с --version, вывод сверяется с APP_VERSION;
   * версия приложения в имя EXE не попадает: она видна только в справке
     приложения, поэтому обновление версии не меняет путь к файлу на сетевом
     диске и ярлыки пользователей продолжают работать.
@@ -44,8 +45,9 @@ BUILD_DIR = PROJECT_ROOT / "build"
 # Версия приложения — только для отчёта о сборке, не для имени файла.
 sys.path.insert(0, str(PROJECT_ROOT))
 try:
-    from gui.version import APP_VERSION
+    from gui.version import APP_NAME, APP_VERSION
 except Exception:  # pragma: no cover - сборка не должна падать из-за версии
+    APP_NAME = "CMDB"
     APP_VERSION = "0"
 
 # Проверенные версии Python для PyQt5 5.15 (CI собирает на 3.12).
@@ -392,6 +394,36 @@ def check_qt_platform(path: Path) -> tuple[bool, str]:
     return True, "плагин Qt platforms/qwindows.dll есть"
 
 
+def check_exe_version(path: Path, timeout: int = 60) -> tuple[bool, str]:
+    """Запускает EXE с --version и сверяет вывод с APP_VERSION."""
+    expected = f"{APP_NAME} {APP_VERSION}"
+    try:
+        result = subprocess.run(
+            [str(path), "--version"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout,
+        )
+    except subprocess.TimeoutExpired:
+        return False, f"EXE не ответил на --version за {timeout} с"
+    except OSError as exc:
+        return False, f"не удалось запустить EXE с --version: {exc}"
+    output = (result.stdout or "").strip()
+    if result.returncode != 0:
+        return False, (
+            f"EXE --version завершился с кодом {result.returncode}: "
+            f"{output or (result.stderr or '').strip()}"
+        )
+    if output != expected:
+        return False, (
+            f"версия EXE не совпадает: ожидалось «{expected}», "
+            f"получено «{output}»"
+        )
+    return True, f"--version: {output}"
+
+
 def check_exe(path: Path) -> tuple[bool, str]:
     """Проверяет, что файл — настоящий запускаемый EXE.
 
@@ -440,6 +472,9 @@ def verify_dist() -> bool:
             qt_ok, qt_note = check_qt_platform(item)
             print(f"    Qt: {'OK' if qt_ok else 'ОШИБКА'} — {qt_note}")
             fine = fine and qt_ok
+            ver_ok, ver_note = check_exe_version(item)
+            print(f"    Версия: {'OK' if ver_ok else 'ОШИБКА'} — {ver_note}")
+            fine = fine and ver_ok
         ok = ok and fine
     return ok
 

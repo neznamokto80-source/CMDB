@@ -81,6 +81,11 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         metavar="N",
         help="создать N демонстрационных рабочих мест (например, 500)",
     )
+    parser.add_argument(
+        "--version",
+        action="store_true",
+        help="показать версию и выйти (без окна и без базы)",
+    )
     # Внутренний режим: собранный EXE запускает веб-сервер сам, без окна.
     parser.add_argument(
         "--serve-web",
@@ -230,6 +235,11 @@ def show_startup_error(exc: BaseException) -> None:
 def main(argv: list[str] | None = None) -> int:
     """Запуск приложения. Возвращает код выхода."""
     args = parse_args(argv if argv is not None else sys.argv[1:])
+
+    # Версия: печатаем и выходим до конфига, журналов, Qt и базы.
+    if args.version:
+        print(f"{APP_NAME} {APP_VERSION}")
+        return 0
 
     # Внутренний режим веб-сервера: без окна, конфига приложения и Qt.
     if args.serve_web:
