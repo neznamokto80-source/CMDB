@@ -5,7 +5,7 @@ import copy
 import time
 
 import pytest
-from PyQt5.QtCore import Qt
+from PyQt5.QtCore import QCoreApplication, QEvent, Qt
 from PyQt5.QtTest import QTest
 
 from db.attrs import ATTRS, DICT_MENU_CODES, DICT_TITLES
@@ -45,9 +45,14 @@ def window(qapp, services, tmp_path, monkeypatch):
     win.show()
     qapp.processEvents()
     yield win
-    style.apply_theme(qapp, tokens.DEFAULT_THEME)
+    # Сначала закрываем и удаляем окно, потом возвращаем тему: иначе
+    # setStyleSheet переполировывает все старые окна и каждый тест всё дольше.
     win.close()
     win.deleteLater()
+    QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+    qapp.processEvents()
+    style.apply_theme(qapp, tokens.DEFAULT_THEME)
+    QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
     qapp.processEvents()
 
 
@@ -217,8 +222,7 @@ def test_topbar_user_and_global_search(window, services, qapp, monkeypatch):
     qapp.processEvents()
     deadline = time.monotonic() + 5
     while time.monotonic() < deadline and window.search_tab._task is not None:
-        qapp.processEvents()
-        time.sleep(0.02)
+        QTest.qWait(20)
     qapp.processEvents()
     assert window.current_section() is window.search_tab
     assert window.search_tab.search.text() == "РМ-9001"
