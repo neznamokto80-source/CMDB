@@ -122,3 +122,21 @@ class AuditRepository:
     def count(self) -> int:
         """Всего записей в журнале."""
         return int(self.db.scalar("SELECT COUNT(*) FROM audit_log", default=0))
+
+
+def record_settings_change(database: Database, actor: str,
+                           fields: list[str] | tuple[str, ...]) -> None:
+    """Пишет в audit_log факт изменения настроек без значений полей."""
+    from utils.timeutil import now_utc
+
+    names = sorted({str(name) for name in fields if str(name)})
+    if not names:
+        return
+    try:
+        with database.transaction() as conn:
+            AuditRepository.write(
+                conn, "settings", "database", "UPDATE", now_utc(),
+                str(actor or "system"), {"changed_fields": names},
+            )
+    except Exception:  # noqa: BLE001 - журнал не должен мешать сохранению
+        logger.warning("Не удалось записать изменение настроек в audit_log")

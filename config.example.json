@@ -6,7 +6,7 @@
     "port": 0,
     "name": "cmdb",
     "user": "",
-    "password": "",
+    "password_ref": "env:CMDB_DB_PASSWORD",
     "driver": "",
     "dsn": "",
     "sslmode": "",

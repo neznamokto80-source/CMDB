@@ -22,6 +22,7 @@ from services import AppServices
 from services.auth_service import AuthService
 from services.backup_service import BackupService
 from services.consistency_service import ConsistencyService
+from utils import secrets_store
 from utils.config import load_config
 from utils.demo import seed_demo
 from utils.export import default_name, export_csv
@@ -209,6 +210,7 @@ def main(argv: list[str] | None = None) -> int:
         int(config.value("logging", "max_bytes", 2 * 1024 * 1024)),
         int(config.value("logging", "backup_count", 5)),
     )
+    secrets_store.log_plaintext_warning(config, logger)
 
     database = Database(
         config.db_path,

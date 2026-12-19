@@ -130,7 +130,9 @@ def _http_json(url: str, method: str = "GET", token: str = "",
     except urllib.error.HTTPError as exc:
         return {"ok": False, "detail": f"Ответ {exc.code}"}
     except Exception as exc:  # noqa: BLE001 - сеть: причина важнее типа
-        return {"ok": False, "detail": str(exc)}
+        from utils.secrets_store import sanitize
+
+        return {"ok": False, "detail": sanitize(str(exc))}
 
 
 class WebServerController:
