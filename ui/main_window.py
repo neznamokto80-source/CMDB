@@ -13,8 +13,8 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
-from PyQt5.QtCore import QProcess, QSettings, QTimer, Qt
-from PyQt5.QtGui import QKeySequence
+from PyQt5.QtCore import QProcess, QSettings, QTimer, QUrl, Qt
+from PyQt5.QtGui import QDesktopServices, QKeySequence
 from PyQt5.QtWidgets import (
     QAction,
     QActionGroup,
@@ -475,6 +475,10 @@ class MainWindow(QMainWindow):
         help_action.setShortcut(QKeySequence.HelpContents)  # F1
         help_action.triggered.connect(self.show_help)
         help_menu.addAction(help_action)
+
+        databases_action = QAction("PostgreSQL и миграции", self)
+        databases_action.triggered.connect(self.open_databases_doc)
+        help_menu.addAction(databases_action)
 
         log_action = QAction("Открыть журнал", self)
         log_action.triggered.connect(lambda: open_log(self))
@@ -1044,6 +1048,17 @@ class MainWindow(QMainWindow):
     def show_help(self) -> None:
         """Справка: руководство и сведения о разработчике (F1)."""
         HelpDialog(self).exec_()
+
+    def open_databases_doc(self) -> None:
+        """Открывает docs/DATABASES.md: PostgreSQL, миграции, перенос."""
+        path = app_dir() / "docs" / "DATABASES.md"
+        if not path.exists():
+            QMessageBox.information(
+                self, "PostgreSQL и миграции",
+                f"Файл не найден:\n{path}",
+            )
+            return
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
 
     # ------------------------------------------------------------------ #
     #  Завершение

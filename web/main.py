@@ -3325,6 +3325,13 @@ def create_app(path: str | None = None,
             f"{esc(driver_note)}</p>" if driver_note else ""
         )
         body = error_block(error)
+        from utils.db_warning import warning_for_engine
+
+        engine_note = warning_for_engine(
+            cfg.value("database", "engine", "sqlite")
+        )
+        if engine_note:
+            body += f"<p class='muted'>{esc(engine_note)}</p>"
         if saved:
             body += ("<p>" + chip("Настройки сохранены" if saved == 1
                                   else "Настройки сохранены. Копия создана", "ok")

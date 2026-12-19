@@ -34,6 +34,7 @@ from PyQt5.QtWidgets import (
 
 from db.external import driver_hint
 from utils import secrets_store
+from utils.db_warning import warning_for_engine
 from utils.testdb import default_test_db_path, ensure_test_database, create_test_database
 
 ENGINES = (
@@ -68,6 +69,13 @@ class DatabaseDialog(QDialog):
         self.tabs.addTab(self._build_external_tab(), "Внешняя СУБД")
         layout.addWidget(self.tabs, 1)
 
+        # Предупреждение о внешней СУБД: показывается для PostgreSQL,
+        # MSSQL и Oracle, работу не блокирует.
+        self.engine_warning = QLabel("")
+        self.engine_warning.setWordWrap(True)
+        self.engine_warning.setObjectName("hint")
+        layout.addWidget(self.engine_warning)
+
         buttons = QDialogButtonBox(
             QDialogButtonBox.Ok | QDialogButtonBox.Cancel, self
         )
@@ -80,6 +88,7 @@ class DatabaseDialog(QDialog):
 
         self._load_values()
         self._on_engine_changed()
+        self.show_engine_warning(self.selected_engine())
 
     # ------------------------------------------------------------------ #
     #  Вкладки
@@ -255,6 +264,8 @@ class DatabaseDialog(QDialog):
 
     def _on_engine_changed(self, *_args) -> None:
         engine = self.selected_engine()
+        if hasattr(self, "engine_warning"):
+            self.show_engine_warning(engine)
         external = engine != "sqlite"
         for widget in (
             self.host_edit, self.port_edit, self.name_edit, self.user_edit,
@@ -274,6 +285,13 @@ class DatabaseDialog(QDialog):
             )
         else:
             self.driver_hint_label.setText("Драйвер выбранного движка установлен.")
+
+    def show_engine_warning(self, engine) -> str:
+        """Показывает предупреждение для внешнего движка."""
+        text = warning_for_engine(engine)
+        self.engine_warning.setText(text)
+        self.engine_warning.setVisible(bool(text))
+        return text
 
     # ------------------------------------------------------------------ #
     #  Выбор пути SQLite
