@@ -16,6 +16,7 @@ from PyQt5.QtGui import QDesktopServices
 from PyQt5.QtWidgets import QFileDialog, QMessageBox
 
 from db.connection import Database, ensure_database, file_state, verify_schema
+from utils import secrets_store
 from utils.config import AppConfig
 from utils.errors import DatabaseError
 from utils.logging import log_file_path
@@ -102,6 +103,42 @@ def show_db_error(title: str, text: str, cfg: AppConfig, parent=None) -> str:
     if clicked is path_button:
         return "path"
     return "exit"
+
+
+def ask_move_plaintext_password(cfg: AppConfig, parent=None) -> bool:
+    """Предупреждает об открытом пароле БД и предлагает перенести его.
+
+    Возвращает True, если пароль перенесён в хранилище.
+    """
+    section = cfg.section("database")
+    if not secrets_store.has_plaintext(section):
+        return False
+    password = str(section.get("password") or "")
+    secrets_store.log_plaintext_warning(cfg, logger)
+    box = QMessageBox(parent)
+    box.setIcon(QMessageBox.Warning)
+    box.setWindowTitle("Пароль базы данных")
+    box.setText(secrets_store.PLAINTEXT_WARNING)
+    box.setInformativeText(
+        "Перенести пароль в защищённое хранилище и убрать его из config.json?"
+    )
+    move = box.addButton("Перенести в хранилище", QMessageBox.AcceptRole)
+    keep = box.addButton("Оставить", QMessageBox.RejectRole)
+    box.setDefaultButton(move)
+    box.exec_()
+    if box.clickedButton() is not move:
+        logger.warning("Пароль СУБД оставлен в config.json открытым текстом")
+        return False
+    try:
+        secrets_store.move_plaintext_password(cfg)
+    except Exception as exc:  # noqa: BLE001 - показать причину без пароля
+        text = secrets_store.sanitize(str(exc), [password])
+        logger.error("Не удалось перенести пароль СУБД: %s", text)
+        QMessageBox.warning(parent, "Пароль базы данных",
+                            f"Не удалось перенести пароль:\n{text}")
+        return False
+    logger.info("Пароль СУБД перенесён в защищённое хранилище")
+    return True
 
 
 def prepare_database(cfg: AppConfig, parent=None) -> Database | None:

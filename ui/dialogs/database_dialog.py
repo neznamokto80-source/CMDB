@@ -1,15 +1,22 @@
 """
 Смена базы данных из интерфейса.
 
-Можно выбрать любой файл БД, открыть готовую тестовую базу с демо-данными
-или пересоздать её. После подтверждения приложение сохраняет путь и
-перезапускается с новой базой.
+Две вкладки:
+  * «SQLite» — выбрать любой файл БД, открыть тестовую базу с демо-данными
+    или пересоздать её;
+  * «Внешняя СУБД» — PostgreSQL, MSSQL или Oracle: движок, хост, порт, имя
+    базы, пользователь, пароль, DSN, sslmode и дополнительные параметры.
+
+Пароль в config.json открытым текстом не пишется: он уходит в защищённое
+хранилище (`utils/secrets_store.py`), в настройках остаётся только ссылка
+`password_ref`. После сохранения приложение перезапускается с новой базой.
 """
 from __future__ import annotations
 
 from pathlib import Path
 
 from PyQt5.QtWidgets import (
+    QComboBox,
     QDialog,
     QDialogButtonBox,
     QFileDialog,
@@ -20,37 +27,76 @@ from PyQt5.QtWidgets import (
     QLineEdit,
     QMessageBox,
     QPushButton,
+    QTabWidget,
     QVBoxLayout,
+    QWidget,
 )
 
+from db.external import driver_hint
+from utils import secrets_store
 from utils.testdb import default_test_db_path, ensure_test_database, create_test_database
+
+ENGINES = (
+    ("sqlite", "SQLite"),
+    ("postgresql", "PostgreSQL"),
+    ("mssql", "MSSQL"),
+    ("oracle", "Oracle"),
+)
 
 
 class DatabaseDialog(QDialog):
-    """Диалог выбора файла базы данных."""
+    """Диалог выбора файла базы данных или параметров внешней СУБД."""
 
     def __init__(self, config, parent=None):
         super().__init__(parent)
         self.config = config
+        self.changed_fields: list[str] = []
         self.setWindowTitle("Смена базы данных")
-        self.resize(640, 340)
+        self.resize(700, 560)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(16, 16, 16, 16)
         layout.setSpacing(12)
 
-        current = QLabel(f"Текущая база: {config.db_path}")
+        current = QLabel(f"Текущая база: {config.db_target}")
         current.setWordWrap(True)
         current.setObjectName("hint")
         layout.addWidget(current)
 
-        group = QGroupBox("Новая база данных")
+        self.tabs = QTabWidget(self)
+        self.tabs.addTab(self._build_sqlite_tab(), "SQLite")
+        self.tabs.addTab(self._build_external_tab(), "Внешняя СУБД")
+        layout.addWidget(self.tabs, 1)
+
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.Ok | QDialogButtonBox.Cancel, self
+        )
+        buttons.button(QDialogButtonBox.Ok).setText("Применить и перезапустить")
+        buttons.button(QDialogButtonBox.Ok).setObjectName("primary")
+        buttons.button(QDialogButtonBox.Cancel).setText("Отмена")
+        buttons.accepted.connect(self._accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+        self._load_values()
+        self._on_engine_changed()
+
+    # ------------------------------------------------------------------ #
+    #  Вкладки
+    # ------------------------------------------------------------------ #
+    def _build_sqlite_tab(self) -> QWidget:
+        tab = QWidget()
+        layout = QVBoxLayout(tab)
+        layout.setContentsMargins(12, 12, 12, 12)
+        layout.setSpacing(10)
+
+        group = QGroupBox("Файл базы SQLite")
         form = QFormLayout(group)
         form.setContentsMargins(16, 12, 16, 12)
         form.setSpacing(8)
 
         path_row = QHBoxLayout()
-        self.path_edit = QLineEdit(str(config.db_path))
+        self.path_edit = QLineEdit(str(self.config.db_path))
         self.path_edit.setPlaceholderText("Путь к файлу .db")
         browse_button = QPushButton("Обзор…")
         browse_button.setObjectName("secondary")
@@ -80,19 +126,157 @@ class DatabaseDialog(QDialog):
         self.hint.setObjectName("hint")
         layout.addWidget(self.hint)
         layout.addStretch(1)
+        return tab
 
-        buttons = QDialogButtonBox(
-            QDialogButtonBox.Ok | QDialogButtonBox.Cancel, self
+    def _build_external_tab(self) -> QWidget:
+        tab = QWidget()
+        layout = QVBoxLayout(tab)
+        layout.setContentsMargins(12, 12, 12, 12)
+        layout.setSpacing(10)
+
+        group = QGroupBox("Подключение к внешней СУБД")
+        form = QFormLayout(group)
+        form.setContentsMargins(16, 12, 16, 12)
+        form.setSpacing(8)
+
+        self.engine_combo = QComboBox()
+        self.engine_combo.setObjectName("database_engine")
+        for value, label in ENGINES:
+            self.engine_combo.addItem(label, value)
+        self.engine_combo.currentIndexChanged.connect(self._on_engine_changed)
+        form.addRow("Движок", self.engine_combo)
+
+        self.host_edit = QLineEdit()
+        self.host_edit.setObjectName("database_host")
+        self.host_edit.setPlaceholderText("localhost или имя сервера")
+        form.addRow("Хост", self.host_edit)
+
+        self.port_edit = QLineEdit()
+        self.port_edit.setObjectName("database_port")
+        self.port_edit.setPlaceholderText("0 — порт по умолчанию")
+        form.addRow("Порт", self.port_edit)
+
+        self.name_edit = QLineEdit()
+        self.name_edit.setObjectName("database_name")
+        self.name_edit.setPlaceholderText("cmdb или имя службы Oracle")
+        form.addRow("Имя базы", self.name_edit)
+
+        self.user_edit = QLineEdit()
+        self.user_edit.setObjectName("database_user")
+        form.addRow("Пользователь", self.user_edit)
+
+        self.password_edit = QLineEdit()
+        self.password_edit.setObjectName("database_password")
+        self.password_edit.setEchoMode(QLineEdit.Password)
+        self.password_edit.setPlaceholderText("Не меняется, если оставить пустым")
+        form.addRow("Пароль", self.password_edit)
+
+        self.dsn_edit = QLineEdit()
+        self.dsn_edit.setObjectName("database_dsn")
+        self.dsn_edit.setPlaceholderText(
+            "Готовая строка подключения; перекрывает хост и имя базы"
         )
-        buttons.button(QDialogButtonBox.Ok).setText("Переключить и перезапустить")
-        buttons.button(QDialogButtonBox.Ok).setObjectName("primary")
-        buttons.button(QDialogButtonBox.Cancel).setText("Отмена")
-        buttons.accepted.connect(self._accept)
-        buttons.rejected.connect(self.reject)
-        layout.addWidget(buttons)
+        form.addRow("DSN", self.dsn_edit)
+
+        self.sslmode_edit = QLineEdit()
+        self.sslmode_edit.setObjectName("database_sslmode")
+        self.sslmode_edit.setPlaceholderText("PostgreSQL: disable, require, verify-full…")
+        form.addRow("sslmode", self.sslmode_edit)
+
+        self.options_edit = QLineEdit()
+        self.options_edit.setObjectName("database_options")
+        self.options_edit.setPlaceholderText("Дополнительные параметры MSSQL")
+        form.addRow("options", self.options_edit)
+
+        self.driver_edit = QLineEdit()
+        self.driver_edit.setObjectName("database_driver")
+        self.driver_edit.setPlaceholderText(
+            "ODBC-драйвер MSSQL; пусто — подобрать автоматически"
+        )
+        form.addRow("Драйвер MSSQL", self.driver_edit)
+
+        layout.addWidget(group)
+
+        self.driver_hint_label = QLabel("")
+        self.driver_hint_label.setWordWrap(True)
+        self.driver_hint_label.setObjectName("hint")
+        layout.addWidget(self.driver_hint_label)
+
+        self.password_hint_label = QLabel("")
+        self.password_hint_label.setWordWrap(True)
+        self.password_hint_label.setObjectName("hint")
+        layout.addWidget(self.password_hint_label)
+
+        hint = QLabel(
+            "Пароль хранится в защищённом хранилище (Windows DPAPI, файл с "
+            "правами 600 на Linux) или берётся из переменной CMDB_DB_PASSWORD. "
+            "В config.json остаётся только ссылка password_ref."
+        )
+        hint.setWordWrap(True)
+        hint.setObjectName("hint")
+        layout.addWidget(hint)
+        layout.addStretch(1)
+        return tab
+
+    def _load_values(self) -> None:
+        section = self.config.section("database")
+        engine = str(section.get("engine") or "sqlite").strip().lower()
+        aliases = {"postgres": "postgresql", "pg": "postgresql",
+                   "sqlserver": "mssql", "sql server": "mssql",
+                   "oracledb": "oracle"}
+        engine = aliases.get(engine, engine)
+        index = self.engine_combo.findData(engine)
+        self.engine_combo.setCurrentIndex(index if index >= 0 else 0)
+        self.host_edit.setText(str(section.get("host") or "localhost"))
+        try:
+            port = int(section.get("port") or 0)
+        except (TypeError, ValueError):
+            port = 0
+        self.port_edit.setText("" if port == 0 else str(port))
+        self.name_edit.setText(str(section.get("name") or "cmdb"))
+        self.user_edit.setText(str(section.get("user") or ""))
+        self.password_edit.clear()
+        self.dsn_edit.setText(str(section.get("dsn") or ""))
+        self.sslmode_edit.setText(str(section.get("sslmode") or ""))
+        self.options_edit.setText(str(section.get("options") or ""))
+        self.driver_edit.setText(str(section.get("driver") or ""))
+        if secrets_store.has_plaintext(section):
+            self.password_hint_label.setText(
+                "В config.json есть пароль открытым текстом. "
+                "Задайте новый пароль здесь или перенесите его при запуске."
+            )
+        elif section.get("password_ref"):
+            self.password_hint_label.setText(
+                "Пароль уже сохранён в защищённом хранилище. "
+                "Пустое поле оставит его без изменений."
+            )
+        else:
+            self.password_hint_label.setText("Пароль ещё не задан.")
+
+    def _on_engine_changed(self, *_args) -> None:
+        engine = self.selected_engine()
+        external = engine != "sqlite"
+        for widget in (
+            self.host_edit, self.port_edit, self.name_edit, self.user_edit,
+            self.password_edit, self.dsn_edit, self.sslmode_edit,
+            self.options_edit, self.driver_edit,
+        ):
+            widget.setEnabled(external)
+        if not external:
+            self.driver_hint_label.setText(
+                "SQLite — файл на диске, драйвер не нужен."
+            )
+            return
+        hint = driver_hint(engine)
+        if hint:
+            self.driver_hint_label.setText(
+                "Драйвер не установлен. " + hint
+            )
+        else:
+            self.driver_hint_label.setText("Драйвер выбранного движка установлен.")
 
     # ------------------------------------------------------------------ #
-    #  Выбор пути
+    #  Выбор пути SQLite
     # ------------------------------------------------------------------ #
     def _browse(self) -> None:
         """Выбор файла БД или нового пути для неё."""
@@ -138,12 +322,23 @@ class DatabaseDialog(QDialog):
     # ------------------------------------------------------------------ #
     #  Подтверждение
     # ------------------------------------------------------------------ #
+    def selected_engine(self) -> str:
+        """Выбранный движок: sqlite, postgresql, mssql или oracle."""
+        return str(self.engine_combo.currentData() or "sqlite")
+
     def selected_path(self) -> Path:
-        """Выбранный путь к базе данных."""
+        """Выбранный путь к базе данных SQLite."""
         return Path(self.path_edit.text().strip())
 
     def _accept(self) -> None:
-        """Проверяет путь и закрывает диалог."""
+        """Проверяет настройки, сохраняет их в config.json и закрывает окно."""
+        engine = self.selected_engine()
+        if engine == "sqlite":
+            self._accept_sqlite()
+            return
+        self._accept_external(engine)
+
+    def _accept_sqlite(self) -> None:
         text = self.path_edit.text().strip()
         if not text:
             QMessageBox.information(self, "Смена базы", "Укажите файл базы данных.")
@@ -159,4 +354,75 @@ class DatabaseDialog(QDialog):
                 self, "Смена базы", "Файл базы должен иметь расширение .db."
             )
             return
+        self.changed_fields = ["engine", "path"]
+        self.config.set("database", "engine", "sqlite")
+        self.config.set("database", "path", str(target))
+        if not self._save_config():
+            return
         self.accept()
+
+    def _accept_external(self, engine: str) -> None:
+        port_text = self.port_edit.text().strip()
+        try:
+            port = int(port_text) if port_text else 0
+        except ValueError:
+            QMessageBox.information(self, "Внешняя СУБД", "Порт должен быть числом.")
+            return
+        if port < 0 or port > 65535:
+            QMessageBox.information(
+                self, "Внешняя СУБД", "Порт должен быть от 0 до 65535."
+            )
+            return
+        dsn = self.dsn_edit.text().strip()
+        host = self.host_edit.text().strip() or "localhost"
+        name = self.name_edit.text().strip() or "cmdb"
+        if not dsn and not host:
+            QMessageBox.information(
+                self, "Внешняя СУБД", "Укажите хост или строку DSN."
+            )
+            return
+        password = self.password_edit.text()
+        ref = ""
+        if password:
+            try:
+                ref = secrets_store.store_password(password)
+            except Exception as exc:  # noqa: BLE001 - показать без пароля
+                text = secrets_store.sanitize(str(exc), [password])
+                QMessageBox.warning(
+                    self, "Внешняя СУБД",
+                    f"Не удалось сохранить пароль:\n{text}",
+                )
+                return
+        values = (
+            ("engine", engine),
+            ("host", host),
+            ("port", port),
+            ("name", name),
+            ("user", self.user_edit.text().strip()),
+            ("driver", self.driver_edit.text().strip()),
+            ("dsn", dsn),
+            ("sslmode", self.sslmode_edit.text().strip()),
+            ("options", self.options_edit.text().strip()),
+        )
+        changed = [key for key, _value in values]
+        for key, value in values:
+            self.config.set("database", key, value)
+        if ref:
+            self.config.set("database", "password_ref", ref)
+            self.config.set("database", "password", "")
+            changed.append("password")
+        self.changed_fields = changed
+        if not self._save_config():
+            return
+        self.accept()
+
+    def _save_config(self) -> bool:
+        try:
+            self.config.save()
+        except OSError as exc:
+            QMessageBox.warning(
+                self, "Смена базы",
+                f"Не удалось сохранить настройку:\n{exc}",
+            )
+            return False
+        return True

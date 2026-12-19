@@ -559,8 +559,10 @@ class PostgresDialect(ExternalDialect):
     def translate_error(self, exc: BaseException) -> BaseException:
         import sqlite3
 
+        from utils.secrets_store import sanitize
+
         name = type(exc).__name__
-        text = str(exc)
+        text = sanitize(str(exc))
         if name in ("UniqueViolation", "IntegrityError") or getattr(
             exc, "pgcode", ""
         ) in ("23505", "23503", "23502", "23514"):
@@ -668,11 +670,14 @@ class MssqlDialect(ExternalDialect):
     def translate_error(self, exc: BaseException) -> BaseException:
         import sqlite3
 
+        from utils.secrets_store import sanitize
+
+        text = sanitize(str(exc))
         if self.is_unique_error(exc) or getattr(exc, "args", [None])[0] in (
             547, 515, 2628
         ):
-            return sqlite3.IntegrityError(str(exc))
-        return sqlite3.OperationalError(str(exc))
+            return sqlite3.IntegrityError(text)
+        return sqlite3.OperationalError(text)
 
 
 class OracleDialect(ExternalDialect):
@@ -728,7 +733,9 @@ class OracleDialect(ExternalDialect):
     def translate_error(self, exc: BaseException) -> BaseException:
         import sqlite3
 
-        text = str(exc)
+        from utils.secrets_store import sanitize
+
+        text = sanitize(str(exc))
         upper = text.upper()
         if self.is_unique_error(exc) or any(
             code in upper for code in ("ORA-02290", "ORA-02291", "ORA-01400")

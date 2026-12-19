@@ -34,7 +34,7 @@ from utils.logging import (
     setup_logging,
 )
 from utils.paths import app_dir
-from utils.startup import open_log, prepare_database
+from utils.startup import ask_move_plaintext_password, open_log, prepare_database
 
 logger = logging.getLogger(__name__)
 
@@ -282,6 +282,9 @@ def main(argv: list[str] | None = None) -> int:
         logger.info("Применяю тему: %s", config.theme)
         style.set_app_icon(app)
         style.apply_theme(app, config.theme)
+
+        # Открытый пароль БД в config.json: предупредить и предложить перенос.
+        ask_move_plaintext_password(config)
 
         # Права папок: база, программа, конфиг и ключ копий.
         key_setting = str(config.value("security", "backup_key_file", "") or "")

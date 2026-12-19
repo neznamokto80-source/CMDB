@@ -6,6 +6,23 @@ Microsoft SQL Server (MSSQL) и Oracle. Программа и веб-верси�
 
 ## 1. Настройка
 
+### Окно программы и веб-версия
+
+Параметры внешней СУБД можно задать без ручной правки `config.json`:
+
+* в программе — «Файл → Сменить БД…» (окно `DatabaseDialog`), вкладка
+  «Внешняя СУБД»: движок (SQLite / PostgreSQL / MSSQL / Oracle), хост,
+  порт, имя базы, пользователь, пароль, DSN, sslmode, options и драйвер
+  MSSQL. Если движок выбран, а драйвер не установлен, показывается
+  подсказка (`db/external.py::driver_hint`). Сохранение пишет раздел
+  `database` в `config.json` и перезапускает программу;
+* в веб-версии — «Настройки → База данных» (`POST /settings/database`).
+  Доступ только у администратора. Пароль на странице не показывается;
+  пустое поле пароля оставляет сохранённый пароль без изменений. Если в
+  `dsn` есть пароль, поле DSN на странице остаётся пустым и не меняется.
+
+### Файл config.json
+
 В разделе `database` файла `config.json`:
 
 ```json
@@ -15,7 +32,7 @@ Microsoft SQL Server (MSSQL) и Oracle. Программа и веб-верси�
   "port": 5432,
   "name": "cmdb",
   "user": "cmdb",
-  "password": "",
+  "password_ref": "env:CMDB_DB_PASSWORD",
   "driver": "",
   "dsn": "",
   "sslmode": "require",
@@ -25,7 +42,7 @@ Microsoft SQL Server (MSSQL) и Oracle. Программа и веб-верси�
 
 * `engine` — `sqlite` (по умолчанию), `postgresql`, `mssql` или `oracle`.
   Синонимы: `postgres`, `pg`, `sqlserver`, `sql server`, `oracledb`.
-* `host`, `port`, `name`, `user`, `password` — параметры подключения.
+* `host`, `port`, `name`, `user` — параметры подключения.
   Для Oracle `name` — имя службы (например, `ORCL`), порт по умолчанию 1521.
   Для PostgreSQL порт по умолчанию 5432, для MSSQL — 1433.
 * `dsn` — готовая строка подключения; если задана, перекрывает поля выше.
@@ -33,10 +50,51 @@ Microsoft SQL Server (MSSQL) и Oracle. Программа и веб-верси�
   «ODBC Driver 18/17 for SQL Server» из установленных.
 * `sslmode` — режим TLS для PostgreSQL (`disable`, `require`, `verify-full`…).
 * `options` — дополнительные параметры строки подключения MSSQL.
-* Пароль лучше не хранить в файле, а задать переменной окружения
-  `CMDB_DB_PASSWORD` — она важнее значения из `config.json`.
 * `path` при внешней СУБД остаётся локальным каталогом данных: там лежат
   вложения и архивы выгрузок.
+
+### Пароль и `password_ref`
+
+Открытый пароль `database.password` в `config.json` не хранится. Вместо
+него хранится ссылка `database.password_ref`:
+
+| Где | `password_ref` | Как хранится пароль |
+| --- | --- | --- |
+| Windows | `dpapi:<base64>` | зашифрован ключом пользователя Windows (DPAPI) |
+| Linux | `file:/путь/.config/cmdb/db_password` | файл с правами `600`, каталог `700` |
+| Linux (если установлен `keyring`) | `keyring:cmdb` | системное хранилище `keyring` |
+| Переменная окружения | `env:CMDB_DB_PASSWORD` | `CMDB_DB_PASSWORD` в окружении процесса |
+
+Модуль `keyring` опционален и в `requirements.txt` не входит.
+
+Приоритет пароля при подключении без `dsn`:
+
+1. значение из хранилища по `password_ref`;
+2. переменная окружения `CMDB_DB_PASSWORD`;
+3. старый открытый `database.password` (для совместимости).
+
+Старый открытый `database.password` ещё читается, подключение продолжает
+работать. При запуске программа предупреждает «Пароль в config.json —
+небезопасно» и предлагает перенести его в хранилище: в программе —
+диалог «Перенести в хранилище / Оставить», в веб-версии и CLI — запись в
+журнале, а на странице «Настройки → База данных» — предупреждение и кнопка
+переноса. Перенос сохраняет `password_ref` и удаляет `database.password`
+из `config.json`.
+
+### Правило приоритета при `dsn`
+
+Если задан `database.dsn`:
+
+1. пароль внутри самой строки `dsn` (`password=...`, `PWD=...` или
+   `user:password@` в URI) имеет высший приоритет — строка не меняется;
+2. если пароля в `dsn` нет, подставляется пароль из хранилища
+   (`password_ref`), затем `CMDB_DB_PASSWORD`, затем старый
+   `database.password`. Для URI пароль кодируется, для MSSQL
+   добавляется `PWD={...}`, для PostgreSQL — `password='...'` или
+   параметр подключения. Значение нигде не логируется.
+
+Эта же переменная `CMDB_DB_PASSWORD` применяется и вместе с `dsn`, и
+без него.
 
 Для SQLite остаются прежние настройки (`path`, `journal_mode`, `timeout`,
 `retries`, `network_mode`, `serialize_writes`, копии).

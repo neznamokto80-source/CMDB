@@ -70,6 +70,7 @@ from ui.widgets.sidebar import ICON_ROLE, TITLE_ROLE, Sidebar
 from ui.widgets.status_bar import AppStatusBar
 from ui.widgets.topbar import TopBar
 from db.attrs import ATTRS, DICT_MENU_CODES, DICT_TITLES
+from repositories.audit import record_settings_change
 from utils.access import ROLE_LABELS
 from utils.export import ExportUnavailable, default_name, export_workbook
 from utils.fields import ENTITY_LABELS_PLURAL, FIELDS
@@ -640,22 +641,20 @@ class MainWindow(QMainWindow):
     #  Смена базы данных
     # ------------------------------------------------------------------ #
     def open_database_dialog(self) -> None:
-        """Диалог смены БД: файл, тестовая база, пересоздание тестовой."""
+        """Диалог смены БД: SQLite или внешняя СУБД."""
         dialog = DatabaseDialog(self.config, self)
         if dialog.exec_() != QDialog.Accepted:
             return
-        target = dialog.selected_path()
-        logger.info("Пользователь выбрал другую БД: %s", target)
-        self.config.set("database", "path", str(target))
-        try:
-            self.config.save()
-        except OSError as exc:
-            logger.exception("Не удалось сохранить путь БД в config.json")
-            QMessageBox.warning(
-                self, "Смена базы", f"Не удалось сохранить настройку:\n{exc}"
-            )
+        record_settings_change(
+            self.services.database, self.services.user, dialog.changed_fields
+        )
+        if dialog.selected_engine() == "sqlite":
+            target = dialog.selected_path()
+            logger.info("Пользователь выбрал другую БД: %s", target)
+            self._restart_with_database(target)
             return
-        self._restart_with_database(target)
+        logger.info("Пользователь выбрал внешнюю СУБД: %s", self.config.db_target)
+        self._restart_with_current_config()
 
     def open_settings(self) -> None:
         """Открывает раздел «Настройки»: база данных и префиксы номеров."""
@@ -689,18 +688,32 @@ class MainWindow(QMainWindow):
         else:
             program = sys.executable
             arguments = [str(app_dir() / "main.py"), "--db", str(path)]
+        self._start_restarted(program, arguments, f"БД {path}")
 
+    def _restart_with_current_config(self) -> None:
+        """Перезапуск с настройками подключения из config.json."""
+        if getattr(sys, "frozen", False):
+            program = sys.executable
+            arguments: list[str] = []
+        else:
+            program = sys.executable
+            arguments = [str(app_dir() / "main.py")]
+        self._start_restarted(program, arguments, self.config.db_target)
+
+    def _start_restarted(self, program: str, arguments: list[str],
+                         target: str) -> None:
+        """Запускает новый экземпляр и закрывает текущее окно."""
         started = QProcess.startDetached(program, arguments, str(app_dir()))
         if not started:
-            logger.error("Не удалось запустить приложение с БД %s", path)
+            logger.error("Не удалось запустить приложение с БД %s", target)
             QMessageBox.warning(
                 self,
                 "Смена базы",
                 "Не удалось перезапустить приложение.\n"
-                "Закройте его и запустите снова: путь уже сохранён.",
+                "Закройте его и запустите снова: настройки уже сохранены.",
             )
             return
-        logger.info("Приложение перезапускается с БД %s", path)
+        logger.info("Приложение перезапускается с БД %s", target)
         self.close()
 
     # ------------------------------------------------------------------ #

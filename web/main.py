@@ -69,6 +69,7 @@ from db.attrs import (
     DICT_TITLES,
     ENTITY_TYPES,
 )
+from repositories.audit import record_settings_change
 from repositories.auth_events import EVENT_LABELS, EVENT_REQUEST_BLOCKED
 from services.license_service import KINDS, display_date as license_date
 from repositories.filter_state import FilterStateRepository
@@ -87,9 +88,12 @@ from services.backup_service import BackupService
 from services.inventory_service import RESULT_LABELS
 from services.web_sessions import WebSessionService
 from services.report_service import REPORTS, REPORT_LABELS
+from db.dialect import normalize_engine
+from db.external import driver_hint
+from utils import secrets_store
 from utils.config import load_config
 from utils.documents import inventory_protocol
-from utils.errors import CmdbError, StaleVersionError
+from utils.errors import CmdbError, DatabaseError, StaleVersionError
 from utils.timeutil import ISO_FORMAT, parse_iso, to_local_text
 from utils.fields import ENTITY_LABELS, ENTITY_LABELS_PLURAL, FIELDS
 from utils.numbering import (
@@ -1085,6 +1089,7 @@ def create_app(path: str | None = None,
     config = load_config()
     if settings is None:
         settings = load_settings(config)
+    secrets_store.log_plaintext_warning(config, logger)
 
     async def request_guard(request: Request) -> None:
         """Одна проверка на каждый изменяющий запрос.
@@ -1119,7 +1124,17 @@ def create_app(path: str | None = None,
         title="CMDB web", docs_url=None, redoc_url=None, openapi_url=None,
         dependencies=[Depends(request_guard)],
     )
-    database = open_database(path)
+    try:
+        database = open_database(path)
+    except Exception as exc:  # noqa: BLE001 - ошибка подключения без пароля
+        raw_section = config.section("database") if hasattr(config, "section") else {}
+        secret_values = [
+            str((raw_section or {}).get("password") or ""),
+            str(os.environ.get(secrets_store.ENV_VAR) or ""),
+        ]
+        text = secrets_store.sanitize(str(exc), secret_values)
+        logger.error("Не удалось открыть базу данных: %s", text)
+        raise DatabaseError(text) from None
     application.state.settings = settings
     application.state.config = config
     application.state.database = database
@@ -3265,6 +3280,50 @@ def create_app(path: str | None = None,
             f"{esc(to_local_text(str(last_backup['created_at'])))}, "
             f"{esc(last_backup['name'])}" if last_backup else "копий ещё нет"
         )
+        db_section = cfg.section("database")
+        engine = cfg.db_engine
+        engine_options = "".join(
+            f"<option value='{value}'"
+            f"{' selected' if value == engine else ''}>{label}</option>"
+            for value, label in (
+                ("sqlite", "SQLite"),
+                ("postgresql", "PostgreSQL"),
+                ("mssql", "MSSQL"),
+                ("oracle", "Oracle"),
+            )
+        )
+        dsn_raw = str(db_section.get("dsn") or "")
+        dsn_hidden = secrets_store.dsn_has_password(dsn_raw, engine)
+        dsn_value = "" if dsn_hidden else dsn_raw
+        dsn_placeholder = (
+            "DSN с паролем сохранён; пустое поле не меняет его"
+            if dsn_hidden else "Готовая строка подключения"
+        )
+        if secrets_store.has_plaintext(db_section):
+            password_note = (
+                "<p>" + chip("Пароль в config.json — небезопасно", "danger")
+                + "</p>"
+                + "<form method='post' action='/settings/database/migrate-password'>"
+                "<div class='actions'><button class='btn btn-primary'>"
+                "Перенести пароль в хранилище</button></div></form>"
+            )
+        elif db_section.get("password_ref"):
+            password_note = (
+                "<p class='muted'>Пароль сохранён в защищённом хранилище. "
+                "Пустое поле пароля оставит его без изменений.</p>"
+            )
+        elif os.environ.get(secrets_store.ENV_VAR):
+            password_note = (
+                "<p class='muted'>Пароль берётся из переменной "
+                f"{esc(secrets_store.ENV_VAR)}.</p>"
+            )
+        else:
+            password_note = "<p class='muted'>Пароль ещё не задан.</p>"
+        driver_note = driver_hint(engine)
+        driver_block = (
+            "<p class='muted'>Драйвер не установлен. "
+            f"{esc(driver_note)}</p>" if driver_note else ""
+        )
         body = error_block(error)
         if saved:
             body += ("<p>" + chip("Настройки сохранены" if saved == 1
@@ -3277,11 +3336,40 @@ def create_app(path: str | None = None,
             f"<input value='{esc(cfg.db_path)}' readonly></div></div>"
             f"<p class='muted'>Сейчас открыта база: "
             f"{esc(application.state.db_path)}</p>"
-            "<div class='actions'><button class='btn btn-primary' disabled "
-            "title='Путь к базе меняется в программе'>"
-            "Применить и перезапустить</button></div>"
-            "<p class='muted'>Путь к базе меняется в программе. "
-            "После смены базы перезапустите её.</p>",
+            "<form method='post' action='/settings/database'>"
+            "<div class='grid'>"
+            "<div><label>Движок</label>"
+            f"<select name='engine'>{engine_options}</select></div>"
+            "<div><label>Хост</label>"
+            f"<input name='host' value='{esc(db_section.get('host') or 'localhost')}'></div>"
+            "<div><label>Порт</label>"
+            f"<input name='port' value='{esc(db_section.get('port') or 0)}' "
+            "inputmode='numeric'></div>"
+            "<div><label>Имя базы</label>"
+            f"<input name='name' value='{esc(db_section.get('name') or 'cmdb')}'></div>"
+            "<div><label>Пользователь</label>"
+            f"<input name='user' value='{esc(db_section.get('user') or '')}'></div>"
+            "<div><label>Пароль</label>"
+            "<input type='password' name='password' value='' "
+            "autocomplete='new-password' "
+            "placeholder='Пусто — не менять'></div>"
+            "<div><label>DSN</label>"
+            f"<input name='dsn' value='{esc(dsn_value)}' "
+            f"placeholder='{esc(dsn_placeholder)}'></div>"
+            "<div><label>sslmode</label>"
+            f"<input name='sslmode' value='{esc(db_section.get('sslmode') or '')}' "
+            "placeholder='disable, require, verify-full…'></div>"
+            "<div><label>options</label>"
+            f"<input name='options' value='{esc(db_section.get('options') or '')}'></div>"
+            "<div><label>Драйвер MSSQL</label>"
+            f"<input name='driver' value='{esc(db_section.get('driver') or '')}'></div>"
+            "</div>"
+            f"{driver_block}{password_note}"
+            "<div class='actions'><button class='btn btn-primary'>"
+            "Сохранить настройки БД</button></div></form>"
+            "<p class='muted'>Настройки подключения применяются после "
+            "перезапуска программы и веб-сервера. Пароль в config.json "
+            "не показывается и не хранится открытым текстом.</p>",
         )
         body += card(
             "Префиксы номеров",
@@ -3437,6 +3525,118 @@ def create_app(path: str | None = None,
                 "/settings?error=" + quote(f"Не удалось сохранить: {exc}"),
                 status_code=303,
             )
+        return RedirectResponse("/settings?saved=1", status_code=303)
+
+    @application.post("/settings/database")
+    async def settings_database(request: Request):
+        account = _login_or_none(request)
+        if account is None:
+            return _login_redirect()
+        if access.denied(account, "admin"):
+            return _denied(account)
+        form = await request.form()
+        cfg = application.state.config
+        try:
+            engine = normalize_engine(str(form.get("engine") or "sqlite"))
+        except Exception:  # noqa: BLE001 - неизвестный движок
+            return RedirectResponse(
+                "/settings?error=" + quote("Неизвестный движок базы данных"),
+                status_code=303,
+            )
+        port_text = str(form.get("port") or "").strip()
+        try:
+            port = int(port_text) if port_text else 0
+        except ValueError:
+            return RedirectResponse(
+                "/settings?error=" + quote("Порт должен быть числом"),
+                status_code=303,
+            )
+        if port < 0 or port > 65535:
+            return RedirectResponse(
+                "/settings?error=" + quote("Порт должен быть от 0 до 65535"),
+                status_code=303,
+            )
+        password = str(form.get("password") or "")
+        ref = ""
+        if password:
+            try:
+                ref = secrets_store.store_password(password)
+            except Exception as exc:  # noqa: BLE001 - текст без пароля
+                text = secrets_store.sanitize(str(exc), [password])
+                logger.warning("Не удалось сохранить пароль СУБД: %s", text)
+                return RedirectResponse(
+                    "/settings?error=" + quote(f"Пароль не сохранён: {text}"),
+                    status_code=303,
+                )
+        old_dsn = str(cfg.value("database", "dsn", "") or "")
+        raw_dsn = str(form.get("dsn") or "").strip()
+        if raw_dsn:
+            dsn_value = raw_dsn
+        elif old_dsn and secrets_store.dsn_has_password(old_dsn, engine):
+            dsn_value = old_dsn
+        else:
+            dsn_value = ""
+        values = (
+            ("engine", engine),
+            ("host", str(form.get("host") or "").strip() or "localhost"),
+            ("port", port),
+            ("name", str(form.get("name") or "").strip() or "cmdb"),
+            ("user", str(form.get("user") or "").strip()),
+            ("driver", str(form.get("driver") or "").strip()),
+            ("dsn", dsn_value),
+            ("sslmode", str(form.get("sslmode") or "").strip()),
+            ("options", str(form.get("options") or "").strip()),
+        )
+        changed = [key for key, _value in values]
+        for key, value in values:
+            cfg.set("database", key, value)
+        if ref:
+            cfg.set("database", "password_ref", ref)
+            cfg.set("database", "password", "")
+            changed.append("password")
+        try:
+            cfg.save()
+        except OSError as exc:
+            text = secrets_store.sanitize(str(exc), [password])
+            logger.warning("Не удалось сохранить настройки БД: %s", text)
+            return RedirectResponse(
+                "/settings?error=" + quote(f"Не удалось сохранить: {text}"),
+                status_code=303,
+            )
+        record_settings_change(
+            application.state.database, str(account.get("login")), changed
+        )
+        logger.info(
+            "Настройки базы данных сохранены: поля %s", ", ".join(changed)
+        )
+        return RedirectResponse("/settings?saved=1", status_code=303)
+
+    @application.post("/settings/database/migrate-password")
+    async def settings_migrate_password(request: Request):
+        account = _login_or_none(request)
+        if account is None:
+            return _login_redirect()
+        if access.denied(account, "admin"):
+            return _denied(account)
+        cfg = application.state.config
+        section = cfg.section("database")
+        if not secrets_store.has_plaintext(section):
+            return RedirectResponse("/settings?saved=1", status_code=303)
+        password = str(section.get("password") or "")
+        try:
+            secrets_store.move_plaintext_password(cfg)
+        except Exception as exc:  # noqa: BLE001 - текст без пароля
+            text = secrets_store.sanitize(str(exc), [password])
+            logger.warning("Не удалось перенести пароль СУБД: %s", text)
+            return RedirectResponse(
+                "/settings?error=" + quote(f"Пароль не перенесён: {text}"),
+                status_code=303,
+            )
+        record_settings_change(
+            application.state.database, str(account.get("login")),
+            ["password_ref", "password"],
+        )
+        logger.info("Пароль СУБД перенесён в защищённое хранилище")
         return RedirectResponse("/settings?saved=1", status_code=303)
 
     # ------------------------------------------------------------------ #

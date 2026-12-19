@@ -39,6 +39,7 @@ from db.migrations import (
 from db.schema_docs import ensure_schema_docs
 from utils.errors import DatabaseError
 from utils.paths import resource_path
+from utils.secrets_store import sanitize
 
 logger = logging.getLogger(__name__)
 
@@ -353,8 +354,9 @@ def ensure_external_database(
         )
         return created
     except sqlite3.Error as exc:
-        logger.exception("Ошибка схемы внешней БД %s: %s", name, exc)
-        raise DatabaseError(f"Ошибка при создании схемы: {exc}") from exc
+        text = sanitize(str(exc))
+        logger.error("Ошибка схемы внешней БД %s: %s", name, text)
+        raise DatabaseError(f"Ошибка при создании схемы: {text}") from None
     finally:
         conn.close()
 
