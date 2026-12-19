@@ -85,6 +85,17 @@ class EquipmentService:
         data["kit"] = self.kit.list_parts(self.equipment_type, number)
         return data
 
+    def get_current_by_serial(self, serial: str) -> dict | None:
+        """Актуальная версия по серийному номеру (или None)."""
+        data = self.repo.get_current_by_serial(serial)
+        if data is None:
+            return None
+        number = str(data.get(self.repo.key_field, serial))
+        data["placement"] = self.links.owner_of(self.equipment_type, number)
+        data["users"] = self.user_links.users_of_device(self.equipment_type, number)
+        data["kit"] = self.kit.list_parts(self.equipment_type, number)
+        return data
+
     def get_at(self, business_key: str, moment: str | datetime) -> dict | None:
         return self.repo.get_at(business_key, moment)
 
