@@ -21,8 +21,12 @@ _STYLE = """
   th, td { border: 1px solid #888; padding: 5px 7px; text-align: left; vertical-align: top; }
   th { background: #eee; }
   .pairs td:first-child { width: 30%; background: #f6f6f6; }
+  .header-line { display: flex; justify-content: space-between; margin: 0 0 12px; font-size: 13px; }
   .sign { margin-top: 36px; display: flex; gap: 40px; font-size: 13px; }
-  .sign div { flex: 1; border-top: 1px solid #333; padding-top: 6px; }
+  .sign-block { flex: 1; }
+  .sign-line { border-top: 1px solid black; margin: 28px 0 4px; }
+  .sign-name { min-height: 1.2em; }
+  .sign-date { margin-top: 8px; }
   .muted { color: #666; }
   @media print { body { margin: 10mm; } }
 """
@@ -72,6 +76,46 @@ def _today() -> str:
     return datetime.now().strftime("%d.%m.%Y")
 
 
+_MONTHS = (
+    "января", "февраля", "марта", "апреля", "мая", "июня",
+    "июля", "августа", "сентября", "октября", "ноября", "декабря",
+)
+
+
+def _date_in_words(date_text: str) -> str:
+    """Дата для печати: «20» декабря 2026 г."""
+    try:
+        parsed = datetime.strptime(str(date_text), "%d.%m.%Y")
+    except (TypeError, ValueError):
+        return str(date_text or "")
+    return f"«{parsed.day}» {_MONTHS[parsed.month - 1]} {parsed.year} г."
+
+
+def _signature_blocks(
+    left_title: str,
+    left_name: str,
+    right_title: str,
+    right_name: str,
+) -> str:
+    """Два блока подписей для акта."""
+    return (
+        '<div class="sign">'
+        '<div class="sign-block">'
+        f"<div>{_esc(left_title)}</div>"
+        '<div class="sign-line"></div>'
+        f'<div class="sign-name">{_esc(left_name)}</div>'
+        '<div class="sign-date">«__» ____________ 20__ г.</div>'
+        '</div>'
+        '<div class="sign-block">'
+        f"<div>{_esc(right_title)}</div>"
+        '<div class="sign-line"></div>'
+        f'<div class="sign-name">{_esc(right_name)}</div>'
+        '<div class="sign-date">«__» ____________ 20__ г.</div>'
+        '</div>'
+        '</div>'
+    )
+
+
 def transfer_act(
     person: dict,
     devices: list[dict],
@@ -93,13 +137,14 @@ def transfer_act(
         for index, item in enumerate(devices, start=1)
     ]
     parts = [
+        f'<div class="header-line"><span>г. ________</span>'
+        f'<span>{_esc(_date_in_words(date_text or _today()))}</span></div>',
         _pairs(
             [
                 ("Сотрудник", f"{fio} ({person.get('login') or ''})"),
                 ("Подразделение", person.get("department")),
                 ("Должность", person.get("position")),
                 ("Кабинет", person.get("cabinet")),
-                ("Дата", date_text or _today()),
             ]
         ),
         "<h2>Передана техника</h2>",
@@ -111,8 +156,14 @@ def transfer_act(
     if note:
         parts.append(f"<h2>Примечание</h2><p>{_esc(note)}</p>")
     parts.append(
-        '<div class="sign"><div>Сдал (ИТ-отдел): '
-        f"{_esc(issuer)}</div><div>Принял: {_esc(fio)}</div></div>"
+        _signature_blocks(
+            "Сдал (ИТ-отдел)", issuer, "Принял", fio
+        )
+    )
+    parts.append(
+        '<p class="muted">Оборудование передано в исправном состоянии, '
+        'укомплектовано согласно спецификации. Стороны претензий друг к '
+        'другу не имеют.</p>'
     )
     return _page(
         "Акт приёма-передачи техники",
@@ -412,17 +463,29 @@ def _act(
         str(device.get("status") or ""), str(device.get("status") or "")
     )
     model_text = model or "—"
+    is_issue = kind == "issue"
+    left_title = "Сдал"
+    right_title = "Принял"
+    left_name = responsible if not is_issue else ""
+    right_name = responsible if is_issue else ""
+    phrase = (
+        "Оборудование передано в исправном состоянии, укомплектовано "
+        "согласно спецификации. Стороны претензий друг к другу не имеют."
+        if is_issue
+        else "Оборудование возвращено в состоянии согласно акту выдачи. "
+        "Стороны претензий друг к другу не имеют."
+    )
     parts = [
         f"<div class=\"sub\">{type_text}</div>",
+        f'<div class="header-line"><span>г. ________</span>'
+        f'<span>{_esc(_date_in_words(date_text))}</span></div>',
         _pairs(
             [
                 ("Номер акта", act_no),
                 ("Дата составления", date_text),
                 ("Тип акта", act_type_text),
-                ("Город", "г.________"),
             ]
         ),
-        "<p>Город: г.________</p>",
         "<h2>Оборудование</h2>",
         _pairs(
             [
@@ -432,14 +495,12 @@ def _act(
                 ("Серийный номер", serial or "—"),
                 ("Инвентарный номер", inv or "—"),
                 ("Кабинет / локация", place or "—"),
-                ("Статус", status_text or "—"),
             ]
         ),
         "<h2>Ответственный</h2>",
         f"<p>{_esc(responsible)}</p>",
-        "<div class=\"sign\"><div>Сдал: ____________________</div>"
-        "<div>Принял: ____________________</div></div>",
-        '<p class="muted">Стороны претензий друг к другу не имеют.</p>',
+        _signature_blocks(left_title, left_name, right_title, right_name),
+        f'<p class="muted">{_esc(phrase)}</p>',
     ]
     return _page(
         "АКТ приёма-передачи оборудования",

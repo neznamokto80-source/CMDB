@@ -9,6 +9,7 @@ from utils.documents import (
     create_act_document,
     issue_act,
     return_act,
+    transfer_act,
     write_document,
 )
 
@@ -36,8 +37,13 @@ def test_issue_and_return_render(services):
     assert "на возврат" in html_return
     assert no in html_issue and no in html_return
     assert "01.01.2026" in html_issue
-    assert "г.________" in html_issue
+    assert "г. ________" in html_issue
+    assert html_issue.count("г. ________") == 1
+    assert "«1» января 2026 г." in html_issue
     assert "Сдал" in html_issue and "Принял" in html_issue
+    assert "«__»" in html_issue and "20__ г." in html_issue
+    assert "Статус" not in html_issue
+    assert "Оборудование передано в исправном состоянии" in html_issue
     assert "Стороны претензий" in html_issue
 
 
@@ -104,3 +110,20 @@ def test_two_acts_different_numbers(services, tmp_path):
     device_id = services.computers.get_current("INV-DOC-001")["device_id"]
     assert services.acts.last_act(device_id, "issue") is not None
     assert services.acts.last_act(device_id, "return") is not None
+
+
+def test_transfer_act_render(services):
+    person = {"fio": "Иванов И.И.", "login": "ivanov", "department": "ИТ",
+              "position": "инженер", "cabinet": "101"}
+    devices = [{"type_label": "Компьютер", "equipment_no": "INV-1",
+                "model": "Dell", "serial_no": "SN/1",
+                "workplace_code": "РМ-1"}]
+    html_text = transfer_act(person, devices, issuer="Петров П.П.",
+                             date_text="01.01.2026")
+    assert "Акт приёма-передачи техники" in html_text
+    assert "г. ________" in html_text
+    assert "«1» января 2026 г." in html_text
+    assert "Сдал (ИТ-отдел)" in html_text and "Принял" in html_text
+    assert "«__»" in html_text and "20__ г." in html_text
+    assert "Оборудование передано в исправном состоянии" in html_text
+    assert "Стороны претензий" in html_text
