@@ -216,6 +216,8 @@ class ImportResult:
 
     updated: int = 0
 
+    unchanged: int = 0
+
     skipped: int = 0
 
     errors: list[str] = field(default_factory=list)
@@ -954,7 +956,7 @@ def apply_rows(
 
         if row.action == "same":
 
-            outcome.skipped += 1
+            outcome.unchanged += 1
 
             continue
 
@@ -1545,6 +1547,8 @@ def apply_scanner_rows(services, rows: list[ImportRow], update_existing: bool = 
         outcome.imported += result.imported
 
         outcome.updated += result.updated
+
+        outcome.unchanged += result.unchanged
 
         outcome.skipped += result.skipped
 

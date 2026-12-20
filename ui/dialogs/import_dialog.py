@@ -618,15 +618,27 @@ class ImportDialog(QDialog):
         """Загружает все листы книги: раздел определяется по заголовкам."""
         if len(self.sheets) < 2:
             return
-        plan: list[tuple[str, str, list[ImportRow]]] = []
+        plan: list[tuple[str, str | None, list[ImportRow], bool]] = []
         skipped: list[str] = []
         for title, table in self.sheets:
             if not table or not any(str(cell or "").strip() for cell in table[0]):
                 continue
             headers = list(table[0])
+            if is_scanner_headers(headers):
+                rows = prepare_scanner_rows(
+                    headers,
+                    table,
+                    self.services,
+                    update_existing=self.update_box.isChecked(),
+                )
+                plan.append((title, None, rows, True))
+                continue
             entity = detect_entity(headers)
             if not entity:
-                skipped.append(title or "лист без названия")
+                sheet_name = title or "лист без названия"
+                skipped.append(
+                    f"Лист {sheet_name} пропущен: не формат сканера"
+                )
                 continue
             rows = prepare_rows(
                 entity,
@@ -635,7 +647,7 @@ class ImportDialog(QDialog):
                 self.services.entity_service(entity),
                 update_existing=self.update_box.isChecked(),
             )
-            plan.append((title, entity, rows))
+            plan.append((title, entity, rows, False))
 
         if not plan:
             QMessageBox.warning(
@@ -646,11 +658,13 @@ class ImportDialog(QDialog):
             )
             return
 
-        lines = [
-            f"{title or 'Лист'}: {ENTITY_LABELS_PLURAL[entity]} — строк "
-            f"{sum(1 for row in rows if row.ok)}"
-            for title, entity, rows in plan
-        ]
+        lines = []
+        for title, entity, rows, is_scanner in plan:
+            label = "Сканер" if is_scanner else ENTITY_LABELS_PLURAL[entity]
+            lines.append(
+                f"{title or 'Лист'}: {label} — строк "
+                f"{sum(1 for row in rows if row.ok)}"
+            )
         if skipped:
             lines.append("Пропущены: " + ", ".join(skipped))
         if QMessageBox.question(
@@ -661,21 +675,35 @@ class ImportDialog(QDialog):
             return
 
         created = updated = failed = 0
+        unchanged = 0
         errors: list[str] = []
-        for title, entity, rows in plan:
-            result = apply_rows(
-                self.services.entity_service(entity),
-                rows,
-                update_existing=self.update_box.isChecked(),
-            )
+        for title, entity, rows, is_scanner in plan:
+            if is_scanner:
+                result = apply_scanner_rows(
+                    self.services,
+                    rows,
+                    update_existing=self.update_box.isChecked(),
+                )
+            else:
+                result = apply_rows(
+                    self.services.entity_service(entity),
+                    rows,
+                    update_existing=self.update_box.isChecked(),
+                )
             created += result.imported
             updated += result.updated
+            unchanged += result.unchanged
             failed += result.skipped
             errors.extend(f"{title}: {error}" for error in result.errors[:3])
         box = QMessageBox(self)
         box.setWindowTitle("Все листы")
         box.setIcon(QMessageBox.Information if created or updated else QMessageBox.Warning)
-        text = f"Создано: {created}.\nОбновлено: {updated}.\nПропущено: {failed}."
+        text = (
+            f"Обновлено: {updated}.\nБез изменений: {unchanged}.\n"
+            f"Ошибок: {failed}."
+        )
+        if skipped:
+            text += "\n\n" + "\n".join(skipped)
         if errors:
             text += "\n\n" + "\n".join(errors[:10])
         box.setText(text)
