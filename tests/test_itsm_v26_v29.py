@@ -71,8 +71,8 @@ def _admin(client: TestClient) -> None:
         assert response.status_code == 303
 
 
-def test_schema_version_29(services):
-    assert services.database.schema_version() == 29
+def test_schema_version_30(services):
+    assert services.database.schema_version() == 30
     assert services.database.query("SELECT COUNT(*) FROM tickets")[0][0] == 0
     assert services.database.query("SELECT COUNT(*) FROM sla_rules")[0][0] > 0
 

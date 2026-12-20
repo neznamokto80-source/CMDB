@@ -6058,8 +6058,7 @@ def _users_transfer_page(request: Request, key: str = "", error: str = "",
             "<p>" + chip("Передача выполнена", "ok") + "</p>"
             f"<p>Техники обработано: {summary['devices']}. "
             f"Рабочих мест: {summary['workplaces']}. "
-            f"Статус: {esc(STATUS_LABELS.get(summary['status'], summary['status'])
-                            or 'не менялся')}.</p>"
+            f"Статус: {esc(STATUS_LABELS.get(summary['status'], summary['status']) or 'не менялся')}.</p>"
         )
         if summary.get("errors"):
             errors = "".join(

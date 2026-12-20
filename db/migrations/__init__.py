@@ -1636,7 +1636,7 @@ def _migrate_v29(conn: sqlite3.Connection) -> None:
             )
             cols = ", ".join(present)
             conn.execute(
-                f"INSERT INTO app_users_v29 ({cols}) SELECT {cols} FROM app_users"
+                f"INSERT INTO app_users_v29 ({cols}) SELECT {cols} FROM app_users"  # sql-safe: cols — имена колонок
             )
             conn.execute("DROP TABLE app_users")
             conn.execute("ALTER TABLE app_users_v29 RENAME TO app_users")

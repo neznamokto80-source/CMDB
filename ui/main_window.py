@@ -280,7 +280,7 @@ class MainWindow(QMainWindow):
         workplaces_item.setExpanded(False)
 
         add_item("Пользователи", self.users_tab, icon_name="users")
-        add_item("Заявки и изменения", self.tickets_tab, icon_name="clipboard-list")
+        add_item("Заявки и изменения", self.tickets_tab, icon_name="clipboard-check")
         add_item("Программы и лицензии", self.software_tab, icon_name="package")
         add_item("Инвентаризация", self.inventory_tab, icon_name="clipboard-check")
         add_item("История изменений", self.audit_tab, icon_name="history")
@@ -289,7 +289,7 @@ class MainWindow(QMainWindow):
 
         # Все справочники — в один раскрывающийся пункт.
         dictionaries_group = add_group("Справочники", "book-open")
-        add_item("Подразделения и локации", self.org_tab, dictionaries_group, "building")
+        add_item("Подразделения и локации", self.org_tab, dictionaries_group, "globe")
         add_item("Рабочие группы и SLA", self.groups_tab, dictionaries_group, "users")
         add_item("Картриджи", self.cartridges_tab, dictionaries_group, "package")
         for tab in self.dictionary_tabs:
