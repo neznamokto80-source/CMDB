@@ -89,6 +89,7 @@ def _expected_sections(window) -> list[tuple[str, object]]:
         ("Размещение", window.links_tab),
         ("Выдача", window.assignments_tab),
         ("Пользователи", window.users_tab),
+        ("Заявки и изменения", window.tickets_tab),
         ("Программы и лицензии", window.software_tab),
         ("Инвентаризация", window.inventory_tab),
         ("История изменений", window.audit_tab),
@@ -96,6 +97,8 @@ def _expected_sections(window) -> list[tuple[str, object]]:
         ("Качество данных", window.quality_tab),
         ("Картриджи", window.cartridges_tab),
     ]
+    expected.append(("Подразделения и локации", window.org_tab))
+    expected.append(("Рабочие группы и SLA", window.groups_tab))
     for tab in window.dictionary_tabs:
         title = DICT_TITLES.get(tab.code, ATTRS.get(tab.code, tab.code))
         expected.append((title, tab))

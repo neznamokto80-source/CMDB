@@ -43,9 +43,9 @@ class OrganizationService:
         table, id_col, _name = self._table(kind)
         rows = self.db.query(
             f"WITH RECURSIVE sub(id) AS ("
-            f"  SELECT {id_col} FROM {table} WHERE {id_col} = ?"
+            f"  SELECT {id_col} FROM {table} WHERE {id_col} = ?"  # sql-safe
             f"  UNION"
-            f"  SELECT child.{id_col} FROM {table} child"
+            f"  SELECT child.{id_col} FROM {table} child"  # sql-safe
             f"   JOIN sub ON child.parent_id = sub.id"
             f"   WHERE child.deleted = 0"
             f") SELECT id FROM sub",
@@ -60,9 +60,9 @@ class OrganizationService:
             return True
         row = conn.execute(
             f"WITH RECURSIVE sub(id) AS ("
-            f"  SELECT {id_col} FROM {table} WHERE parent_id = ? AND deleted = 0"
+            f"  SELECT {id_col} FROM {table} WHERE parent_id = ? AND deleted = 0"  # sql-safe
             f"  UNION"
-            f"  SELECT child.{id_col} FROM {table} child"
+            f"  SELECT child.{id_col} FROM {table} child"  # sql-safe
             f"   JOIN sub ON child.parent_id = sub.id"
             f"   WHERE child.deleted = 0"
             f") SELECT 1 FROM sub WHERE id = ? LIMIT 1",
@@ -77,7 +77,7 @@ class OrganizationService:
             cols += f", {extra}"
         rows = [
             dict(row) for row in self.db.query(
-                f"SELECT {cols} FROM {table} WHERE deleted = 0 ORDER BY name"
+                f"SELECT {cols} FROM {table} WHERE deleted = 0 ORDER BY name"  # sql-safe
             )
         ]
         by_id = {int(row[id_col]): row for row in rows}
@@ -145,7 +145,7 @@ class OrganizationService:
         table, id_col, _name = self._table("departments")
         with self.db.transaction() as conn:
             current = conn.execute(
-                f"SELECT * FROM {table} WHERE {id_col} = ? AND deleted = 0",
+                f"SELECT * FROM {table} WHERE {id_col} = ? AND deleted = 0",  # sql-safe
                 (int(ident),),
             ).fetchone()
             if current is None:
@@ -278,7 +278,7 @@ class OrganizationService:
         table, id_col, _name = self._table("locations")
         with self.db.transaction() as conn:
             current = conn.execute(
-                f"SELECT * FROM {table} WHERE {id_col} = ? AND deleted = 0",
+                f"SELECT * FROM {table} WHERE {id_col} = ? AND deleted = 0",  # sql-safe
                 (int(ident),),
             ).fetchone()
             if current is None:
@@ -369,7 +369,7 @@ class OrganizationService:
     def _require_parent(conn: sqlite3.Connection, table: str, id_col: str,
                         parent_id: int) -> None:
         row = conn.execute(
-            f"SELECT 1 FROM {table} WHERE {id_col} = ? AND deleted = 0",
+            f"SELECT 1 FROM {table} WHERE {id_col} = ? AND deleted = 0",  # sql-safe
             (int(parent_id),),
         ).fetchone()
         if row is None:
