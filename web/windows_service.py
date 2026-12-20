@@ -17,12 +17,22 @@ import subprocess
 import sys
 from pathlib import Path
 
+# Скрипт запускается и как отдельный файл (python web/windows_service.py):
+# добавляем корень проекта, чтобы импортировать utils.
+_PROJECT_ROOT = Path(__file__).resolve().parent.parent
+if str(_PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(_PROJECT_ROOT))
+
+from utils.paths import app_dir  # noqa: E402 - нужен путь после правки sys.path
+
 SERVICE_NAME = "CMDBWeb"
 SERVICE_DISPLAY_NAME = "CMDB Web Server"
 SERVICE_DESCRIPTION = (
     "Веб-версия CMDB: запускает uvicorn с настройками config.json"
 )
-ROOT = Path(__file__).resolve().parent.parent
+# Каталог рядом с EXE (или корень проекта): один и тот же для GUI и службы,
+# даже если GUI запущен из собранного EXE.
+ROOT = app_dir()
 STATE_FILE = ROOT / "data" / "web_service.json"
 LOG_FILE = ROOT / "logs" / "web_service.log"
 
@@ -145,6 +155,88 @@ def _run_script(*arguments: str) -> dict:
     return {"ok": True, "message": text or "Готово."}
 
 
+def _pywin32_dirs() -> list[str]:
+    """Каталоги pywin32 и site-packages для окружения службы."""
+    dirs: list[str] = []
+
+    def add(path) -> None:
+        text = str(path or "").strip()
+        if text and Path(text).is_dir() and text not in dirs:
+            dirs.append(text)
+
+    for name in ("servicemanager", "win32service", "win32serviceutil",
+                 "win32con", "win32event", "pywintypes"):
+        try:
+            module = __import__(name)
+        except ImportError:
+            continue
+        file_name = getattr(module, "__file__", None)
+        if not file_name:
+            continue
+        folder = Path(file_name).resolve().parent
+        add(str(folder))
+        # Пакет win32: рядом лежат lib и Pythonwin.
+        if folder.name.lower() == "win32":
+            add(str(folder.parent))
+            add(str(folder / "lib"))
+            add(str(folder.parent / "Pythonwin"))
+    try:
+        import site
+
+        for folder in list(site.getsitepackages()) + [site.getusersitepackages()]:
+            add(str(folder))
+            add(str(Path(folder) / "win32"))
+            add(str(Path(folder) / "win32" / "lib"))
+            add(str(Path(folder) / "pywin32_system32"))
+    except Exception:  # noqa: BLE001 - без site пути не обязательны
+        pass
+    try:
+        import pywintypes
+
+        dll = getattr(pywintypes, "__file__", "")
+        if dll:
+            add(str(Path(dll).resolve().parent))
+    except ImportError:
+        pass
+    return dirs
+
+
+def _configure_service_environment() -> None:
+    """Добавляет pywin32 и site-packages в окружение службы.
+
+    Служба работает от LocalSystem и не видит пользовательский каталог
+    site-packages, где обычно установлен pywin32. Без PYTHONPATH
+    PythonService.exe не находит servicemanager и служба не запускается
+    (ошибка 1053).
+    """
+    if os.name != "nt":
+        return
+    dirs = _pywin32_dirs()
+    if not dirs:
+        return
+    pythonpath = ";".join(dirs)
+    path_value = os.environ.get("PATH") or ""
+    extra = ";".join(item for item in dirs if item not in path_value)
+    if extra:
+        path_value = (path_value + ";" + extra).strip(";")
+    try:
+        import winreg
+
+        access = winreg.KEY_SET_VALUE
+        with winreg.OpenKey(
+            winreg.HKEY_LOCAL_MACHINE,
+            "SYSTEM\\CurrentControlSet\\Services\\" + SERVICE_NAME,
+            0, access,
+        ) as key:
+            winreg.SetValueEx(
+                key, "Environment", 0, winreg.REG_MULTI_SZ,
+                [f"PYTHONPATH={pythonpath}", f"PATH={path_value}"],
+            )
+    except OSError as exc:
+        # Без прав администратора установка службы уже сообщит об ошибке.
+        print(f"Не удалось задать окружение службы: {exc}", file=sys.stderr)
+
+
 def install_service(host: str, port: int, cert: str = "",
                     key: str = "") -> dict:
     """Устанавливает службу с автозапуском при старте Windows."""
@@ -155,6 +247,7 @@ def install_service(host: str, port: int, cert: str = "",
     save_service_settings(host, port, cert, key)
     result = _run_script("--startup", "auto", "install")
     if result.get("ok"):
+        _configure_service_environment()
         status = service_status()
         if not status.get("installed"):
             return {"ok": False,
@@ -172,6 +265,8 @@ def start_service() -> dict:
     if not check.get("ok"):
         return {"ok": False,
                 "message": check["message"] + "\n" + check.get("hint", "")}
+    # Повторно задаём окружение: служба могла быть установлена старой версией.
+    _configure_service_environment()
     result = _run_script("start")
     if result.get("ok"):
         result["message"] = f"Служба {SERVICE_NAME} запущена."
@@ -234,32 +329,73 @@ try:  # pywin32 нужен только для работы самой служ�
                     except Exception:
                         pass
 
+        @staticmethod
+        def _write_log(message: str) -> None:
+            """Служебный журнал самой службы: помогает найти причину отказа."""
+            try:
+                LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
+                with LOG_FILE.open("a", encoding="utf-8") as log:
+                    from datetime import datetime
+
+                    log.write(f"{datetime.now().isoformat(timespec='seconds')} "
+                              f"{message}\n")
+            except OSError:
+                pass
+
+        @staticmethod
+        def _child_environment() -> dict:
+            """Окружение веб-сервера: журнал всегда в UTF-8."""
+            env = dict(os.environ)
+            env["PYTHONIOENCODING"] = "utf-8"
+            env["PYTHONUTF8"] = "1"
+            return env
+
         def SvcDoRun(self):
             servicemanager.LogMsg(
                 servicemanager.EVENTLOG_INFORMATION_TYPE,
                 servicemanager.PYS_SERVICE_STARTED,
                 (self._svc_name_, ""),
             )
+            # Сначала сообщаем диспетчеру служб, что служба работает.
+            # Без этого StartService ждёт 30 секунд и возвращает ошибку 1053
+            # «Служба не ответила на запрос своевременно».
+            self.ReportServiceStatus(win32service.SERVICE_RUNNING)
+            self._write_log("Служба запущена")
             try:
+                if not STATE_FILE.exists():
+                    raise FileNotFoundError(
+                        f"Нет файла настроек службы: {STATE_FILE}"
+                    )
                 data = json.loads(STATE_FILE.read_text(encoding="utf-8"))
                 command = list(data["command"])
                 cwd = str(data.get("cwd") or ROOT)
                 log_path = Path(data.get("log") or LOG_FILE)
                 log_path.parent.mkdir(parents=True, exist_ok=True)
+                self._write_log(f"Запуск веб-сервера: {command} (cwd={cwd})")
                 with log_path.open("a", encoding="utf-8") as log:
                     self.process = subprocess.Popen(
                         command, cwd=cwd, stdout=log, stderr=subprocess.STDOUT,
                         creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
+                        env=self._child_environment(),
+                    )
+                    self._write_log(
+                        f"Процесс веб-сервера запущен, PID {self.process.pid}"
                     )
                     while win32event.WaitForSingleObject(
                         self.stop_event, 1000
                     ) != win32event.WAIT_OBJECT_0:
                         if self.process.poll() is not None:
+                            self._write_log(
+                                "Процесс веб-сервера завершился с кодом "
+                                f"{self.process.returncode}"
+                            )
                             break
             except Exception as exc:
+                self._write_log(f"Ошибка запуска службы: {exc}")
                 servicemanager.LogErrorMsg(f"CMDB web service: {exc}")
             finally:
                 self._stop_child()
+                self._write_log("Служба остановлена")
                 servicemanager.LogMsg(
                     servicemanager.EVENTLOG_INFORMATION_TYPE,
                     servicemanager.PYS_SERVICE_STOPPED,

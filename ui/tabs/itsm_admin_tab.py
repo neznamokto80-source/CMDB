@@ -66,11 +66,13 @@ class GroupsSlaTab(QWidget):
     def _build_sla(self) -> None:
         page = QWidget(self)
         layout = QVBoxLayout(page)
-        self.sla = QTableWidget(0, 5, self)
+        self.sla = QTableWidget(0, 6, self)
         self.sla.setHorizontalHeaderLabels([
-            "Тип", "Приоритет", "Реакция, мин", "Решение, мин", "Действует",
+            "Тип", "Приоритет", "Реакция, мин", "Решение, мин",
+            "Действует", "Описание",
         ])
         self.sla.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.sla.cellClicked.connect(self._pick_sla)
         layout.addWidget(self.sla, 1)
         row = QHBoxLayout()
         self.sla_type = QComboBox()
@@ -81,12 +83,15 @@ class GroupsSlaTab(QWidget):
             self.sla_priority.addItem(label, code)
         self.sla_response = QLineEditNumber(240)
         self.sla_resolution = QLineEditNumber(1440)
+        self.sla_description = QLineEdit()
+        self.sla_description.setPlaceholderText("Описание правила SLA")
         save = QPushButton("Сохранить правило")
         save.clicked.connect(self._save_sla)
         row.addWidget(self.sla_type)
         row.addWidget(self.sla_priority)
         row.addWidget(self.sla_response)
         row.addWidget(self.sla_resolution)
+        row.addWidget(self.sla_description, 1)
         row.addWidget(save)
         layout.addLayout(row)
         self.tabs.addTab(page, "Правила SLA")
@@ -115,6 +120,7 @@ class GroupsSlaTab(QWidget):
                 item["ticket_type"], item["priority"],
                 item["response_minutes"], item["resolution_minutes"],
                 "да" if int(item.get("active") or 0) else "нет",
+                item.get("description") or "",
             ]
             for col, value in enumerate(values):
                 self.sla.setItem(row, col, QTableWidgetItem(str(value)))
@@ -178,10 +184,27 @@ class GroupsSlaTab(QWidget):
                 int(group_id), int(match["app_user_id"])
             ))
 
+    def _pick_sla(self, row: int, _column: int) -> None:
+        """Заполняет поля формы по выбранной строке правила SLA."""
+        def cell(column: int) -> str:
+            item = self.sla.item(row, column)
+            return item.text() if item is not None else ""
+        index = self.sla_type.findData(cell(0))
+        if index >= 0:
+            self.sla_type.setCurrentIndex(index)
+        index = self.sla_priority.findData(cell(1))
+        if index >= 0:
+            self.sla_priority.setCurrentIndex(index)
+        self.sla_response.setText(cell(2))
+        self.sla_resolution.setText(cell(3))
+        self.sla_description.setText(cell(5))
+
     def _save_sla(self) -> None:
+        description = self.sla_description.text().strip()
         self._run(lambda: self.services.itsm.save_sla_rule(
             str(self.sla_type.currentData()), str(self.sla_priority.currentData()),
             self.sla_response.number(), self.sla_resolution.number(), True,
+            description=description,
         ))
 
 

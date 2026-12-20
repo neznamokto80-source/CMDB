@@ -10,6 +10,7 @@ from db.connection import Database
 from repositories.audit import AuditRepository
 from repositories.filter_state import FilterStateRepository
 from repositories.saved_filters import SavedFilterRepository
+from services.act_service import ActService
 from services.assignment_service import AssignmentService
 from services.attachment_service import AttachmentService
 from services.audit_export import AuditExportService
@@ -89,6 +90,7 @@ class AppServices:
         self.phones = PhoneService(database, self.user, lenient_codes)
         self.links = LinkService(database, self.user)
         self.assignments = AssignmentService(database, self.user)
+        self.acts = ActService(database, self.user)
         # Граф связей КЕ, иерархия подразделений и ITSM-контур.
         self.ci_relationships = CIRelationshipService(database, self.user)
         self.organization = OrganizationService(database, self.user)

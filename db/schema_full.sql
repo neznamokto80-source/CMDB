@@ -1,5 +1,5 @@
 -- Полная схема CMDB для внешних СУБД.
--- Сгенерировано tools/make_external_schema.py (схема v29).
+-- Сгенерировано tools/make_external_schema.py (схема v31).
 -- Не правьте вручную: пересоберите скриптом.
 
 CREATE TABLE workplaces_data (
@@ -511,6 +511,7 @@ CREATE TABLE sla_rules (
     response_minutes   INTEGER NOT NULL,
     resolution_minutes INTEGER NOT NULL,
     active             INTEGER NOT NULL DEFAULT 1,
+    description        TEXT NOT NULL DEFAULT '',
     UNIQUE (ticket_type, priority)
 );
 
@@ -573,6 +574,21 @@ CREATE TABLE service_catalog_items (
     priority                  TEXT NOT NULL DEFAULT 'medium',
     auto_escalate_to_incident INTEGER NOT NULL DEFAULT 0,
     active                    INTEGER NOT NULL DEFAULT 1
+);
+
+CREATE TABLE device_acts (
+    act_id      INTEGER PRIMARY KEY AUTOINCREMENT,
+    device_id   INTEGER NOT NULL,
+    act_type    TEXT NOT NULL CHECK (act_type IN ('issue', 'return')),
+    act_no      TEXT NOT NULL UNIQUE,
+    act_date    TEXT NOT NULL,
+    created_at  TEXT NOT NULL,
+    created_by  TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE act_sequence (
+    year         INTEGER PRIMARY KEY,
+    last_number  INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE attr_name (
@@ -1035,6 +1051,10 @@ CREATE INDEX ix_ticket_devices_device
 
 CREATE INDEX ix_ticket_activities_ticket
     ON ticket_activities(ticket_id, created_at);
+
+CREATE INDEX ix_device_acts_device ON device_acts(device_id, act_type, created_at DESC);
+
+CREATE INDEX ix_device_acts_no ON device_acts(act_no);
 
 CREATE UNIQUE INDEX ux_attr_name_current_value
     ON attr_name(value_text) WHERE valid_to IS NULL;

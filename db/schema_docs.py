@@ -526,6 +526,7 @@ TABLES: dict[str, tuple[str, dict[str, str]]] = {
             "response_minutes": "Норматив реакции, минут",
             "resolution_minutes": "Норматив решения, минут",
             "active": "1 — правило действует",
+            "description": "Описание правила SLA для этого типа и приоритета",
         },
     ),
     "ticket_counters": (
@@ -594,6 +595,25 @@ TABLES: dict[str, tuple[str, dict[str, str]]] = {
             "priority": "Приоритет создаваемого тикета",
             "auto_escalate_to_incident": "1 — сразу создать инцидент",
             "active": "1 — шаблон доступен на портале",
+        },
+    ),
+    "device_acts": (
+        "История актов приёма-передачи техники: выдача и возврат.",
+        {
+            "act_id": "Номер записи акта",
+            "device_id": "Устройство: devices_data.device_id",
+            "act_type": "Тип акта: issue (выдача) или return (возврат)",
+            "act_no": "Номер акта: АКТ-YYYY-NN",
+            "act_date": "Дата составления акта",
+            "created_at": "Когда создано (UTC)",
+            "created_by": "Кто создал",
+        },
+    ),
+    "act_sequence": (
+        "Счётчик номеров актов по году составления.",
+        {
+            "year": "Год акта",
+            "last_number": "Последний выданный номер за этот год",
         },
     ),
     "schema_docs": (
