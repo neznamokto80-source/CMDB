@@ -170,10 +170,30 @@ def test_windows_service_install_error_with_zero_exit(tmp_path, monkeypatch):
             "Отказано в доступе. (5)\n", "",
         )
 
+    monkeypatch.setattr(windows_service, "_is_admin", lambda: True)
     monkeypatch.setattr(windows_service.subprocess, "run", fake_run)
     result = windows_service._run_script("install")
     assert result["ok"] is False
     assert "администратора" in result["message"]
+
+
+def test_windows_service_elevates_only_service_command(monkeypatch):
+    from web import windows_service
+
+    calls = []
+    monkeypatch.setattr(windows_service, "_is_admin", lambda: False)
+    monkeypatch.setattr(
+        windows_service, "_run_script_elevated",
+        lambda args: calls.append(args) or {"ok": True, "message": "ok"},
+    )
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("без прав администратора команда не должна идти напрямую")
+
+    monkeypatch.setattr(windows_service.subprocess, "run", forbidden)
+    result = windows_service._run_script("start")
+    assert result["ok"] is True
+    assert calls == [("start",)]
 
 
 def test_webserver_dialog_has_three_tabs():

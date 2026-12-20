@@ -22,6 +22,8 @@ PASSWORD = "Strong-Pass-2026!"
 def _downgrade_to_v16(path) -> None:
     """Приводит базу к виду версии 16: без таблиц и полей безопасности."""
     conn = sqlite3.connect(path)
+    for view in ("tickets", "ticket_devices"):
+        conn.execute(f"DROP VIEW IF EXISTS {view}")
     for table in NEW_TABLES:
         conn.execute(f"DROP TABLE IF EXISTS {table}")
     conn.executescript(
