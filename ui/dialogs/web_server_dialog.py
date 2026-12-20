@@ -412,31 +412,47 @@ class WebServerDialog(QDialog):
             )
         self._update_service_status()
 
-    def install_service(self) -> None:
+    def _service_network_settings(self) -> tuple[str, str, str] | None:
+        """Адрес, сертификат и ключ для службы: сеть и HTTPS.
+
+        Служба всегда доступна по адресу компьютера в локальной сети
+        (например, https://192.168.0.103:8000/), а не только с localhost.
+        Поэтому для неё адрес 127.0.0.1 заменяется на 0.0.0.0 и при
+        необходимости создаётся сертификат.
+        """
         host = self.host_edit.text().strip() or NETWORK_HOST
-        if not is_local_host(host) and not self.controller.https_enabled():
+        if is_local_host(host):
+            host = NETWORK_HOST
+        if not self.controller.https_enabled():
             created = self.controller.ensure_https(host)
             if not created.get("ok"):
                 QMessageBox.warning(self, "Служба Windows",
                                     str(created.get("message") or "Нет HTTPS"))
-                return
-        cert = self.controller.cert_file() if not is_local_host(host) else ""
-        key = self.controller.key_file() if not is_local_host(host) else ""
+                return None
+        cert = self.controller.cert_file()
+        key = self.controller.key_file()
+        if not cert or not key:
+            QMessageBox.warning(
+                self, "Служба Windows",
+                "Нет сертификата HTTPS. Включите HTTPS и повторите.",
+            )
+            return None
+        return host, cert, key
+
+    def install_service(self) -> None:
+        target = self._service_network_settings()
+        if target is None:
+            return
+        host, cert, key = target
         self._service_result(install_service(
-            self.host_edit.text().strip() or NETWORK_HOST,
-            int(self.port_spin.value()), cert, key,
+            host, int(self.port_spin.value()), cert, key,
         ))
 
     def start_service(self) -> None:
-        host = self.host_edit.text().strip() or NETWORK_HOST
-        if not is_local_host(host) and not self.controller.https_enabled():
-            created = self.controller.ensure_https(host)
-            if not created.get("ok"):
-                QMessageBox.warning(self, "Служба Windows",
-                                    str(created.get("message") or "Нет HTTPS"))
-                return
-        cert = self.controller.cert_file() if not is_local_host(host) else ""
-        key = self.controller.key_file() if not is_local_host(host) else ""
+        target = self._service_network_settings()
+        if target is None:
+            return
+        host, cert, key = target
         try:
             save_service_settings(host, int(self.port_spin.value()), cert, key)
         except OSError as exc:
