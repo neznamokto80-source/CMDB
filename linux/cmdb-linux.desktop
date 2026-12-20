@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=CMDB
+Comment=CMDB — учёт техники и ITSM
+Exec=__PROJECT_ROOT__/.venv/bin/python __PROJECT_ROOT__/main.py
+Path=__PROJECT_ROOT__
+Icon=cmdb
+Terminal=false
+Categories=Office;Database;Utility;
+StartupNotify=true

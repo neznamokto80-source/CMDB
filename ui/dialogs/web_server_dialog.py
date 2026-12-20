@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import os
+import sys
 
 from PyQt5.QtCore import Qt
 from PyQt5.QtWidgets import (
@@ -52,6 +53,11 @@ from web.server import (
     WebServerController,
     normalize_url,
 )
+
+
+def is_windows() -> bool:
+    """Работает ли программа под Windows."""
+    return sys.platform == "win32"
 
 
 class WebServerDialog(QDialog):
@@ -219,7 +225,8 @@ class WebServerDialog(QDialog):
         )
         self.service_status.setWordWrap(True)
         service_layout.addWidget(self.service_status)
-        self.tabs.addTab(service_box, "Через службу на этом компьютере")
+        if is_windows():
+            self.tabs.addTab(service_box, "Через службу на этом компьютере")
 
         # --- другой компьютер ----------------------------------------- #
         remote = QGroupBox("На другом компьютере")
@@ -274,6 +281,8 @@ class WebServerDialog(QDialog):
         self.check_remote_button.clicked.connect(self.check_remote)
         self.start_remote_button = QPushButton("Запустить удалённо")
         self.start_remote_button.clicked.connect(self.start_remote)
+        if not is_windows():
+            self.start_remote_button.hide()
         self.stop_remote_button = QPushButton("Остановить удалённо")
         self.stop_remote_button.clicked.connect(self.stop_remote)
         remote_buttons.addWidget(self.check_remote_button)
@@ -391,6 +400,8 @@ class WebServerDialog(QDialog):
 
     def _update_service_status(self) -> None:
         """Показывает состояние службы Windows и доступность кнопок."""
+        if not hasattr(self, "service_status"):
+            return
         status = service_status()
         text = str(status.get("message") or "")
         hint = str(status.get("hint") or "")
