@@ -3,10 +3,10 @@ from __future__ import annotations
 
 from PyQt5.QtCore import Qt
 from PyQt5.QtWidgets import (
-    QAbstractItemView, QComboBox, QHBoxLayout, QInputDialog, QLabel,
-    QLineEdit, QMessageBox, QPushButton, QTableWidget, QTableWidgetItem,
-    QTabWidget,
-    QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
+    QAbstractItemView, QComboBox, QDialog, QDialogButtonBox, QHBoxLayout,
+    QInputDialog, QLabel, QLineEdit, QMessageBox, QPushButton, QTableWidget,
+    QTableWidgetItem, QTabWidget, QTreeWidget, QTreeWidgetItem, QVBoxLayout,
+    QWidget,
 )
 
 from services import AppServices
@@ -222,6 +222,100 @@ class QLineEditNumber(QLineEdit):
             return 0
 
 
+
+class DepartmentDialog(QDialog):
+    """Добавление и изменение подразделения с выбором родителя."""
+
+    def __init__(self, services, item: dict | None = None, parent_id=None,
+                 parent=None):
+        super().__init__(parent)
+        self.services = services
+        self.item = item
+        self.setWindowTitle(
+            "Изменение подразделения" if item else "Новое подразделение"
+        )
+        self.setMinimumWidth(420)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(16, 16, 16, 16)
+        layout.setSpacing(10)
+
+        form = QFormLayout() if False else None
+        from PyQt5.QtWidgets import QFormLayout
+
+        form = QFormLayout()
+        self.name_edit = QLineEdit(self)
+        self.code_edit = QLineEdit(self)
+        self.parent_combo = QComboBox(self)
+        self.parent_combo.addItem("Без родителя", None)
+        excluded = set()
+        if item is not None:
+            excluded.add(int(item["department_id"]))
+            excluded.update(
+                self.services.organization.descendants(
+                    "departments", int(item["department_id"])
+                )
+            )
+        self._fill_parents(self.services.organization.department_tree(),
+                           excluded, 0)
+        if item is not None:
+            self.name_edit.setText(str(item.get("name") or ""))
+            self.code_edit.setText(str(item.get("code") or ""))
+        if parent_id is not None:
+            index = self.parent_combo.findData(int(parent_id))
+            if index >= 0:
+                self.parent_combo.setCurrentIndex(index)
+        elif item is not None and item.get("parent_id") is not None:
+            index = self.parent_combo.findData(int(item["parent_id"]))
+            if index >= 0:
+                self.parent_combo.setCurrentIndex(index)
+
+        form.addRow("Название *", self.name_edit)
+        form.addRow("Код", self.code_edit)
+        form.addRow("Родитель", self.parent_combo)
+        layout.addLayout(form)
+
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.Ok | QDialogButtonBox.Cancel, self
+        )
+        buttons.button(QDialogButtonBox.Ok).setText("Сохранить")
+        buttons.button(QDialogButtonBox.Ok).setObjectName("primary")
+        buttons.button(QDialogButtonBox.Cancel).setText("Отмена")
+        buttons.accepted.connect(self._save)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+    def _fill_parents(self, nodes, excluded, level) -> None:
+        for node in nodes or []:
+            ident = int(node["department_id"])
+            if ident in excluded:
+                continue
+            prefix = "  " * level
+            self.parent_combo.addItem(
+                f"{prefix}{node.get('name') or ''}", ident
+            )
+            self._fill_parents(node.get("children") or [], excluded, level + 1)
+
+    def _save(self) -> None:
+        name = self.name_edit.text().strip()
+        if not name:
+            QMessageBox.information(self, "Подразделение",
+                                   "Укажите название подразделения.")
+            return
+        code = self.code_edit.text().strip()
+        parent_id = self.parent_combo.currentData()
+        try:
+            if self.item is None:
+                self.services.organization.create_department(name, code, parent_id)
+            else:
+                self.services.organization.update_department(
+                    int(self.item["department_id"]), name, code, parent_id
+                )
+        except CmdbError as exc:
+            QMessageBox.warning(self, "Подразделение", str(exc))
+            return
+        self.accept()
+
+
 class OrgTab(QWidget):
     """Дерево подразделений и локаций с добавлением и удалением."""
 
@@ -239,13 +333,16 @@ class OrgTab(QWidget):
         self.dep_name.setPlaceholderText("Новое подразделение")
         self.dep_code = QLineEdit()
         self.dep_code.setPlaceholderText("Код")
-        add_dep = QPushButton("Добавить в выбранный узел")
+        add_dep = QPushButton("Добавить подразделение…")
         add_dep.clicked.connect(self._add_dep)
+        edit_dep = QPushButton("Изменить выбранное…")
+        edit_dep.clicked.connect(self._edit_dep)
         del_dep = QPushButton("Удалить выбранное")
         del_dep.clicked.connect(self._del_dep)
         dep_row.addWidget(self.dep_name)
         dep_row.addWidget(self.dep_code)
         dep_row.addWidget(add_dep)
+        dep_row.addWidget(edit_dep)
         dep_row.addWidget(del_dep)
         root.addLayout(dep_row)
 
@@ -308,15 +405,21 @@ class OrgTab(QWidget):
         self.refresh()
 
     def _add_dep(self) -> None:
-        name = self.dep_name.text().strip()
-        if not name:
-            return
         parent = self._selected(self.dep_tree)
-        self._run(lambda: self.services.organization.create_department(
-            name, self.dep_code.text().strip(), parent
-        ))
-        self.dep_name.clear()
-        self.dep_code.clear()
+        dialog = DepartmentDialog(self.services, None, parent_id=parent, parent=self)
+        if dialog.exec_() == DepartmentDialog.Accepted:
+            self.refresh()
+
+    def _edit_dep(self) -> None:
+        ident = self._selected(self.dep_tree)
+        if ident is None:
+            QMessageBox.information(self, "Подразделения",
+                                   "Выберите подразделение.")
+            return
+        item = self.services.organization.get_department(ident)
+        dialog = DepartmentDialog(self.services, item, parent=self)
+        if dialog.exec_() == DepartmentDialog.Accepted:
+            self.refresh()
 
     def _del_dep(self) -> None:
         ident = self._selected(self.dep_tree)

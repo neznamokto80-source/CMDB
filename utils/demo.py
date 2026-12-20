@@ -42,8 +42,8 @@ POSITIONS = (
     "Экономист", "Начальник отдела", "Специалист", "Менеджер",
 )
 DEPARTMENTS = (
-    "Отдел ИТ", "Бухгалтерия", "Отдел кадров", "Производственный отдел",
-    "Отдел продаж", "Администрация",
+    "Управление", "Отдел ИТ", "Группа сопровождения",
+    "Группа разработки", "Бухгалтерия",
 )
 COMMENTS = (
     "Плановое обновление", "Проверено при инвентаризации",
@@ -334,6 +334,43 @@ def seed_demo(
                 (model, printer_model, "Демо-данные", past, user),
             )
             created["cartridge_models"] += int(cursor.rowcount or 0)
+
+        # --- подразделения (дерево минимум на 3 уровня) ---------------
+        def _dep_id() -> int:
+            return int(conn.execute(
+                "SELECT COALESCE(MAX(department_id), 0) + 1 FROM departments"
+            ).fetchone()[0])
+
+        management_id = _dep_id()
+        conn.execute(
+            "INSERT INTO departments(department_id, parent_id, code, name, deleted)"
+            " VALUES (?,?,?,?,0)",
+            (management_id, None, "MGMT", "Управление"),
+        )
+        it_id = _dep_id()
+        conn.execute(
+            "INSERT INTO departments(department_id, parent_id, code, name, deleted)"
+            " VALUES (?,?,?,?,0)",
+            (it_id, management_id, "IT", "Отдел ИТ"),
+        )
+        support_id = _dep_id()
+        conn.execute(
+            "INSERT INTO departments(department_id, parent_id, code, name, deleted)"
+            " VALUES (?,?,?,?,0)",
+            (support_id, it_id, "IT-SUP", "Группа сопровождения"),
+        )
+        dev_id = _dep_id()
+        conn.execute(
+            "INSERT INTO departments(department_id, parent_id, code, name, deleted)"
+            " VALUES (?,?,?,?,0)",
+            (dev_id, it_id, "IT-DEV", "Группа разработки"),
+        )
+        accounting_id = _dep_id()
+        conn.execute(
+            "INSERT INTO departments(department_id, parent_id, code, name, deleted)"
+            " VALUES (?,?,?,?,0)",
+            (accounting_id, None, "ACC", "Бухгалтерия"),
+        )
 
         # --- пользователи ---------------------------------------------
         user_count = min(60, max(6, count // 2 + 2))
