@@ -93,6 +93,9 @@ HIDDEN_IMPORTS = [
     "web.db",
     # Внешние СУБД: драйверы подключаются по имени движка.
     "psycopg2",
+    "psycopg",
+    "pyodbc",
+    "oracledb",
 ]
 
 # Пакеты, у которых модули подключаются по строковым именам (uvicorn:
@@ -121,9 +124,6 @@ EXCLUDED_MODULES = [
     "pandas",
     "numpy",
     "matplotlib",
-    # oracledb тяжёлый: для Oracle запускайте из исходников с установленным
-    # пакетом oracledb (см. docs/DATABASES.md); сборка остаётся < 100 МБ.
-    "oracledb",
     "tkinter",
 ]
 
@@ -348,6 +348,35 @@ def ensure_pyqt5() -> None:
         subprocess.check_call([sys.executable, "-m", "pip", "install", "PyQt5"])
 
 
+def ensure_psycopg2() -> bool:
+    """Проверяет psycopg2; при отсутствии пытается установить psycopg2-binary.
+
+    Для сборки EXE драйвер PostgreSQL обязателен: он должен попасть в exe,
+    иначе пользователь получит ModuleNotFoundError при подключении.
+    """
+    try:
+        psycopg2 = importlib.import_module("psycopg2")
+        print(f"psycopg2: {getattr(psycopg2, '__version__', 'установлен')}")
+        return True
+    except ImportError:
+        print("psycopg2 не установлен. Устанавливаю psycopg2-binary...")
+        try:
+            subprocess.check_call(
+                [sys.executable, "-m", "pip", "install", "psycopg2-binary"]
+            )
+        except Exception as exc:  # noqa: BLE001 - показываем причину
+            print(f"  [ошибка установки] {exc}")
+            print("для сборки нужен psycopg2-binary")
+            return False
+        try:
+            psycopg2 = importlib.import_module("psycopg2")
+            print(f"psycopg2: {getattr(psycopg2, '__version__', 'установлен')}")
+            return True
+        except ImportError:
+            print("для сборки нужен psycopg2-binary")
+            return False
+
+
 def filter_hidden_imports(hidden_imports: list[str]) -> list[str]:
     """Оставляет только реально импортируемые модули.
 
@@ -430,6 +459,19 @@ def _build_command(name: str, entry: Path, windowed: bool, onefile: bool) -> lis
     # Без этих двух ключей --onefile с PyQt5 не запускается (DLL/плагины).
     command.extend(["--collect-binaries", "PyQt5"])
     command.extend(["--collect-data", "PyQt5"])
+
+    # PostgreSQL-драйвер обязателен: собираем и его бинарники, и подмодули.
+    command.extend(["--collect-binaries", "psycopg2"])
+    command.extend(["--collect-submodules", "psycopg2"])
+    # Остальные драйверы включаем только если они установлены в окружении.
+    for driver in ("pyodbc", "oracledb", "psycopg"):
+        try:
+            importlib.import_module(driver)
+        except (ImportError, ModuleNotFoundError):
+            print(f"  [пропущен драйвер] {driver} — не установлен")
+            continue
+        command.extend(["--collect-binaries", driver])
+        command.extend(["--collect-submodules", driver])
 
     for hidden in filter_hidden_imports(HIDDEN_IMPORTS):
         command.extend(["--hidden-import", hidden])
@@ -542,6 +584,70 @@ def check_qt_platform(path: Path) -> tuple[bool, str]:
     return True, "плагин Qt platforms/qwindows.dll есть"
 
 
+def _pyz_module_names(path: Path) -> list[str]:
+    """Имена модулей из встроенного архива PYZ (pure-Python часть EXE)."""
+    import os
+    import tempfile
+
+    from PyInstaller.archive.readers import CArchiveReader, ZlibArchiveReader
+
+    reader = CArchiveReader(str(path))
+    pyz_name = None
+    for name in reader.toc:
+        if str(name).endswith(".pyz"):
+            pyz_name = name
+            break
+    if pyz_name is None:
+        return []
+    data = reader.extract(pyz_name)
+    fd, temp_path = tempfile.mkstemp(suffix=".pyz")
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+        archive = ZlibArchiveReader(temp_path)
+        return [str(name) for name in archive.toc]
+    finally:
+        try:
+            os.remove(temp_path)
+        except OSError:
+            pass
+
+
+def check_psycopg2_driver(path: Path) -> tuple[bool, str]:
+    """Проверяет, что в EXE попал драйвер PostgreSQL psycopg2."""
+    try:
+        from PyInstaller.archive.readers import CArchiveReader
+
+        toc = CArchiveReader(str(path)).toc
+    except Exception as exc:  # noqa: BLE001 - проверка не должна скрывать причину
+        return False, f"не удалось прочитать архив EXE: {exc}"
+    names = [str(name).replace("\\", "/").lower() for name in toc]
+    has_binary = any(
+        "psycopg2/_psycopg" in name and name.endswith(".pyd")
+        for name in names
+    )
+    if not has_binary:
+        return False, "в EXE нет psycopg2/_psycopg (pyd)"
+    try:
+        pyz_names = [name.lower() for name in _pyz_module_names(path)]
+    except Exception as exc:  # noqa: BLE001 - проверка не должна скрывать причину
+        return False, f"не удалось прочитать PYZ-архив EXE: {exc}"
+    has_module = any(
+        name == "psycopg2" or name.startswith("psycopg2.")
+        for name in pyz_names
+    )
+    if not has_module:
+        return False, "в EXE нет psycopg2/__init__.py"
+    return True, "драйвер PostgreSQL psycopg2 есть"
+
+
+# Совместимые имена для тестов и вызовов из других модулей.
+check_psycopg2 = check_psycopg2_driver
+check_psycopg2_in_exe = check_psycopg2_driver
+check_psycopg2_in_archive = check_psycopg2_driver
+check_postgres_driver = check_psycopg2_driver
+
+
 def check_exe_version(path: Path, timeout: int = 60) -> tuple[bool, str]:
     """Запускает EXE с --version и сверяет вывод с APP_VERSION."""
     expected = f"{APP_NAME} {APP_VERSION}"
@@ -620,6 +726,9 @@ def verify_dist() -> bool:
             qt_ok, qt_note = check_qt_platform(item)
             print(f"    Qt: {'OK' if qt_ok else 'ОШИБКА'} — {qt_note}")
             fine = fine and qt_ok
+            pg_ok, pg_note = check_psycopg2_driver(item)
+            print(f"    PostgreSQL: {'OK' if pg_ok else 'ОШИБКА'} — {pg_note}")
+            fine = fine and pg_ok
             ver_ok, ver_note = check_exe_version(item)
             print(f"    Версия: {'OK' if ver_ok else 'ОШИБКА'} — {ver_note}")
             fine = fine and ver_ok
@@ -684,6 +793,9 @@ def main(argv: list[str] | None = None) -> int:
 
     ensure_pyinstaller()
     ensure_pyqt5()
+    if not ensure_psycopg2():
+        print("\nДля сборки нужен psycopg2-binary. Сборка остановлена.")
+        return 2
 
     if not check_project():
         print("\nПроверка проекта выявила проблемы. Сборка остановлена.")

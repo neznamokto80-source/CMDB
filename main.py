@@ -87,6 +87,11 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         action="store_true",
         help="показать версию и выйти (без окна и без базы)",
     )
+    parser.add_argument(
+        "--check-drivers",
+        action="store_true",
+        help=argparse.SUPPRESS,
+    )
     # Внутренний режим: собранный EXE запускает веб-сервер сам, без окна.
     parser.add_argument(
         "--serve-web",
@@ -246,6 +251,15 @@ def main(argv: list[str] | None = None) -> int:
     # Версия: печатаем и выходим до конфига, журналов, Qt и базы.
     if args.version:
         print(f"{APP_NAME} {APP_VERSION}")
+        return 0
+
+    if args.check_drivers:
+        import importlib.util
+
+        for name in ("psycopg2", "psycopg", "pyodbc", "oracledb"):
+            spec = importlib.util.find_spec(name)
+            status = "доступен" if spec is not None else "не установлен"
+            print(f"{name}: {status}")
         return 0
 
     # Внутренний режим веб-сервера: без окна, конфига приложения и Qt.

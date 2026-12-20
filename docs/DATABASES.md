@@ -120,9 +120,10 @@ Microsoft SQL Server (MSSQL) и Oracle. Программа и веб-верси�
 Если драйвера нет, программа покажет понятную ошибку с подсказкой, что
 установить. Для SQLite драйверы внешних СУБД не требуются.
 
-В готовой сборке `CMDB.exe` встроен только драйвер PostgreSQL. Для MSSQL и
-Oracle запускайте программу из исходников (`pip install -r requirements.txt`,
-затем `python run_gui.py`) или установите соответствующий драйвер в
+В готовой сборке `CMDB.exe` встроены драйверы PostgreSQL и Oracle. Для
+MSSQL нужен системный ODBC Driver for SQL Server. Остальные драйверы можно
+поставить отдельно (`pip install -r requirements.txt`) и запустить программу
+из исходников (`python run_gui.py`).
 окружение Python — в `CMDB.exe` пакеты `pyodbc` и `oracledb` не включены
 из-за ограничения размера файла релиза.
 
