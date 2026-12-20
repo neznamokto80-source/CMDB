@@ -16,6 +16,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from PyQt5.QtWidgets import (
+    QCheckBox,
     QComboBox,
     QDialog,
     QDialogButtonBox,
@@ -32,10 +33,16 @@ from PyQt5.QtWidgets import (
     QWidget,
 )
 
-from db.external import driver_hint
+from db.dialect import get_dialect
+from db.external import component_status, connect_external, driver_hint
 from utils import secrets_store
 from utils.db_warning import warning_for_engine
-from utils.testdb import default_test_db_path, ensure_test_database, create_test_database
+from utils.testdb import (
+    create_external_test_database,
+    create_test_database,
+    default_test_db_path,
+    ensure_test_database,
+)
 
 ENGINES = (
     ("sqlite", "SQLite"),
@@ -180,6 +187,13 @@ class DatabaseDialog(QDialog):
         self.password_edit.setPlaceholderText("Не меняется, если оставить пустым")
         form.addRow("Пароль", self.password_edit)
 
+        self.windows_check = QCheckBox(
+            "Вход от пользователя Windows (текущий пользователь компьютера)"
+        )
+        self.windows_check.setChecked(True)
+        self.windows_check.toggled.connect(self._on_engine_changed)
+        form.addRow("", self.windows_check)
+
         self.dsn_edit = QLineEdit()
         self.dsn_edit.setObjectName("database_dsn")
         self.dsn_edit.setPlaceholderText(
@@ -205,6 +219,22 @@ class DatabaseDialog(QDialog):
         form.addRow("Драйвер MSSQL", self.driver_edit)
 
         layout.addWidget(group)
+
+        external_buttons = QHBoxLayout()
+        self.external_test_button = QPushButton("Создать тестовую БД на сервере")
+        self.external_test_button.setObjectName("secondary")
+        self.external_test_button.setToolTip(
+            "Удалить таблицы выбранной базы на сервере и заполнить её "
+            "тестовыми данными, включая программы и лицензии"
+        )
+        self.external_test_button.clicked.connect(self._recreate_external_test)
+        self.check_button = QPushButton("Проверить подключение")
+        self.check_button.setObjectName("secondary")
+        self.check_button.clicked.connect(self._check_connection)
+        external_buttons.addWidget(self.external_test_button)
+        external_buttons.addWidget(self.check_button)
+        external_buttons.addStretch(1)
+        layout.addLayout(external_buttons)
 
         self.driver_hint_label = QLabel("")
         self.driver_hint_label.setWordWrap(True)
@@ -249,6 +279,7 @@ class DatabaseDialog(QDialog):
         self.sslmode_edit.setText(str(section.get("sslmode") or ""))
         self.options_edit.setText(str(section.get("options") or ""))
         self.driver_edit.setText(str(section.get("driver") or ""))
+        self.windows_check.setChecked(bool(section.get("windows_auth", True)))
         if secrets_store.has_plaintext(section):
             self.password_hint_label.setText(
                 "В config.json есть пароль открытым текстом. "
@@ -273,7 +304,18 @@ class DatabaseDialog(QDialog):
             self.options_edit, self.driver_edit,
         ):
             widget.setEnabled(external)
+        mssql = engine == "mssql"
+        self.windows_check.setVisible(mssql)
+        windows_auth = mssql and self.windows_check.isChecked()
+        if external:
+            self.user_edit.setEnabled(not windows_auth)
+            self.password_edit.setEnabled(not windows_auth)
+            self.external_test_button.setEnabled(True)
+            self.check_button.setEnabled(True)
         if not external:
+            self.windows_check.setVisible(False)
+            self.external_test_button.setEnabled(False)
+            self.check_button.setEnabled(False)
             self.driver_hint_label.setText(
                 "SQLite — файл на диске, драйвер не нужен."
             )
@@ -336,6 +378,136 @@ class DatabaseDialog(QDialog):
             return
         self.path_edit.setText(str(path))
         self.hint.setText(f"Тестовая база пересоздана:\n{path}")
+
+    # ------------------------------------------------------------------ #
+    #  Тестовая БД и проверка подключения
+    # ------------------------------------------------------------------ #
+    def _connection_settings(self) -> dict:
+        """Параметры подключения из полей окна."""
+        engine = self.selected_engine()
+        windows_auth = engine == "mssql" and self.windows_check.isChecked()
+        user = "" if windows_auth else self.user_edit.text().strip()
+        password = "" if windows_auth else self.password_edit.text()
+        if windows_auth or not user:
+            user = ""
+        if engine == "mssql" and not windows_auth:
+            password = self._stored_password()
+        return {
+            "host": self.host_edit.text().strip() or "localhost",
+            "port": self.port_edit.text().strip() or 0,
+            "name": self.name_edit.text().strip() or "cmdb",
+            "user": user,
+            "password": password,
+            "driver": self.driver_edit.text().strip(),
+            "dsn": self.dsn_edit.text().strip(),
+            "sslmode": self.sslmode_edit.text().strip(),
+            "options": self.options_edit.text().strip(),
+            "windows_auth": windows_auth,
+        }
+
+    def _stored_password(self) -> str:
+        """Пароль из защищённого хранилища или переменной окружения."""
+        try:
+            return str(self.config.db_settings.get("password") or "")
+        except Exception:  # noqa: BLE001 - показываем причину при подключении
+            return ""
+
+    def _recreate_external_test(self) -> None:
+        """Пересоздаёт тестовую БД на сервере выбранной СУБД."""
+        engine = self.selected_engine()
+        status = component_status(engine)
+        if not status.get("ok"):
+            QMessageBox.warning(
+                self, "Не хватает компонента",
+                f"{status['message']}\n\nЧто сделать: {status['hint']}",
+            )
+            return
+        settings = self._connection_settings()
+        if not settings["dsn"] and (not settings["host"] or not settings["name"]):
+            QMessageBox.information(
+                self, "Тестовая БД", "Укажите хост и имя базы."
+            )
+            return
+        target = settings["dsn"] or (
+            f"{settings['host']}:{settings['port']}/{settings['name']}"
+        )
+        answer = QMessageBox.question(
+            self,
+            "Пересоздать тестовую БД",
+            "Все таблицы и данные выбранной базы на сервере будут удалены "
+            f"и заменены тестовыми:\n{target}\n\nПродолжить?",
+        )
+        if answer != QMessageBox.Yes:
+            return
+        try:
+            created = create_external_test_database(engine, settings)
+        except Exception as exc:  # noqa: BLE001 - показываем причину
+            QMessageBox.critical(
+                self, "Тестовая БД", f"Не удалось создать базу:\n{exc}"
+            )
+            return
+        QMessageBox.information(
+            self, "Тестовая БД", f"Тестовая БД {engine} создана: {created}\n{target}"
+        )
+
+    def _check_connection(self) -> None:
+        """Проверяет подключение с параметрами из полей окна."""
+        engine = self.selected_engine()
+        if engine == "sqlite":
+            target = self.path_edit.text().strip()
+            if not target:
+                QMessageBox.information(
+                    self, "Подключение", "Укажите файл базы данных."
+                )
+                return
+            path = Path(target)
+            if path.is_dir():
+                QMessageBox.information(
+                    self, "Подключение", "Укажите файл, а не каталог."
+                )
+                return
+            try:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                import sqlite3
+                conn = sqlite3.connect(str(path), timeout=3)
+                conn.execute("SELECT 1").fetchone()
+                conn.close()
+            except Exception as exc:  # noqa: BLE001
+                QMessageBox.warning(
+                    self, "Подключение", f"SQLite недоступен:\n{exc}"
+                )
+                return
+            QMessageBox.information(
+                self, "Подключение", f"Файл доступен:\n{path}"
+            )
+            return
+        status = component_status(engine)
+        if not status.get("ok"):
+            QMessageBox.warning(
+                self, "Не хватает компонента",
+                f"{status['message']}\n\nЧто сделать: {status['hint']}",
+            )
+            return
+        settings = self._connection_settings()
+        if not settings["dsn"] and not settings["host"]:
+            QMessageBox.information(self, "Подключение", "Укажите хост.")
+            return
+        try:
+            conn = connect_external(engine, settings, timeout=5.0)
+            try:
+                conn.execute("SELECT 1").fetchone()
+            finally:
+                conn.close()
+        except Exception as exc:  # noqa: BLE001 - показываем причину
+            QMessageBox.warning(
+                self, "Подключение",
+                f"Не удалось подключиться:\n{secrets_store.sanitize(str(exc))}",
+            )
+            return
+        QMessageBox.information(
+            self, "Подключение",
+            f"{get_dialect(engine).title}: подключение работает.",
+        )
 
     # ------------------------------------------------------------------ #
     #  Подтверждение
@@ -411,16 +583,18 @@ class DatabaseDialog(QDialog):
                     f"Не удалось сохранить пароль:\n{text}",
                 )
                 return
+        windows_auth = engine == "mssql" and self.windows_check.isChecked()
         values = (
             ("engine", engine),
             ("host", host),
             ("port", port),
             ("name", name),
-            ("user", self.user_edit.text().strip()),
+            ("user", "" if windows_auth else self.user_edit.text().strip()),
             ("driver", self.driver_edit.text().strip()),
             ("dsn", dsn),
             ("sslmode", self.sslmode_edit.text().strip()),
             ("options", self.options_edit.text().strip()),
+            ("windows_auth", windows_auth),
         )
         changed = [key for key, _value in values]
         for key, value in values:

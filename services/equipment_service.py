@@ -44,10 +44,18 @@ class EquipmentService:
                user: str | None = None,
                expected_valid_from: str | None = None,
                draft: bool | None = None) -> tuple[int, bool]:
-        return self.repo.update(
+        result = self.repo.update(
             business_key, changes or {}, user or self.user,
             expected_valid_from, draft=draft,
         )
+        # Списание КЕ закрывает все его актуальные связи в графе.
+        if str((changes or {}).get("status") or "") == "written_off":
+            from services.ci_relationships import CIRelationshipService
+
+            CIRelationshipService(self.db, user or self.user).close_for_inventory(
+                business_key
+            )
+        return result
 
     def soft_delete(self, business_key: str, user: str | None = None) -> None:
         """Закрывает связи (РМ и пользователи), затем саму версию."""
@@ -61,15 +69,21 @@ class EquipmentService:
         kit_links = self.kit.detach_all_for_device(
             self.equipment_type, business_key, author
         )
-        if placements or assignments or kit_links:
+        from services.ci_relationships import CIRelationshipService
+
+        relations = CIRelationshipService(self.db, author).close_for_inventory(
+            business_key
+        )
+        if placements or assignments or kit_links or relations:
             logger.info(
                 "При удалении %s %s закрыто: размещений %s, выдач %s, "
-                "связей комплекта %s",
+                "связей комплекта %s, связей КЕ %s",
                 self.equipment_type,
                 business_key,
                 placements,
                 assignments,
                 kit_links,
+                relations,
             )
         self.repo.soft_delete(business_key, author)
 

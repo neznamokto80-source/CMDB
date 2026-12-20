@@ -695,21 +695,192 @@ CREATE TABLE IF NOT EXISTS attr_registry (
     PRIMARY KEY (attr_table, entity_type)
 );
 
--- Акты приёма-передачи техники: полная история актов.
+-- 15. Граф связей между КЕ (CIRELATIONSHIPM1) -----------------------------
+CREATE TABLE IF NOT EXISTS ci_relation_types (
+    relation_type_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    code             TEXT NOT NULL UNIQUE,
+    name             TEXT NOT NULL,
+    reverse_name     TEXT NOT NULL,
+    deleted          INTEGER NOT NULL DEFAULT 0
+);
+INSERT OR IGNORE INTO ci_relation_types(code, name, reverse_name) VALUES
+    ('connected_to', 'Подключено к',  'Связано с'),
+    ('powered_by',   'Питается от',  'Питает'),
+    ('mounted_in',   'Установлено в', 'Содержит'),
+    ('depends_on',   'Зависит от',    'От чего зависит');
+
+CREATE TABLE IF NOT EXISTS ci_relationships_data (
+    row_id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    relation_id      INTEGER NOT NULL,
+    parent_device_id INTEGER NOT NULL,
+    child_device_id  INTEGER NOT NULL,
+    relation_type_id INTEGER NOT NULL,
+    comment          TEXT,
+    created_by       TEXT NOT NULL,
+    valid_from       TEXT NOT NULL,
+    valid_to         TEXT,
+    CHECK (parent_device_id <> child_device_id),
+    CHECK (valid_to IS NULL OR valid_to > valid_from)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_ci_rel_active
+    ON ci_relationships_data(relation_id) WHERE valid_to IS NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS ux_ci_rel_pair_active
+    ON ci_relationships_data(parent_device_id, child_device_id, relation_type_id)
+    WHERE valid_to IS NULL;
+CREATE INDEX IF NOT EXISTS ix_ci_rel_parent
+    ON ci_relationships_data(parent_device_id, valid_to);
+CREATE INDEX IF NOT EXISTS ix_ci_rel_child
+    ON ci_relationships_data(child_device_id, valid_to);
+
+-- 16. Иерархия подразделений и локаций (DEPTM1 / LOCATIONM1) ---------------
+CREATE TABLE IF NOT EXISTS departments (
+    department_id INTEGER PRIMARY KEY,
+    parent_id     INTEGER,
+    code          TEXT NOT NULL,
+    name          TEXT NOT NULL,
+    deleted       INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS ix_departments_parent ON departments(parent_id);
+
+CREATE TABLE IF NOT EXISTS locations (
+    location_id   INTEGER PRIMARY KEY,
+    parent_id     INTEGER,
+    location_type TEXT NOT NULL DEFAULT 'room',
+    name          TEXT NOT NULL,
+    deleted       INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS ix_locations_parent ON locations(parent_id);
+
+-- 17. ITSM-контур: Interactions / Incidents / Changes ----------------------
+CREATE TABLE IF NOT EXISTS assignment_groups (
+    group_id    INTEGER PRIMARY KEY AUTOINCREMENT,
+    code        TEXT NOT NULL UNIQUE,
+    name        TEXT NOT NULL,
+    description TEXT,
+    deleted     INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS assignment_group_members (
+    group_id    INTEGER NOT NULL,
+    app_user_id INTEGER NOT NULL,
+    is_lead     INTEGER NOT NULL DEFAULT 0,
+    UNIQUE (group_id, app_user_id)
+);
+CREATE TABLE IF NOT EXISTS sla_rules (
+    rule_id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    ticket_type        TEXT NOT NULL,
+    priority           TEXT NOT NULL,
+    response_minutes   INTEGER NOT NULL,
+    resolution_minutes INTEGER NOT NULL,
+    active             INTEGER NOT NULL DEFAULT 1,
+    UNIQUE (ticket_type, priority)
+);
+INSERT OR IGNORE INTO sla_rules
+    (ticket_type, priority, response_minutes, resolution_minutes, active) VALUES
+    ('incident',    'critical', 240, 240,  1),
+    ('incident',    'high',     240, 480,  1),
+    ('incident',    'medium',   480, 1440, 1),
+    ('incident',    'low',      1440, 2880, 1),
+    ('interaction', 'critical', 120, 480,  1),
+    ('interaction', 'high',     120, 480,  1),
+    ('interaction', 'medium',   120, 480,  1),
+    ('interaction', 'low',      240, 480,  1),
+    ('change',      'critical', 240, 4320, 1),
+    ('change',      'high',     240, 4320, 1),
+    ('change',      'medium',   240, 4320, 1),
+    ('change',      'low',      480, 4320, 1);
+
+CREATE TABLE IF NOT EXISTS ticket_counters (
+    ticket_type TEXT PRIMARY KEY,
+    last_number INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS tickets_data (
+    row_id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    ticket_id           INTEGER NOT NULL,
+    ticket_number       TEXT NOT NULL,
+    ticket_type         TEXT NOT NULL
+                        CHECK (ticket_type IN ('interaction','incident','change')),
+    title               TEXT NOT NULL,
+    description         TEXT,
+    status              TEXT NOT NULL DEFAULT 'new',
+    priority            TEXT NOT NULL DEFAULT 'medium',
+    requester_user_id   INTEGER,
+    assignment_group_id INTEGER,
+    assignee_app_user_id INTEGER,
+    parent_ticket_id    INTEGER,
+    sla_due_at          TEXT,
+    sla_paused_at       TEXT,
+    resolution_summary  TEXT,
+    change_risk         TEXT,
+    rollback_plan       TEXT,
+    created_by          TEXT NOT NULL,
+    valid_from          TEXT NOT NULL,
+    valid_to            TEXT,
+    CHECK (valid_to IS NULL OR valid_to > valid_from)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_tickets_number_active
+    ON tickets_data(ticket_number) WHERE valid_to IS NULL;
+CREATE INDEX IF NOT EXISTS ix_tickets_type
+    ON tickets_data(ticket_type, valid_to);
+CREATE INDEX IF NOT EXISTS ix_tickets_parent
+    ON tickets_data(parent_ticket_id, valid_to);
+
+CREATE TABLE IF NOT EXISTS ticket_devices_data (
+    row_id     INTEGER PRIMARY KEY AUTOINCREMENT,
+    ticket_id  INTEGER NOT NULL,
+    device_id  INTEGER NOT NULL,
+    valid_from TEXT NOT NULL,
+    valid_to   TEXT,
+    CHECK (valid_to IS NULL OR valid_to > valid_from)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_ticket_devices_active
+    ON ticket_devices_data(ticket_id, device_id) WHERE valid_to IS NULL;
+CREATE INDEX IF NOT EXISTS ix_ticket_devices_device
+    ON ticket_devices_data(device_id, valid_to);
+
+CREATE TABLE IF NOT EXISTS ticket_activities (
+    activity_id   INTEGER PRIMARY KEY AUTOINCREMENT,
+    ticket_id     INTEGER NOT NULL,
+    activity_type TEXT NOT NULL,
+    author_login  TEXT NOT NULL,
+    message       TEXT,
+    created_at    TEXT NOT NULL,
+    is_public     INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS ix_ticket_activities_ticket
+    ON ticket_activities(ticket_id, created_at);
+
+-- 18. Портал заявителя ----------------------------------------------------
+CREATE TABLE IF NOT EXISTS service_catalog_items (
+    item_id                   INTEGER PRIMARY KEY AUTOINCREMENT,
+    code                      TEXT NOT NULL UNIQUE,
+    name                      TEXT NOT NULL,
+    category                  TEXT,
+    description               TEXT,
+    assignment_group_id       INTEGER,
+    priority                  TEXT NOT NULL DEFAULT 'medium',
+    auto_escalate_to_incident INTEGER NOT NULL DEFAULT 0,
+    active                    INTEGER NOT NULL DEFAULT 1
+);
+INSERT OR IGNORE INTO service_catalog_items
+    (code, name, category, description, priority, auto_escalate_to_incident, active)
+    VALUES
+    ('request', 'Заявка на обслуживание', 'Общие',
+     'Вопрос или заявка на работу с техникой', 'medium', 0, 1),
+    ('incident', 'Не работает техника', 'Инциденты',
+     'Оборудование или программа не работают', 'high', 1, 1);
+
+-- Акты приёма-передачи оборудования
 CREATE TABLE IF NOT EXISTS device_acts (
     act_id      INTEGER PRIMARY KEY AUTOINCREMENT,
     device_id   INTEGER NOT NULL,
-    act_type    TEXT NOT NULL
-                CHECK (act_type IN ('issue', 'return')),
+    act_type    TEXT NOT NULL CHECK (act_type IN ('issue', 'return')),
     act_no      TEXT NOT NULL UNIQUE,
     act_date    TEXT NOT NULL,
     created_at  TEXT NOT NULL,
     created_by  TEXT NOT NULL DEFAULT ''
 );
-CREATE INDEX IF NOT EXISTS ix_device_acts_device
-    ON device_acts(device_id, act_type, created_at DESC);
-CREATE INDEX IF NOT EXISTS ix_device_acts_no
-    ON device_acts(act_no);
+CREATE INDEX IF NOT EXISTS ix_device_acts_device ON device_acts(device_id, act_type, created_at DESC);
+CREATE INDEX IF NOT EXISTS ix_device_acts_no ON device_acts(act_no);
 
 CREATE TABLE IF NOT EXISTS act_sequence (
     year         INTEGER PRIMARY KEY,

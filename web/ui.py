@@ -296,8 +296,17 @@ td.number, th.number {{ text-align: right; }}
   width: 30px; height: 26px; border-radius: 14px; color: var(--muted); }}
 .theme-pill a:hover {{ background: var(--hover); text-decoration: none; }}
 .theme-pill a.active {{ background: var(--accent); color: var(--accent-text); }}
-.ov-cards {{ display: grid; grid-template-columns: repeat(4, minmax(0, 1fr));
+.ov-cards {{ display: grid; grid-template-columns: repeat(6, minmax(0, 1fr));
   gap: 12px; margin: 0 0 12px; }}
+.ov-status-row {{ display: flex; align-items: center; gap: 10px;
+  padding: 6px 0; border-bottom: 1px solid var(--border); }}
+.ov-status-row:last-child {{ border-bottom: none; }}
+.ov-status-row .name {{ flex: 1; font-size: 13px; }}
+.ov-status-row .num {{ min-width: 54px; text-align: right; font-weight: 600; }}
+.ov-status-row .pct {{ min-width: 44px; text-align: right; color: var(--muted);
+  font-size: 12px; }}
+.ov-quick {{ display: flex; flex-wrap: wrap; gap: 8px; }}
+.ov-quick .btn {{ padding: 9px 14px; }}
 .ov-card {{ display: flex; justify-content: space-between; gap: 10px;
   background: var(--surface); border: 1px solid var(--border);
   border-radius: 10px; padding: 14px; }}
@@ -378,6 +387,7 @@ td.number, th.number {{ text-align: right; }}
 @media (max-width: 900px) {{
   .sidebar {{ width: 190px; flex-basis: 190px; }}
   .content {{ padding: 0 12px 20px; }}
+  .ov-cards {{ grid-template-columns: repeat(3, minmax(0, 1fr)); }}
 }}
 @media (max-width: 760px) {{
   .shell {{ display: block; }}
@@ -408,6 +418,25 @@ progress.bar {{ width: 100%; height: 6px; appearance: none; -webkit-appearance: 
 progress.bar::-webkit-progress-bar {{ background: var(--surface2); border-radius: 3px; }}
 progress.bar::-webkit-progress-value {{ background: var(--accent); border-radius: 3px; }}
 progress.bar::-moz-progress-bar {{ background: var(--accent); border-radius: 3px; }}
+:focus-visible {{ outline: 2px solid var(--accent); outline-offset: 2px; }}
+.skip-link {{ position: absolute; left: -9999px; top: 0; z-index: 100;
+  background: var(--surface); color: var(--text); padding: 8px 12px; }}
+.skip-link:focus {{ left: 8px; top: 8px; }}
+.empty-state {{ padding: 28px 12px; text-align: center; color: var(--muted); }}
+@media (max-width: 760px) {{
+  .table-wrap table, .table-wrap thead, .table-wrap tbody,
+  .table-wrap th, .table-wrap td, .table-wrap tr {{ display: block; width: 100%; }}
+  .table-wrap thead {{ display: none; }}
+  .table-wrap tr {{ border: 1px solid var(--border); border-radius: 8px;
+    margin-bottom: 10px; padding: 6px 8px; background: var(--surface); }}
+  .table-wrap td {{ border: none; padding: 5px 0; text-align: left; }}
+  .table-wrap td::before {{ content: attr(data-label); display: block;
+    font-size: 11px; color: var(--muted); }}
+  .table-wrap td.number {{ text-align: left; }}
+}}
+@media (prefers-reduced-motion: reduce) {{
+  *, *::before, *::after {{ transition: none !important; animation: none !important; }}
+}}
 """
 
 #: Свёрнутые фильтры остаются свёрнутыми при переходах: состояние в браузере.
@@ -621,6 +650,18 @@ FILTER_SCRIPT = """
       window.history.back();
     });
   });
+
+  // Клавиатура: «/» — поиск, Escape — закрыть список подсказок.
+  document.addEventListener('keydown', function (event) {
+    var target = event.target;
+    var typing = target && (target.tagName === 'INPUT' ||
+      target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' ||
+      target.isContentEditable);
+    if (event.key === '/' && !typing) {
+      var search = document.querySelector('.top-search input');
+      if (search) { event.preventDefault(); search.focus(); }
+    }
+  });
 })();
 </script>
 """
@@ -760,6 +801,8 @@ SECTIONS: tuple[tuple[str, str, bool], ...] = (
     ("/drafts", "Черновики", False),
     ("/entity/workplaces", "Рабочие места", False),
     ("/entity/users", "Пользователи", False),
+    ("/tickets", "Заявки и изменения", False),
+    ("/org", "Подразделения и локации", False),
     ("/software", "Программы и лицензии", False),
     ("/inventory", "Инвентаризация", False),
     ("/reports", "Отчёты", False),
@@ -782,6 +825,7 @@ REFERENCE_SECTIONS: tuple[tuple[str, str, bool], ...] = ()
 #: Последние разделы.
 LAST_SECTIONS: tuple[tuple[str, str, bool], ...] = (
     ("/reminders", "Напоминания", False),
+    ("/itsm/groups", "Рабочие группы и SLA", True),
     ("/settings", "Настройки", True),
     ("/accounts", "Учётные записи", True),
     ("/server", "Веб-сервер", True),
@@ -904,7 +948,28 @@ def layout(title: str, account: dict | None, body: str, active: str = "",
     """Страница с верхней панелью и боковым меню, как в программе."""
     sidebar = ""
     topbar = ""
-    if account is not None:
+    if account is not None and str(account.get("role")) == "requester":
+        links = [
+            _menu_link("/portal", "Портал заявителя", active),
+            _menu_link("/portal/new", "Подать заявку", active),
+            _menu_link("/portal/tickets", "Мои заявки", active),
+        ]
+        sync_time = datetime.now().strftime("%H:%M")
+        sidebar = (
+            "<div class='sidebar'>"
+            f"<div class='side-brand'>{icon('boxes', 20)}<span>CMDB</span></div>"
+            f"{''.join(links)}"
+            "</div>"
+        )
+        role_label = "Заявитель"
+        topbar = (
+            "<div class='topbar'><span class='spacer'></span>"
+            f"<div class='who'><b>{esc(account.get('login'))}</b>"
+            f"<span>{esc(role_label)}</span></div>"
+            "<form method='post' action='/logout'>"
+            "<button class='btn btn-ghost'>Выйти</button></form></div>"
+        )
+    elif account is not None:
         is_admin = str(account.get("role")) == "admin"
         links = [_menu_link(href, label, active)
                  for href, label, admin_only in SECTIONS
@@ -959,7 +1024,8 @@ def layout(title: str, account: dict | None, body: str, active: str = "",
         scope = f" · {account.get('department')}" if account.get("department") else ""
         role = str(account.get("role") or "")
         role_label = {"admin": "Администратор", "editor": "Редактор",
-                      "viewer": "Просмотр"}.get(role, role)
+                      "viewer": "Просмотр",
+                      "requester": "Заявитель"}.get(role, role)
         target = next_url or active or "/overview"
         if theme == "light":
             toggle = (
@@ -1038,7 +1104,8 @@ def render_table(sheet: Table) -> str:
     body = "".join(
         "<tr>"
         + "".join(
-            f"<td{' class=number' if index in sheet.numeric else ''}>{cell}</td>"
+            f"<td data-label='{esc(sheet.columns[index] if index < len(sheet.columns) else '')}'"
+            f"{' class=number' if index in sheet.numeric else ''}>{cell}</td>"
             for index, cell in enumerate(row)
         )
         + "</tr>"
@@ -1046,7 +1113,7 @@ def render_table(sheet: Table) -> str:
     )
     if not sheet.rows:
         body = (
-            f"<tr><td colspan='{max(1, len(sheet.columns))}' class='muted'>"
+            f"<tr><td colspan='{max(1, len(sheet.columns))}' class='muted empty-state'>"
             f"{esc(sheet.empty)}</td></tr>"
         )
     foot = f"<p class='foot'>{esc(sheet.foot)}</p>" if sheet.foot else ""

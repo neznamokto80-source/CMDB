@@ -24,7 +24,7 @@ from services.auth_service import AuthService
 from ui import style
 from ui.dialogs.login_dialog import LoginDialog, force_password_change
 from ui.main_window import MainWindow
-from utils.config import load_config
+from utils.config import load_config, validate_config
 from utils.demo import seed_demo
 from utils.folders import check_folders
 from utils.logging import (
@@ -261,6 +261,16 @@ def main(argv: list[str] | None = None) -> int:
         except OSError as exc:
             print(f"Не удалось сохранить config.json: {exc}", file=sys.stderr)
 
+    problems = validate_config(config)
+    if problems:
+        text = ("Файл config.json содержит ошибки. Исправьте его и запустите "
+                "программу снова:\n\n- " + "\n- ".join(problems) +
+                f"\n\nФайл: {config.path}")
+        print(text, file=sys.stderr)
+        app = QApplication.instance() or QApplication(sys.argv[:1])
+        QMessageBox.critical(None, "Ошибка config.json", text)
+        return 2
+
     try:
         setup_logging(
             config.log_dir,
@@ -325,25 +335,33 @@ def main(argv: list[str] | None = None) -> int:
             return 1
 
         logger.info("Проверяю базу данных")
-        database = prepare_database(config)
-        if database is None:
-            logger.warning("Запуск остановлен на этапе проверки БД")
-            return 1
+        while True:
+            database = prepare_database(config)
+            if database is None:
+                logger.warning("Запуск остановлен на этапе проверки БД")
+                return 1
 
-        # Вход по логину и паролю: роль берётся из таблицы app_users.
-        # Число повторов хеша — из настроек: поднять можно без сброса паролей.
-        auth = AuthService(
-            database,
-            iterations=int(config.value("web", "password_iterations", 600000)
-                           or 600000),
-        )
-        if auth.ensure_bootstrap():
-            logger.warning("Создана первая учётная запись администратора")
-        login = LoginDialog(auth)
-        if login.exec_() != QDialog.Accepted or not login.user:
-            logger.info("Вход не выполнен, приложение закрыто")
-            database.close()
-            return 1
+            # Вход по логину и паролю: роль берётся из таблицы app_users.
+            # Число повторов хеша — из настроек: поднять можно без сброса паролей.
+            auth = AuthService(
+                database,
+                iterations=int(config.value("web", "password_iterations", 600000)
+                               or 600000),
+            )
+            if auth.ensure_bootstrap():
+                logger.warning("Создана первая учётная запись администратора")
+            login = LoginDialog(auth, config=config)
+            result = login.exec_()
+            if login.database_changed:
+                logger.info("База данных изменена на этапе входа")
+                database.close()
+                config = load_config()
+                continue
+            if result != QDialog.Accepted or not login.user:
+                logger.info("Вход не выполнен, приложение закрыто")
+                database.close()
+                return 1
+            break
         # Первый вход и сброс пароля: без своей смены пароля работа закрыта.
         if not force_password_change(auth, login.user):
             logger.info("Пароль не сменён, приложение закрыто")

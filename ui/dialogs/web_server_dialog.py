@@ -1,16 +1,20 @@
 """
 Веб-сервер: запуск и остановка кнопкой.
 
-Окно открывает администратор: «Файл → Веб-сервер…». Три блока:
-  * «На этом компьютере» — программа запускает сервер отдельным процессом,
-    показывает адрес и умеет открыть его в браузере;
-  * «С телефона» — QR-код и ссылка на веб-версию для проверки с телефона;
-  * «На другом компьютере» — проверка адреса, остановка по ключу управления
-    и запуск готовой командой (например, по SSH).
+Окно открывает администратор: «Файл → Веб-сервер…». Три вкладки:
+  * вкладка «На этом компьютере» — программа запускает сервер отдельным
+    процессом, показывает адрес и умеет открыть его в браузере, а также
+    показывает QR-код и ссылку для проверки с телефона;
+  * вкладка «Через службу на этом компьютере» — установка, запуск и
+    остановка службы Windows с автозапуском;
+  * вкладка «На другом компьютере» — проверка адреса, остановка по ключу
+    управления и запуск через Windows (WMI) или своей командой (SSH).
 
 Веб-версия работает с той же базой, что и программа: учёт один.
 """
 from __future__ import annotations
+
+import os
 
 from PyQt5.QtCore import Qt
 from PyQt5.QtWidgets import (
@@ -24,14 +28,27 @@ from PyQt5.QtWidgets import (
     QMessageBox,
     QPushButton,
     QSpinBox,
+    QTabWidget,
     QVBoxLayout,
+    QWidget,
 )
 
 from utils.config import load_config
 from utils.qr import qr_pixmap, web_url
+from web.security import is_local_host
+from web.windows_service import (
+    component_status as service_component_status,
+    install_service,
+    remove_service,
+    save_service_settings,
+    service_status,
+    start_service,
+    stop_service,
+)
 from web.server import (
     DEFAULT_HOST,
     DEFAULT_PORT,
+    NETWORK_HOST,
     WebServerController,
     normalize_url,
 )
@@ -45,6 +62,11 @@ class WebServerDialog(QDialog):
         self.services = services
         self.controller = WebServerController(db_path=services.database.path)
         self._web_section = self._load_web_section()
+        # Кэш состояния службы: опрос службы Windows — отдельный процесс
+        # и занимает заметное время, поэтому не повторяем его на каждой
+        # вкладке и не чаще раза в минуту.
+        self._service_cache: dict | None = None
+        self._service_cache_at = 0.0
         self.setWindowTitle("Веб-сервер")
         self.resize(680, 680)
         self._build_ui()
@@ -116,8 +138,10 @@ class WebServerDialog(QDialog):
         self.local_status = QLabel("Состояние: проверяю…")
         self.local_status.setWordWrap(True)
         local_form.addRow("Состояние", self.local_status)
-        layout.addWidget(local)
-
+        self.local_diag = QLabel("")
+        self.local_diag.setWordWrap(True)
+        self.local_diag.setObjectName("hint")
+        local_form.addRow("Проверка", self.local_diag)
         # --- с телефона ------------------------------------------------ #
         phone = QGroupBox("С телефона")
         phone_layout = QHBoxLayout(phone)
@@ -146,7 +170,51 @@ class WebServerDialog(QDialog):
         phone_text.addWidget(phone_hint)
         phone_text.addStretch(1)
         phone_layout.addLayout(phone_text, 1)
-        layout.addWidget(phone)
+
+        local_page = QWidget()
+        local_page_layout = QVBoxLayout(local_page)
+        local_page_layout.setContentsMargins(0, 0, 0, 0)
+        local_page_layout.addWidget(local)
+        local_page_layout.addWidget(phone)
+        local_page_layout.addStretch(1)
+
+        self.tabs = QTabWidget()
+        self.tabs.addTab(local_page, "На этом компьютере")
+
+        # --- служба Windows ------------------------------------------- #
+        service_box = QGroupBox("Служба Windows (автозапуск)")
+        service_layout = QVBoxLayout(service_box)
+        service_hint = QLabel(
+            "Служба запускает веб-сервер после входа в Windows без окна "
+            "и командной строки. Адрес, порт и сертификат берутся со вкладки "
+            "«На этом компьютере». Установка требует прав администратора: "
+            "запустите программу от имени администратора."
+        )
+        service_hint.setWordWrap(True)
+        service_hint.setObjectName("hint")
+        service_layout.addWidget(service_hint)
+        service_buttons = QHBoxLayout()
+        self.service_install_button = QPushButton("Установить службу")
+        self.service_install_button.setObjectName("secondary")
+        self.service_install_button.clicked.connect(self.install_service)
+        self.service_start_button = QPushButton("Запустить службу")
+        self.service_start_button.setObjectName("secondary")
+        self.service_start_button.clicked.connect(self.start_service)
+        self.service_stop_button = QPushButton("Остановить службу")
+        self.service_stop_button.setObjectName("secondary")
+        self.service_stop_button.clicked.connect(self.stop_service)
+        self.service_remove_button = QPushButton("Удалить службу")
+        self.service_remove_button.setObjectName("secondary")
+        self.service_remove_button.clicked.connect(self.remove_service)
+        for button in (self.service_install_button, self.service_start_button,
+                       self.service_stop_button, self.service_remove_button):
+            service_buttons.addWidget(button)
+        service_buttons.addStretch(1)
+        service_layout.addLayout(service_buttons)
+        self.service_status = QLabel("Служба: проверяю…")
+        self.service_status.setWordWrap(True)
+        service_layout.addWidget(self.service_status)
+        self.tabs.addTab(service_box, "Через службу на этом компьютере")
 
         # --- другой компьютер ----------------------------------------- #
         remote = QGroupBox("На другом компьютере")
@@ -159,17 +227,42 @@ class WebServerDialog(QDialog):
             "Ключ управления: переменная CMDB_WEB_ADMIN_TOKEN у сервера. "
             "Без ключа удалённая остановка недоступна."
         )
-        self.remote_command = QLineEdit(
-            'ssh cmdb-server "cd /opt/cmdb && nohup python -m uvicorn '
-            'web.main:app --host 0.0.0.0 --port 8000 &"'
+        self.remote_user = QLineEdit(os.environ.get("USERNAME", ""))
+        self.remote_user.setToolTip(
+            "Пользователь Windows на другом компьютере (права администратора)"
+        )
+        self.remote_password = QLineEdit()
+        self.remote_password.setEchoMode(QLineEdit.Password)
+        self.remote_password.setToolTip(
+            "Пароль пользователя Windows на другом компьютере"
+        )
+        self.remote_folder = QLineEdit(r"C:\CMDB")
+        self.remote_folder.setToolTip(
+            "Папка с программой CMDB на другом компьютере"
+        )
+        self.remote_command = QLineEdit()
+        self.remote_command.setPlaceholderText(
+            "необязательно: своя команда SSH или PsExec"
         )
         self.remote_command.setToolTip(
-            "Команда запуска на другом компьютере: SSH, PsExec или другое. "
-            "Выполняется на этом компьютере."
+            "Если поле пустое — запуск через Windows (WMI): нужны пользователь "
+            "и пароль Windows на другом ПК. Своя команда выполняется на этом ПК."
         )
         remote_form.addRow("Адрес", self.remote_address)
         remote_form.addRow("Ключ управления", self.remote_token)
+        remote_form.addRow("Пользователь Windows", self.remote_user)
+        remote_form.addRow("Пароль Windows", self.remote_password)
+        remote_form.addRow("Папка на другом ПК", self.remote_folder)
         remote_form.addRow("Команда запуска", self.remote_command)
+        remote_hint = QLabel(
+            "Если поле «Команда запуска» пустое, программа запустит сервер "
+            "через Windows (WMI) в указанной папке. Нужна учётная запись "
+            "администратора другого компьютера и доступ по сети. "
+            "Для SSH или PsExec введите свою команду."
+        )
+        remote_hint.setWordWrap(True)
+        remote_hint.setObjectName("hint")
+        remote_form.addRow(remote_hint)
 
         remote_buttons = QHBoxLayout()
         self.check_remote_button = QPushButton("Проверить")
@@ -186,9 +279,18 @@ class WebServerDialog(QDialog):
         self.remote_status = QLabel("Состояние: не проверено")
         self.remote_status.setWordWrap(True)
         remote_form.addRow("Состояние", self.remote_status)
-        layout.addWidget(remote)
+        self.tabs.addTab(remote, "На другом компьютере")
+        self.tabs.currentChanged.connect(self._on_tab_changed)
+        layout.addWidget(self.tabs)
 
         layout.addStretch(1)
+        refresh_row = QHBoxLayout()
+        self.refresh_button = QPushButton("Обновить состояние")
+        self.refresh_button.setObjectName("secondary")
+        self.refresh_button.clicked.connect(lambda: self.refresh_state(force=True))
+        refresh_row.addWidget(self.refresh_button)
+        refresh_row.addStretch(1)
+        layout.addLayout(refresh_row)
         buttons = QDialogButtonBox(QDialogButtonBox.Close)
         buttons.button(QDialogButtonBox.Close).setText("Закрыть")
         buttons.rejected.connect(self.reject)
@@ -212,6 +314,8 @@ class WebServerDialog(QDialog):
 
     def _update_phone_qr(self) -> None:
         """Показывает ссылку и QR-код; без библиотеки — только ссылку."""
+        if not hasattr(self, "qr_label"):
+            return
         url = self.phone_url()
         self.phone_url_edit.setText(url)
         self.phone_url_edit.setCursorPosition(0)
@@ -237,12 +341,44 @@ class WebServerDialog(QDialog):
         else:
             QMessageBox.warning(self, "Веб-сервер", text)
 
-    def refresh_state(self) -> None:
-        """Показывает, работает ли сервер на этом компьютере."""
+    def _on_tab_changed(self, index: int) -> None:
+        """Переключение вкладки обновляет только её данные (без тормозов)."""
+        if index == 0:
+            # Эта вкладка локальная: быстрая проверка порта и QR.
+            self._update_local_status()
+            self._update_phone_qr()
+        elif index == 1:
+            self._update_service_status()
+        # Вкладка «На другом компьютере» проверяется только по кнопке.
+
+    def _update_local_status(self) -> None:
+        """Короткая проверка сервера на этом компьютере."""
         status = self.controller.local_status()
+        detail = (f"{status['url']} ({status['detail']})"
+                  if status["running"] else status["detail"])
         self.local_status.setText(
-            f"Состояние: {'работает — ' if status['running'] else 'не отвечает — '}"
-            f"{status['detail']}"
+            f"Состояние: {'работает' if status['running'] else 'не отвечает'} — {detail}"
+        )
+        self.stop_button.setEnabled(status["running"])
+        self.open_button.setEnabled(status["running"])
+        if status["running"]:
+            self.phone_status.setText(
+                "Состояние: сервер работает — откройте ссылку с телефона"
+            )
+        else:
+            self.phone_status.setText(
+                "Состояние: сервер выключен — QR-код показан по настройкам"
+            )
+
+    def refresh_state(self, force: bool = False) -> None:
+        """Показывает полное состояние сервера (по кнопке или после действия)."""
+        if force:
+            self._service_cache = None
+        status = self.controller.local_status()
+        detail = (f"{status['url']} ({status['detail']})"
+                  if status["running"] else status["detail"])
+        self.local_status.setText(
+            f"Состояние: {'работает' if status['running'] else 'не отвечает'} — {detail}"
         )
         self.stop_button.setEnabled(status["running"])
         self.open_button.setEnabled(status["running"])
@@ -255,11 +391,132 @@ class WebServerDialog(QDialog):
                 "Состояние: сервер выключен — QR-код показан по настройкам"
             )
         self._update_phone_qr()
+        self._update_diagnostics()
+        self._update_service_status()
+
+    def _update_diagnostics(self) -> None:
+        """Короткая проверка: адрес в сети, порт, сертификат и журнал."""
+        host = self.host_edit.text().strip() or NETWORK_HOST
+        port = int(self.port_spin.value())
+        parts = []
+        if not is_local_host(host):
+            from web.server import primary_local_ip
+            ip = primary_local_ip() or host
+            scheme = "https" if self.controller.https_enabled() else "http"
+            parts.append(f"Адрес в сети: {scheme}://{ip}:{port}")
+        busy = not self.controller.port_available(host, port)
+        parts.append(f"Порт {port}: {'занят' if busy else 'свободен'}")
+        cert = self.controller.certificate_info()
+        parts.append("Сертификат: " + (
+            cert["message"] if cert.get("ok")
+            else str(cert.get("message") or "нет")
+        ))
+        tail = self.controller.log_tail(2)
+        if tail and not busy:
+            parts.append("Журнал: " + tail.replace("\n", " | "))
+        self.local_diag.setText("\n".join(parts))
+
+    def _update_service_status(self) -> None:
+        """Показывает состояние службы Windows и доступность кнопок."""
+        import time as _time
+        now = _time.monotonic()
+        if self._service_cache is None or now - self._service_cache_at > 60.0:
+            self._service_cache = service_status()
+            self._service_cache_at = now
+        status = self._service_cache
+        text = str(status.get("message") or "")
+        hint = str(status.get("hint") or "")
+        if hint:
+            text += " " + hint
+        self.service_status.setText(f"Служба: {text}")
+        installed = bool(status.get("installed"))
+        running = status.get("state") == "running"
+        available = bool(service_component_status().get("ok"))
+        self.service_install_button.setEnabled(available and not installed)
+        self.service_start_button.setEnabled(available and installed and not running)
+        self.service_stop_button.setEnabled(available and running)
+        self.service_remove_button.setEnabled(available and installed)
+
+    def _service_result(self, result: dict) -> None:
+        if not result.get("ok"):
+            QMessageBox.warning(
+                self, "Служба Windows", str(result.get("message") or "Ошибка")
+            )
+        else:
+            QMessageBox.information(
+                self, "Служба Windows", str(result.get("message") or "Готово")
+            )
+        # После действия состояние службы изменилось: сбрасываем кэш.
+        self._service_cache = None
+        self._update_service_status()
+
+    def install_service(self) -> None:
+        host = self.host_edit.text().strip() or NETWORK_HOST
+        if not is_local_host(host) and not self.controller.https_enabled():
+            created = self.controller.ensure_https(host)
+            if not created.get("ok"):
+                QMessageBox.warning(self, "Служба Windows",
+                                    str(created.get("message") or "Нет HTTPS"))
+                return
+        cert = self.controller.cert_file() if not is_local_host(host) else ""
+        key = self.controller.key_file() if not is_local_host(host) else ""
+        self._service_result(install_service(
+            self.host_edit.text().strip() or NETWORK_HOST,
+            int(self.port_spin.value()), cert, key,
+        ))
+
+    def start_service(self) -> None:
+        host = self.host_edit.text().strip() or NETWORK_HOST
+        if not is_local_host(host) and not self.controller.https_enabled():
+            created = self.controller.ensure_https(host)
+            if not created.get("ok"):
+                QMessageBox.warning(self, "Служба Windows",
+                                    str(created.get("message") or "Нет HTTPS"))
+                return
+        cert = self.controller.cert_file() if not is_local_host(host) else ""
+        key = self.controller.key_file() if not is_local_host(host) else ""
+        try:
+            save_service_settings(host, int(self.port_spin.value()), cert, key)
+        except OSError as exc:
+            QMessageBox.warning(self, "Служба Windows",
+                                f"Не удалось сохранить настройки: {exc}")
+            return
+        self._service_result(start_service())
+        self.refresh_state()
+
+    def stop_service(self) -> None:
+        self._service_result(stop_service())
+
+    def remove_service(self) -> None:
+        if QMessageBox.question(
+            self, "Удалить службу",
+            "Удалить службу Windows веб-сервера CMDB?",
+        ) != QMessageBox.Yes:
+            return
+        self._service_result(remove_service())
 
     def start_local(self) -> None:
+        host = self.host_edit.text().strip() or NETWORK_HOST
+        if not is_local_host(host):
+            category = self.controller.network_category()
+            if category.lower() == "public" or category == "Общедоступная":
+                if QMessageBox.question(
+                    self, "Сеть общедоступная",
+                    "Компьютер в общедоступной сети. Сервер будет доступен "
+                    "другим устройствам сети только по HTTPS с паролем. "
+                    "Продолжить запуск?",
+                ) != QMessageBox.Yes:
+                    return
+        if not is_local_host(host) and not self.controller.https_enabled():
+            created = self.controller.ensure_https(host)
+            if not created.get("ok"):
+                QMessageBox.warning(
+                    self, "Веб-сервер",
+                    str(created.get("message") or "Не удалось включить HTTPS"),
+                )
+                return
         result = self.controller.start_local(
-            self.host_edit.text().strip() or DEFAULT_HOST,
-            int(self.port_spin.value()),
+            host, int(self.port_spin.value())
         )
         self._show_result(result)
         self.refresh_state()
@@ -299,7 +556,17 @@ class WebServerDialog(QDialog):
         )
 
     def start_remote(self) -> None:
-        result = self.controller.remote_start(self.remote_command.text())
+        command = self.remote_command.text().strip()
+        if command:
+            result = self.controller.remote_start(command)
+        else:
+            result = self.controller.remote_start_windows(
+                self.remote_address.text(),
+                self.remote_user.text(),
+                self.remote_password.text(),
+                self.remote_folder.text(),
+                self.remote_token.text(),
+            )
         if result.get("ok"):
             QMessageBox.information(self, "Веб-сервер", str(result["message"]))
             self.check_remote()

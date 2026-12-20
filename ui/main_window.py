@@ -203,6 +203,11 @@ class MainWindow(QMainWindow):
         self.phones_tab = PhonesTab(self.services, self.config, self)
         self.assignments_tab = AssignmentsTab(self.services, self.config, self)
         self.links_tab = LinksTab(self.services, self.config, self)
+        from ui.tabs.itsm_admin_tab import GroupsSlaTab, OrgTab
+        from ui.tabs.tickets_tab import TicketsTab
+        self.tickets_tab = TicketsTab(self.services, self.config, self)
+        self.groups_tab = GroupsSlaTab(self.services, self.config, self)
+        self.org_tab = OrgTab(self.services, self.config, self)
         self.search_tab = SearchTab(self.services, self)
         self.statuses_tab = StatusesTab(self.services, self.config, self)
         self.audit_tab = AuditTab(self.services, self.config, self)
@@ -275,6 +280,7 @@ class MainWindow(QMainWindow):
         workplaces_item.setExpanded(False)
 
         add_item("Пользователи", self.users_tab, icon_name="users")
+        add_item("Заявки и изменения", self.tickets_tab, icon_name="clipboard-list")
         add_item("Программы и лицензии", self.software_tab, icon_name="package")
         add_item("Инвентаризация", self.inventory_tab, icon_name="clipboard-check")
         add_item("История изменений", self.audit_tab, icon_name="history")
@@ -283,6 +289,8 @@ class MainWindow(QMainWindow):
 
         # Все справочники — в один раскрывающийся пункт.
         dictionaries_group = add_group("Справочники", "book-open")
+        add_item("Подразделения и локации", self.org_tab, dictionaries_group, "building")
+        add_item("Рабочие группы и SLA", self.groups_tab, dictionaries_group, "users")
         add_item("Картриджи", self.cartridges_tab, dictionaries_group, "package")
         for tab in self.dictionary_tabs:
             title = DICT_TITLES.get(tab.code, ATTRS.get(tab.code, tab.code))
@@ -684,14 +692,16 @@ class MainWindow(QMainWindow):
             return
         self._restart_with_database(Path(path))
 
-    def _restart_with_database(self, path: Path) -> None:
+    def _restart_with_database(self, path: Path | None = None) -> None:
         """Запускает новый экземпляр с другой БД и закрывает текущее окно."""
         if getattr(sys, "frozen", False):
             program = sys.executable
-            arguments = ["--db", str(path)]
+            arguments = ["--db", str(path)] if path is not None else []
         else:
             program = sys.executable
-            arguments = [str(app_dir() / "main.py"), "--db", str(path)]
+            arguments = [str(app_dir() / "main.py")]
+            if path is not None:
+                arguments += ["--db", str(path)]
         self._start_restarted(program, arguments, f"БД {path}")
 
     def _restart_with_current_config(self) -> None:

@@ -38,6 +38,11 @@
 производитель, оператор, тип собственности.
 Версия 24 — MAC у ПК, черновики (is_draft) и дата производства только
 месяц и год.
+Версия 25 — device_id в журнале действий.
+Версия 26 — граф связей между КЕ: ci_relation_types, ci_relationships_data.
+Версия 27 — иерархия подразделений и локаций: departments, locations.
+Версия 28 — ITSM-контур: рабочие группы, SLA, тикеты HD/INC/CHG.
+Версия 29 — роль заявителя requester, привязка к users_data и шаблоны портала.
 
 Каждый шаг — либо SQL-текст, либо функция(conn). Функции нужны там, где
 решение зависит от состояния БД: добавить колонку только при её отсутствии,
@@ -51,7 +56,7 @@ from typing import Callable
 
 logger = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 26
+SCHEMA_VERSION = 30
 
 
 def current_version(conn: sqlite3.Connection) -> int:
@@ -1490,6 +1495,165 @@ def _migrate_v25(conn: sqlite3.Connection) -> None:
 
 
 def _migrate_v26(conn: sqlite3.Connection) -> None:
+    """Граф связей КЕ: базовые типы связей уже в схеме, проверяем наличие."""
+    if _table_exists(conn, "ci_relation_types"):
+        conn.execute(
+            "INSERT OR IGNORE INTO ci_relation_types(code, name, reverse_name)"
+            " VALUES ('connected_to', 'Подключено к', 'Связано с')"
+        )
+    logger.info("Миграция v26: граф связей между КЕ")
+
+
+def _migrate_v27(conn: sqlite3.Connection) -> None:
+    """Перенос плоских справочников подразделений и помещений в иерархию."""
+    if _table_exists(conn, "departments") and _table_exists(conn, "attr_department"):
+        rows = conn.execute(
+            "SELECT id, value_text FROM attr_department ORDER BY id"
+        ).fetchall()
+        for row in rows:
+            ident = int(row[0])
+            name = str(row[1] or "").strip() or f"Подразделение {ident}"
+            conn.execute(
+                "INSERT OR IGNORE INTO departments"
+                " (department_id, parent_id, code, name, deleted)"
+                " VALUES (?, NULL, ?, ?, 0)",
+                (ident, f"DEP-{ident:04d}", name),
+            )
+    if _table_exists(conn, "locations") and _table_exists(conn, "attr_room"):
+        rows = conn.execute(
+            "SELECT id, value_text FROM attr_room ORDER BY id"
+        ).fetchall()
+        for row in rows:
+            ident = int(row[0])
+            name = str(row[1] or "").strip() or f"Локация {ident}"
+            conn.execute(
+                "INSERT OR IGNORE INTO locations"
+                " (location_id, parent_id, location_type, name, deleted)"
+                " VALUES (?, NULL, 'room', ?, 0)",
+                (ident, name),
+            )
+    logger.info("Миграция v27: иерархия подразделений и локаций")
+
+
+def _migrate_v28(conn: sqlite3.Connection) -> None:
+    """ITSM: нормативы SLA и перенос старых записей обслуживания в тикеты."""
+    if _table_exists(conn, "sla_rules"):
+        conn.execute(
+            "INSERT OR IGNORE INTO sla_rules"
+            " (ticket_type, priority, response_minutes, resolution_minutes, active)"
+            " VALUES ('incident','critical',240,240,1),"
+            " ('incident','medium',480,1440,1),"
+            " ('interaction','medium',120,480,1),"
+            " ('change','medium',240,4320,1)"
+        )
+    if not (_table_exists(conn, "service_jobs_data")
+            and _table_exists(conn, "tickets_data")):
+        logger.info("Миграция v28: ITSM-контур")
+        return
+    rows = conn.execute(
+        "SELECT job_id, device_id, job_date, kind, description, created_at,"
+        " created_by FROM service_jobs_data ORDER BY job_id"
+    ).fetchall()
+    max_number = 0
+    for row in rows:
+        ticket_id = int(row[0])
+        exists = conn.execute(
+            "SELECT 1 FROM tickets_data WHERE ticket_id = ? AND valid_to IS NULL",
+            (ticket_id,),
+        ).fetchone()
+        if exists:
+            continue
+        max_number += 1
+        number = f"CHG-{max_number:05d}"
+        title = str(row[3] or "Обслуживание").strip() or "Обслуживание"
+        description = str(row[4] or "").strip()
+        moment = str(row[5] or row[2] or "")
+        author = str(row[6] or "system")
+        conn.execute(
+            "INSERT INTO tickets_data"
+            " (ticket_id, ticket_number, ticket_type, title, description,"
+            "  status, priority, resolution_summary, created_by, valid_from,"
+            "  valid_to) VALUES (?,?,?,?,?,'closed','medium',?,?,?,NULL)",
+            (ticket_id, number, "change", title, description,
+             description, author, moment),
+        )
+        conn.execute(
+            "INSERT OR IGNORE INTO ticket_devices_data"
+            " (ticket_id, device_id, valid_from, valid_to) VALUES (?,?,?,NULL)",
+            (ticket_id, int(row[1]), moment),
+        )
+    if max_number:
+        conn.execute(
+            "INSERT INTO ticket_counters(ticket_type, last_number) VALUES"
+            " ('change', ?) ON CONFLICT(ticket_type) DO UPDATE SET"
+            " last_number = MAX(last_number, excluded.last_number)",
+            (max_number,),
+        )
+    logger.info("Миграция v28: перенесено записей обслуживания: %s", max_number)
+
+
+def _migrate_v29(conn: sqlite3.Connection) -> None:
+    """Роль requester и привязка учётной записи к пользователю CMDB."""
+    if _table_exists(conn, "app_users"):
+        existing = _columns(conn, "app_users")
+        if "user_id" not in existing:
+            conn.execute("ALTER TABLE app_users ADD COLUMN user_id INTEGER")
+        sql = _table_sql(conn, "app_users")
+        if "'requester'" not in sql:
+            names = [
+                "id", "login", "full_name", "department", "role",
+                "password_hash", "password_salt", "is_active", "created_at",
+                "last_login", "must_change_password", "password_changed_at",
+                "failed_count", "locked_until", "password_algo",
+                "password_iterations", "reset_keyword_hash",
+                "reset_keyword_salt", "allow_admin_reset", "user_id",
+            ]
+            present = [name for name in names if name in _columns(conn, "app_users")]
+            conn.executescript(
+                "CREATE TABLE app_users_v29 ("
+                " id INTEGER PRIMARY KEY AUTOINCREMENT,"
+                " login TEXT NOT NULL UNIQUE,"
+                " full_name TEXT,"
+                " department TEXT,"
+                " role TEXT NOT NULL DEFAULT 'viewer'"
+                " CHECK (role IN ('admin','editor','viewer','requester')),"
+                " password_hash TEXT NOT NULL,"
+                " password_salt TEXT NOT NULL,"
+                " is_active INTEGER NOT NULL DEFAULT 1,"
+                " created_at TEXT NOT NULL,"
+                " last_login TEXT,"
+                " must_change_password INTEGER NOT NULL DEFAULT 0,"
+                " password_changed_at TEXT,"
+                " failed_count INTEGER NOT NULL DEFAULT 0,"
+                " locked_until TEXT,"
+                " password_algo TEXT NOT NULL DEFAULT 'pbkdf2_sha256',"
+                " password_iterations INTEGER NOT NULL DEFAULT 0,"
+                " reset_keyword_hash TEXT,"
+                " reset_keyword_salt TEXT,"
+                " allow_admin_reset INTEGER NOT NULL DEFAULT 1,"
+                " user_id INTEGER"
+                ");"
+            )
+            cols = ", ".join(present)
+            conn.execute(
+                f"INSERT INTO app_users_v29 ({cols}) SELECT {cols} FROM app_users"
+            )
+            conn.execute("DROP TABLE app_users")
+            conn.execute("ALTER TABLE app_users_v29 RENAME TO app_users")
+    if _table_exists(conn, "service_catalog_items"):
+        conn.execute(
+            "INSERT OR IGNORE INTO service_catalog_items"
+            " (code, name, category, description, priority,"
+            "  auto_escalate_to_incident, active) VALUES"
+            " ('request','Заявка на обслуживание','Общие',"
+            "  'Вопрос или заявка на работу с техникой','medium',0,1),"
+            " ('incident','Не работает техника','Инциденты',"
+            "  'Оборудование или программа не работают','high',1,1)"
+        )
+    logger.info("Миграция v29: роль заявителя и шаблоны портала")
+
+
+def _migrate_v30(conn: sqlite3.Connection) -> None:
     """Акты приёма-передачи: таблица истории и счётчик номеров по году."""
     conn.executescript(
         """
@@ -1514,7 +1678,7 @@ def _migrate_v26(conn: sqlite3.Connection) -> None:
         );
         """
     )
-    logger.info("Миграция v26: таблицы актов приёма-передачи")
+    logger.info("Миграция v30: таблицы актов приёма-передачи")
 
 
 MIGRATIONS: dict[int, str | Callable[[sqlite3.Connection], None]] = {
@@ -1543,6 +1707,10 @@ MIGRATIONS: dict[int, str | Callable[[sqlite3.Connection], None]] = {
     24: _migrate_v24,
     25: _migrate_v25,
     26: _migrate_v26,
+    27: _migrate_v27,
+    28: _migrate_v28,
+    29: _migrate_v29,
+    30: _migrate_v30,
 }
 
 
