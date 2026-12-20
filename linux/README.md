@@ -3,17 +3,30 @@
 Программа работает как обычное desktop-приложение на Linux. Веб-версия
 и Windows-версия не меняются.
 
-## Установка
+## Способ 1. Astra Linux или закрытая сеть
+
+Без интернета и без pip, из системных пакетов:
+
+```bash
+cd /путь/к/CMDB
+bash linux/install.sh --system
+```
+
+На Astra Linux 1.8.6 режим включается автоматически. Ставятся пакеты
+`python3-pyqt5`, `python3-cryptography`, `python3-openpyxl`,
+`python3-segno`, `python3-fastapi`, `python3-uvicorn` и библиотеки
+PyQt5 (`libgl1`, `libxcb-xinerama0` и другие).
+
+## Способ 2. Обычный Linux с интернетом
 
 ```bash
 cd /путь/к/CMDB
 bash linux/install.sh
 ```
 
-Скрипт сам определяет пакетный менеджер (apt для Ubuntu/Debian/Astra,
-dnf для РЕД ОС/Альт/Fedora), ставит Python 3, venv, pip и библиотеки
-для PyQt5, создаёт `.venv` в корне проекта и устанавливает зависимости
-из `requirements-linux.txt`. Также создаётся ярлык в меню приложений.
+Скрипт сам определяет пакетный менеджер (apt или dnf), ставит Python 3,
+venv, pip и библиотеки для PyQt5, создаёт `.venv` в корне проекта и
+ставит зависимости из `requirements-linux.txt`.
 
 ## Запуск
 
@@ -21,10 +34,9 @@ dnf для РЕД ОС/Альт/Fedora), ставит Python 3, venv, pip и б�
 bash linux/run.sh
 ```
 
-Или выберите «CMDB» в меню приложений.
-
-Если используется Wayland, скрипт сам выставляет `QT_QPA_PLATFORM=xcb`,
-когда это нужно.
+Или выберите «CMDB» в меню приложений. Ярлык использует
+`linux/cmdb-launch.sh`, который сам выбирает `.venv` или системный
+Python 3.
 
 ## Что работает
 

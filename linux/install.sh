@@ -5,6 +5,28 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
+MODE="auto"
+if [ -f /etc/astra_version ]; then
+    MODE="system"
+fi
+
+for arg in "$@"; do
+    case "$arg" in
+        --system) MODE="system" ;;
+        --venv) MODE="venv" ;;
+        --help|-h)
+            echo "Использование: $0 [--system|--venv]"
+            echo "  --system  установка из системных пакетов (Astra, без интернета)"
+            echo "  --venv    установка в .venv через pip (нужен интернет)"
+            exit 0
+            ;;
+        *)
+            echo "Неизвестный аргумент: $arg"
+            exit 1
+            ;;
+    esac
+done
+
 echo "=== Установка CMDB на Linux ==="
 echo "Каталог проекта: $ROOT"
 
@@ -19,7 +41,93 @@ if ! command -v sudo >/dev/null 2>&1; then
     exit 1
 fi
 
-# Определяем пакетный менеджер.
+# Пакеты для apt: общий список.
+APT_COMMON="libgl1 libxcb-xinerama0 libxkbcommon-x11-0 libegl1 fonts-dejavu-core"
+
+install_apt_packages() {
+    # $1 = список пакетов
+    sudo apt-get install -y $1
+}
+
+verify_imports() {
+    # $1 = python
+    "$1" - <<'PY'
+import PyQt5
+import cryptography
+import openpyxl
+import segno
+import fastapi
+import uvicorn
+print("PyQt5, cryptography, openpyxl, segno, fastapi, uvicorn: OK")
+PY
+}
+
+# ------------------------------------------------------------------ #
+#  Режим системных пакетов (Astra Linux, закрытая сеть)
+# ------------------------------------------------------------------ #
+if [ "$MODE" = "system" ]; then
+    if ! command -v apt-get >/dev/null 2>&1; then
+        echo "Режим --system требует apt (Debian/Astra)."
+        exit 1
+    fi
+
+    echo "Режим: системные пакеты (Astra/закрытая сеть)."
+
+    REQUIRED_PACKAGES="python3 python3-pyqt5 python3-cryptography python3-openpyxl python3-segno python3-fastapi python3-uvicorn libgl1 libxcb-xinerama0 libxkbcommon-x11-0 libegl1 fonts-dejavu-core"
+    OPTIONAL_PACKAGES="python3-pip"
+
+    echo "Проверяю наличие пакетов в репозитории..."
+    MISSING=""
+    for pkg in $REQUIRED_PACKAGES; do
+        if ! apt-cache show "$pkg" >/dev/null 2>&1; then
+            MISSING="$MISSING $pkg"
+        fi
+    done
+
+    if [ -n "$MISSING" ]; then
+        echo "В репозитории нет обязательных пакетов:$MISSING"
+        echo "На Astra установите их из локального репозитория или используйте"
+        echo "обычный режим с интернетом: $ROOT/linux/install.sh --venv"
+        exit 1
+    fi
+
+    echo "Устанавливаю системные пакеты..."
+    sudo apt-get update || true
+    sudo apt-get install -y $REQUIRED_PACKAGES
+
+    for pkg in $OPTIONAL_PACKAGES; do
+        if apt-cache show "$pkg" >/dev/null 2>&1; then
+            sudo apt-get install -y "$pkg" || true
+        else
+            echo "Необязательный пакет $pkg отсутствует в репозитории — пропускаю."
+        fi
+    done
+
+    echo "Проверяю импорты системным Python 3..."
+    verify_imports /usr/bin/python3
+
+    # Ярлык и значок.
+    ICON_DIR="$HOME/.local/share/icons/hicolor/256x256/apps"
+    APP_DIR="$HOME/.local/share/applications"
+    mkdir -p "$ICON_DIR" "$APP_DIR"
+    if [ -f "$ROOT/assets/icons/light/monitor.png" ]; then
+        install -Dm644 "$ROOT/assets/icons/light/monitor.png" "$ICON_DIR/cmdb.png"
+    fi
+    sed "s#__PROJECT_ROOT__#$ROOT#g" "$ROOT/linux/cmdb-linux.desktop" \
+        > "$APP_DIR/cmdb.desktop"
+    chmod +x "$APP_DIR/cmdb.desktop"
+    if command -v update-desktop-database >/dev/null 2>&1; then
+        update-desktop-database "$APP_DIR" || true
+    fi
+
+    echo "=== Установка завершена (системные пакеты) ==="
+    echo "Запуск: $ROOT/linux/run.sh"
+    exit 0
+fi
+
+# ------------------------------------------------------------------ #
+#  Обычный режим: .venv и pip (нужен интернет)
+# ------------------------------------------------------------------ #
 if command -v apt-get >/dev/null 2>&1; then
     PKG_MANAGER="apt"
 elif command -v dnf >/dev/null 2>&1; then
@@ -31,29 +139,13 @@ fi
 
 echo "Пакетный менеджер: $PKG_MANAGER"
 
-install_apt() {
-    sudo apt-get update
-    sudo apt-get install -y \
-        python3 python3-venv python3-pip \
-        libxcb-xinerama0 libxkbcommon-x11-0 libegl1 \
-        fonts-dejavu-core
-}
-
-install_dnf() {
-    sudo dnf install -y \
-        python3 python3-pip \
-        libxcb libxkbcommon libEGL mesa-libGL \
-        dejavu-sans-fonts dejavu-sans-mono-fonts
-    # python3-venv входит в python3 на Fedora/RED ОС.
-}
-
 if [ "$PKG_MANAGER" = "apt" ]; then
-    install_apt
+    sudo apt-get update
+    sudo apt-get install -y python3 python3-venv python3-pip $APT_COMMON
 else
-    install_dnf
+    sudo dnf install -y python3 python3-pip libxcb libxkbcommon libEGL mesa-libGL libgl1 dejavu-sans-fonts dejavu-sans-mono-fonts
 fi
 
-# Проверяем Python и venv.
 if ! command -v python3 >/dev/null 2>&1; then
     echo "Python 3 не установлен."
     exit 1
@@ -63,7 +155,6 @@ if ! python3 -m venv --help >/dev/null 2>&1; then
     exit 1
 fi
 
-# Создаём виртуальное окружение.
 if [ ! -x "$ROOT/.venv/bin/python" ]; then
     echo "Создаю виртуальное окружение .venv..."
     python3 -m venv "$ROOT/.venv"
@@ -77,36 +168,24 @@ echo "Обновляю pip..."
 echo "Устанавливаю зависимости из requirements-linux.txt..."
 "$ROOT/.venv/bin/python" -m pip install -r "$ROOT/requirements-linux.txt"
 
-# Устанавливаем значок и ярлык в меню приложений.
 ICON_DIR="$HOME/.local/share/icons/hicolor/256x256/apps"
 APP_DIR="$HOME/.local/share/applications"
 mkdir -p "$ICON_DIR" "$APP_DIR"
 
 if [ -f "$ROOT/assets/icons/light/monitor.png" ]; then
-    install -Dm644 "$ROOT/assets/icons/light/monitor.png" \
-        "$ICON_DIR/cmdb.png"
+    install -Dm644 "$ROOT/assets/icons/light/monitor.png" "$ICON_DIR/cmdb.png"
 fi
 
-DESKTOP_FILE="$APP_DIR/cmdb.desktop"
-sed "s#__PROJECT_ROOT__#$ROOT#g" "$ROOT/linux/cmdb-linux.desktop" > "$DESKTOP_FILE"
-chmod +x "$DESKTOP_FILE"
+sed "s#__PROJECT_ROOT__#$ROOT#g" "$ROOT/linux/cmdb-linux.desktop" \
+    > "$APP_DIR/cmdb.desktop"
+chmod +x "$APP_DIR/cmdb.desktop"
 
 if command -v update-desktop-database >/dev/null 2>&1; then
     update-desktop-database "$APP_DIR" || true
 fi
 
-# Проверяем, что всё встало.
 echo "Проверяю импорт библиотек..."
-"$ROOT/.venv/bin/python" - <<'PY'
-import PyQt5
-import cryptography
-import openpyxl
-import segno
-import fastapi
-import uvicorn
-print("PyQt5, cryptography, openpyxl, segno, fastapi, uvicorn: OK")
-PY
+verify_imports "$ROOT/.venv/bin/python"
 
 echo "=== Установка завершена ==="
 echo "Запуск: $ROOT/linux/run.sh"
-echo "Или из меню приложений: CMDB"
