@@ -44,9 +44,9 @@ class ActService:
         return datetime.now().year
 
     @staticmethod
-    def _today_iso() -> str:
-        """Сегодняшняя дата в ISO."""
-        return datetime.now().date().isoformat()
+    def _today() -> str:
+        """Сегодняшняя дата в формате проекта ДД.ММ.ГГГГ."""
+        return datetime.now().strftime("%d.%m.%Y")
 
     @staticmethod
     def _format_no(year: int, number: int) -> str:
@@ -58,7 +58,7 @@ class ActService:
     # ------------------------------------------------------------------ #
     def next_act_no(self, act_date: str | None = None) -> str:
         """Следующий уникальный номер акта за год даты составления."""
-        date_text = act_date or self._today_iso()
+        date_text = act_date or self._today()
         year = self._year_from_date(date_text)
         with self.db.transaction() as conn:
             row = conn.execute(
@@ -88,43 +88,72 @@ class ActService:
         device_id: int,
         act_type: str,
         act_date: str | None = None,
+        act_no: str | None = None,
     ) -> dict:
         """Создаёт запись акта с уникальным номером и возвращает её."""
         if act_type not in _ACT_TYPES:
             raise ValueError(f"Неизвестный тип акта: {act_type}")
-        date_text = act_date or self._today_iso()
+        date_text = act_date or self._today()
         created_at = now_utc()
-        for _attempt in range(5):
-            act_no = self.next_act_no(date_text)
-            try:
-                with self.db.transaction() as conn:
-                    cursor = conn.execute(
-                        "INSERT INTO device_acts"
-                        "(device_id, act_type, act_no, act_date, created_at, created_by)"
-                        " VALUES (?, ?, ?, ?, ?, ?)",
-                        (
-                            int(device_id),
-                            act_type,
-                            act_no,
-                            date_text,
-                            created_at,
-                            self.user,
-                        ),
-                    )
-                    act_id = int(cursor.lastrowid)
-            except sqlite3.IntegrityError:
-                # Номер уже есть — повторяем генерацию.
-                continue
-            return {
-                "act_id": act_id,
-                "device_id": int(device_id),
-                "act_type": act_type,
-                "act_no": act_no,
-                "act_date": date_text,
-                "created_at": created_at,
-                "created_by": self.user,
-            }
-        raise RuntimeError("Не удалось создать уникальный номер акта")
+        if act_no is None:
+            for _attempt in range(5):
+                candidate = self.next_act_no(date_text)
+                try:
+                    with self.db.transaction() as conn:
+                        cursor = conn.execute(
+                            "INSERT INTO device_acts"
+                            "(device_id, act_type, act_no, act_date, created_at, created_by)"
+                            " VALUES (?, ?, ?, ?, ?, ?)",
+                            (
+                                int(device_id),
+                                act_type,
+                                candidate,
+                                date_text,
+                                created_at,
+                                self.user,
+                            ),
+                        )
+                        act_id = int(cursor.lastrowid)
+                    return {
+                        "act_id": act_id,
+                        "device_id": int(device_id),
+                        "act_type": act_type,
+                        "act_no": candidate,
+                        "act_date": date_text,
+                        "created_at": created_at,
+                        "created_by": self.user,
+                    }
+                except sqlite3.IntegrityError:
+                    continue
+            raise RuntimeError("Не удалось создать уникальный номер акта")
+        # Номер передан извне (уже выдан next_act_no).
+        try:
+            with self.db.transaction() as conn:
+                cursor = conn.execute(
+                    "INSERT INTO device_acts"
+                    "(device_id, act_type, act_no, act_date, created_at, created_by)"
+                    " VALUES (?, ?, ?, ?, ?, ?)",
+                    (
+                        int(device_id),
+                        act_type,
+                        act_no,
+                        date_text,
+                        created_at,
+                        self.user,
+                    ),
+                )
+                act_id = int(cursor.lastrowid)
+        except sqlite3.IntegrityError as exc:
+            raise RuntimeError("Номер акта уже использован") from exc
+        return {
+            "act_id": act_id,
+            "device_id": int(device_id),
+            "act_type": act_type,
+            "act_no": act_no,
+            "act_date": date_text,
+            "created_at": created_at,
+            "created_by": self.user,
+        }
 
     # ------------------------------------------------------------------ #
     #  Чтение
