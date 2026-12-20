@@ -10,6 +10,7 @@ from db.connection import Database
 from repositories.audit import AuditRepository
 from repositories.filter_state import FilterStateRepository
 from repositories.saved_filters import SavedFilterRepository
+from services.act_service import ActService
 from services.assignment_service import AssignmentService
 from services.attachment_service import AttachmentService
 from services.audit_export import AuditExportService
@@ -86,6 +87,8 @@ class AppServices:
         self.phones = PhoneService(database, self.user, lenient_codes)
         self.links = LinkService(database, self.user)
         self.assignments = AssignmentService(database, self.user)
+        # Акты приёма-передачи техники: номера и история.
+        self.acts = ActService(database, self.user)
         self.search = SearchService(database)
         self.audit = AuditRepository(database)
         # Последние условия фильтра: раздел + логин, общие для программы и веба.
@@ -199,6 +202,7 @@ class AppServices:
 
 
 __all__ = [
+    "ActService",
     "AppServices",
     "AssignmentService",
     "AttachmentService",

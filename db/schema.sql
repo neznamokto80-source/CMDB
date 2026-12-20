@@ -694,3 +694,24 @@ CREATE TABLE IF NOT EXISTS attr_registry (
     sort_order   INTEGER NOT NULL DEFAULT 100,
     PRIMARY KEY (attr_table, entity_type)
 );
+
+-- Акты приёма-передачи техники: полная история актов.
+CREATE TABLE IF NOT EXISTS device_acts (
+    act_id      INTEGER PRIMARY KEY AUTOINCREMENT,
+    device_id   INTEGER NOT NULL,
+    act_type    TEXT NOT NULL
+                CHECK (act_type IN ('issue', 'return')),
+    act_no      TEXT NOT NULL UNIQUE,
+    act_date    TEXT NOT NULL,
+    created_at  TEXT NOT NULL,
+    created_by  TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS ix_device_acts_device
+    ON device_acts(device_id, act_type, created_at DESC);
+CREATE INDEX IF NOT EXISTS ix_device_acts_no
+    ON device_acts(act_no);
+
+CREATE TABLE IF NOT EXISTS act_sequence (
+    year         INTEGER PRIMARY KEY,
+    last_number  INTEGER NOT NULL DEFAULT 0
+);

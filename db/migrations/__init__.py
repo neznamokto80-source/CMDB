@@ -51,7 +51,7 @@ from typing import Callable
 
 logger = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 25
+SCHEMA_VERSION = 26
 
 
 def current_version(conn: sqlite3.Connection) -> int:
@@ -1489,6 +1489,34 @@ def _migrate_v25(conn: sqlite3.Connection) -> None:
     logger.info("Миграция v25: device_id в журнале действий")
 
 
+def _migrate_v26(conn: sqlite3.Connection) -> None:
+    """Акты приёма-передачи: таблица истории и счётчик номеров по году."""
+    conn.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS device_acts (
+            act_id      INTEGER PRIMARY KEY AUTOINCREMENT,
+            device_id   INTEGER NOT NULL,
+            act_type    TEXT NOT NULL
+                        CHECK (act_type IN ('issue', 'return')),
+            act_no      TEXT NOT NULL UNIQUE,
+            act_date    TEXT NOT NULL,
+            created_at  TEXT NOT NULL,
+            created_by  TEXT NOT NULL DEFAULT ''
+        );
+        CREATE INDEX IF NOT EXISTS ix_device_acts_device
+            ON device_acts(device_id, act_type, created_at DESC);
+        CREATE INDEX IF NOT EXISTS ix_device_acts_no
+            ON device_acts(act_no);
+
+        CREATE TABLE IF NOT EXISTS act_sequence (
+            year         INTEGER PRIMARY KEY,
+            last_number  INTEGER NOT NULL DEFAULT 0
+        );
+        """
+    )
+    logger.info("Миграция v26: таблицы актов приёма-передачи")
+
+
 MIGRATIONS: dict[int, str | Callable[[sqlite3.Connection], None]] = {
     2: _migrate_v2,
     3: _SCHEMA_V3_STATUSES,
@@ -1514,6 +1542,7 @@ MIGRATIONS: dict[int, str | Callable[[sqlite3.Connection], None]] = {
     23: _migrate_v23,
     24: _migrate_v24,
     25: _migrate_v25,
+    26: _migrate_v26,
 }
 
 
