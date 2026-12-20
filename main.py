@@ -235,7 +235,13 @@ def show_startup_error(exc: BaseException) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     """Запуск приложения. Возвращает код выхода."""
-    args = parse_args(argv if argv is not None else sys.argv[1:])
+    raw_args = list(argv if argv is not None else sys.argv[1:])
+    # Служебный режим для собранного EXE: команды службы Windows без окна.
+    if raw_args[:1] == ["--service-command"]:
+        from web.windows_service import cli as service_cli
+
+        return service_cli(raw_args[1:])
+    args = parse_args(raw_args)
 
     # Версия: печатаем и выходим до конфига, журналов, Qt и базы.
     if args.version:
@@ -304,18 +310,28 @@ def main(argv: list[str] | None = None) -> int:
         style.set_app_icon(app)
         style.apply_theme(app, config.theme)
 
+        # Окно запуска со строкой состояния: главное окно откроется только
+        # после заполнения полосы, без мелькающих промежуточных окон.
+        from ui.startup_splash import StartupSplash
+
+        splash = StartupSplash(APP_NAME)
+        splash.show_centered()
+        splash.set_step(15, "Проверка настроек…")
+
         # Внешняя СУБД: одно короткое предупреждение за сеанс, без запрета работы.
         engine_warning = take_warning(
             config.value("database", "engine", "sqlite"), "gui"
         )
         if engine_warning:
             logger.warning("%s", engine_warning)
+            splash.set_step(20, "Проверка подключения к базе…")
             QMessageBox.information(None, "Внешняя СУБД", engine_warning)
 
         # Открытый пароль БД в config.json: предупредить и предложить перенос.
         ask_move_plaintext_password(config)
 
         # Права папок: база, программа, конфиг и ключ копий.
+        splash.set_step(30, "Проверка папок…")
         key_setting = str(config.value("security", "backup_key_file", "") or "")
         key_path = (Path(key_setting) if key_setting
                     else config.db_path.parent / "backup.key")
@@ -329,16 +345,19 @@ def main(argv: list[str] | None = None) -> int:
         )
         if not folders["ok"]:
             logger.error("Права папок не подходят: %s", folders["problems"])
+            splash.close()
             QMessageBox.critical(
                 None, "Права папок", "\n".join(folders["problems"])
             )
             return 1
 
         logger.info("Проверяю базу данных")
+        splash.set_step(45, "Подготовка базы данных…")
         while True:
             database = prepare_database(config)
             if database is None:
                 logger.warning("Запуск остановлен на этапе проверки БД")
+                splash.close()
                 return 1
 
             # Вход по логину и паролю: роль берётся из таблицы app_users.
@@ -350,21 +369,25 @@ def main(argv: list[str] | None = None) -> int:
             )
             if auth.ensure_bootstrap():
                 logger.warning("Создана первая учётная запись администратора")
+            splash.set_step(60, "Проверка входа…")
             login = LoginDialog(auth, config=config)
             result = login.exec_()
             if login.database_changed:
                 logger.info("База данных изменена на этапе входа")
                 database.close()
                 config = load_config()
+                splash.set_step(45, "Подготовка базы данных…")
                 continue
             if result != QDialog.Accepted or not login.user:
                 logger.info("Вход не выполнен, приложение закрыто")
+                splash.close()
                 database.close()
                 return 1
             break
         # Первый вход и сброс пароля: без своей смены пароля работа закрыта.
         if not force_password_change(auth, login.user):
             logger.info("Пароль не сменён, приложение закрыто")
+            splash.close()
             database.close()
             return 1
         current_user = str(login.user["login"])
@@ -385,7 +408,10 @@ def main(argv: list[str] | None = None) -> int:
         )
 
         logger.info("Создаю главное окно")
+        splash.set_step(85, "Загрузка разделов…")
         window = MainWindow(services, config)
+        # Полоса заполнена — только теперь открываем главное окно.
+        splash.finish()
         window.show()
         logger.info("Окно открыто: %s", config.db_path)
         # Напоминания о сроках — после открытия окна: диалог не задерживает
@@ -399,6 +425,10 @@ def main(argv: list[str] | None = None) -> int:
         logger.info("Завершение работы, код %s", exit_code)
     except Exception as exc:  # noqa: BLE001 - показываем причину, а не молчим
         logger.exception("Ошибка запуска приложения: %s", exc)
+        try:
+            splash.close()
+        except Exception:  # noqa: BLE001 - окно запуска могло не создаться
+            pass
         show_startup_error(exc)
         exit_code = 1
     return exit_code
