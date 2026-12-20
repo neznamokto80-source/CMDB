@@ -22,6 +22,7 @@ ALLOWED: dict[str, tuple[str, ...]] = {
     "read": ("admin", "editor", "viewer"),
     "write": ("admin", "editor"),
     "admin": ("admin",),
+    "portal": ("requester", "admin", "editor"),
 }
 
 #: Действия, доступные роли «просмотр»: только просмотр и выход.

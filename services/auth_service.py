@@ -72,7 +72,7 @@ LOCK_MINUTES = 15
 #: Задержка ответа при неудаче, секунд: 300–500 мс.
 FAILURE_DELAY_RANGE = (0.3, 0.5)
 
-ROLES = ("admin", "editor", "viewer")
+ROLES = ("admin", "editor", "viewer", "requester")
 
 
 def hash_password(password: str, salt: str | None = None,
@@ -781,6 +781,28 @@ class AuthService:
         self.events.add(EVENT_ROLE_CHANGED, actor=str(actor or "system"),
                         target=str(user["login"]),
                         details=f"{user['role']} → {role}")
+
+    def link_user(self, account_id: int, cmdb_user_id: int | None,
+                  actor: str = "") -> None:
+        """Привязывает учётную запись (роль requester) к пользователю CMDB."""
+        user = self.get(account_id)
+        if user is None:
+            raise NotFoundError("Учётная запись не найдена")
+        self.db.execute(
+            "UPDATE app_users SET user_id = ? WHERE id = ?",
+            (int(cmdb_user_id) if cmdb_user_id else None, int(account_id)),
+        )
+        self.events.add(EVENT_ROLE_CHANGED, actor=str(actor or "system"),
+                        target=str(user["login"]),
+                        details=f"пользователь CMDB: {cmdb_user_id}")
+
+    def list_cmdb_users(self) -> list[dict]:
+        """Пользователи CMDB для привязки к учётной записи заявителя."""
+        rows = self.db.query(
+            "SELECT user_id, login, fio, department FROM users"
+            " WHERE valid_to IS NULL ORDER BY fio, login"
+        )
+        return [dict(row) for row in rows]
 
     def set_active(self, user_id: int, active: bool, actor: str = "") -> None:
         """Включает или отключает учётную запись."""
