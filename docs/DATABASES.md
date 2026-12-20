@@ -344,3 +344,19 @@ psql -h db.local -U cmdb -d cmdb -c "SELECT max(version) FROM schema_version;"
 | Ошибка кодировки: `invalid byte sequence for encoding` | база создана не в UTF-8 или клиентская кодировка другая | создайте базу с `ENCODING 'UTF8'`; проверьте `client_encoding` (должен быть `UTF8`) |
 | Ошибка `permission denied for schema public` | у пользователя нет прав на схему | выполните `GRANT ALL ON SCHEMA public TO cmdb;` |
 | Ошибка SSL: `no pg_hba.conf entry ... SSL off` | сервер требует TLS | задайте `sslmode` (`require` или `verify-full`) в `config.json` |
+
+## 10. Драйверы в собранной программе
+
+- PostgreSQL: драйвер psycopg2 уже встроен в EXE.
+- Oracle: драйвер oracledb уже встроен в EXE.
+- MSSQL: нужен системный Microsoft ODBC Driver for SQL Server.
+
+Если драйвера не хватает, окно смены базы показывает, что установить.
+Пароль СУБД хранится по ссылке `env:CMDB_DB_PASSWORD` в `config.json`.
+
+## 11. Что проверить после настройки
+
+1. Нажмите «Проверить подключение».
+2. Сохраните настройки и перезапустите программу.
+3. Откройте разделы и проверьте данные.
+4. Выполните «Файл → Проверка согласованности».

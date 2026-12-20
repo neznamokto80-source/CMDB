@@ -1,44 +1,55 @@
 # CMDB на Linux
 
-CMDB можно запускать на Linux как desktop-приложение через PyQt5.
-Веб-версия, Windows-версия и Android-сканер при этом не меняются.
+## 1. Установка из системных пакетов (Astra Linux, закрытая сеть)
 
-## Способ 1. Astra Linux или закрытая сеть (системные пакеты)
+1. Установите пакеты дистрибутива: Python 3.10 или новее, PyQt5,
+   SQLite и, при необходимости, драйверы СУБД.
+2. Распакуйте архив программы в каталог, доступный пользователю, например
+   `/opt/cmdb` или `/home/user/cmdb`.
+3. Запустите `python3 main.py`.
+4. Создайте ярлык на рабочем столе вручную или скриптом установки.
 
-Установка без интернета и без pip, из пакетов Astra/Debian:
+В закрытой сети используйте системные пакеты, а не pip из интернета.
 
-```bash
-bash linux/install.sh --system
-```
-
-На Astra Linux 1.8.6 скрипт определяется автоматически по
-`/etc/astra_version`. Устанавливаются системные пакеты `python3-pyqt5`,
-`python3-cryptography`, `python3-openpyxl`, `python3-segno`,
-`python3-fastapi`, `python3-uvicorn` и библиотеки PyQt5.
-
-## Способ 2. Обычный Linux с интернетом (.venv и pip)
+## 2. Обычный Linux с интернетом (.venv и pip)
 
 ```bash
-bash linux/install.sh
+python3 -m venv .venv
+. .venv/bin/activate
+pip install -r requirements.txt
+python main.py
 ```
 
-Скрипт создаёт `.venv` в корне проекта и ставит зависимости из
-`requirements-linux.txt`.
-
-## Запуск
+Для веб-версии дополнительно:
 
 ```bash
-bash linux/run.sh
+pip install -r web/requirements.txt
+python -m uvicorn web.main:app --host 0.0.0.0 --port 8000
 ```
 
-Или выберите «CMDB» в меню приложений. Ярлык использует
-`linux/cmdb-launch.sh`, который сам выбирает `.venv` или системный
-Python 3.
+## 3. Запуск
 
-## Что недоступно на Linux
+- Программа: `python3 main.py`.
+- Веб-версия: `python -m uvicorn web.main:app --host 0.0.0.0 --port 8000`
+  с сертификатом из `data/certs`.
+- База данных: путь в `config.json`, обычно `data/cmdb.db`.
 
-- Служба Windows с автозапуском.
-- Запуск сервера на другом компьютере через WMI.
-- Автозапуск через реестр Windows.
-- Проверка вложений антивирусом Windows.
-- Сборка EXE.
+## 4. Что недоступно на Linux
+
+- Служба Windows и автозапуск через службу.
+- Удалённый запуск по WMI, PsExec и SSH из окна «Веб-сервер»
+  (можно использовать свою команду SSH, если настроены ключи).
+- Системное хранилище учётных данных Windows для пароля СУБД.
+- Установка из EXE.
+
+## 5. Внешние СУБД на Linux
+
+Драйверы устанавливаются через пакеты дистрибутива или pip:
+PostgreSQL (psycopg2), Oracle (oracledb), MSSQL (pyodbc + ODBC Driver).
+Пароль СУБД задаётся через переменную окружения `CMDB_DB_PASSWORD`.
+
+## 6. Что проверить после установки
+
+1. Программа запускается и открывает базу.
+2. Веб-версия отвечает на `/health`.
+3. Импорт и печать актов работают.
