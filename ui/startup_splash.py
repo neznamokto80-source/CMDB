@@ -22,10 +22,14 @@ class StartupSplash(QWidget):
 
     def __init__(self, title: str = "CMDB", parent=None):
         super().__init__(parent)
-        self.setWindowTitle(title)
+        # Окно-заставка без заголовка и без кнопки на панели задач:
+        # не мелькает отдельным окном «CMDB».
+        self.setWindowTitle("")
         self.setWindowFlags(
-            Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool
+            Qt.SplashScreen | Qt.FramelessWindowHint
+            | Qt.WindowStaysOnTopHint | Qt.WindowDoesNotAcceptFocus
         )
+        self.setAttribute(Qt.WA_ShowWithoutActivating, True)
         self.setAttribute(Qt.WA_DeleteOnClose, False)
         self.setFixedSize(430, 150)
         self.setStyleSheet(

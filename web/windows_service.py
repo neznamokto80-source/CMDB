@@ -51,9 +51,40 @@ def _service_command(host: str, port: int, cert: str = "",
     return [sys.executable, str(ROOT / "main.py"), *args]
 
 
+def _service_host_command() -> list[str]:
+    """Команда для службы Windows: сам EXE (или python main.py).
+
+    Служба не зависит от установленного Python и pywin32: её запускает
+    Windows напрямую из CMDB.exe, а внутри EXE уже есть всё нужное.
+    """
+    if getattr(sys, "frozen", False):
+        return [sys.executable, "--service-run"]
+    return [sys.executable, str(ROOT / "main.py"), "--service-run"]
+
+
+def _service_image_path() -> str:
+    """Строка ImagePath для диспетчера служб Windows."""
+    return subprocess.list2cmdline(_service_host_command())
+
+
+def _ensure_web_secret() -> None:
+    """Создаёт ключ подписи сеанса в config.json, если его ещё нет.
+
+    Без ключа веб-сервер под службой завершается с ошибкой, поэтому ключ
+    сохраняется до установки/запуска службы.
+    """
+    try:
+        from web.server import WebServerController
+
+        WebServerController(root=ROOT).secret_key()
+    except Exception:  # noqa: BLE001 - ошибку покажет запуск сервера
+        pass
+
+
 def save_service_settings(host: str, port: int, cert: str = "",
                           key: str = "") -> None:
     """Сохраняет команду запуска для службы Windows."""
+    _ensure_web_secret()
     STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
     LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
     STATE_FILE.write_text(
@@ -87,26 +118,54 @@ def component_status() -> dict:
     return {"ok": True, "message": ""}
 
 
+def _status_text(current: int) -> str:
+    """Текст состояния службы по коду Windows."""
+    import win32service
+
+    states = {
+        win32service.SERVICE_STOPPED: "остановлена",
+        win32service.SERVICE_START_PENDING: "запускается",
+        win32service.SERVICE_STOP_PENDING: "останавливается",
+        win32service.SERVICE_RUNNING: "работает",
+        win32service.SERVICE_PAUSED: "приостановлена",
+    }
+    return states.get(current, "состояние " + str(current))
+
+
 def service_status() -> dict:
-    """Проверяет, установлена ли служба: установлена ли и запущена ли."""
+    """Проверяет, установлена ли служба и запущена ли она."""
     check = component_status()
     if not check.get("ok"):
         return {"installed": False, "state": "", "message": check["message"],
                 "hint": check.get("hint", "")}
     try:
+        import pywintypes
         import win32service
-        import win32serviceutil
-        status = win32serviceutil.QueryServiceStatus(SERVICE_NAME)
+
+        scm = win32service.OpenSCManager(
+            None, None, win32service.SC_MANAGER_CONNECT
+        )
+        try:
+            try:
+                handle = win32service.OpenService(
+                    scm, SERVICE_NAME, win32service.SERVICE_QUERY_STATUS
+                )
+            except pywintypes.error as exc:
+                if getattr(exc, "winerror", None) == 1060:
+                    return {"installed": False, "state": "",
+                            "message": "Служба Windows ещё не установлена."}
+                raise
+            try:
+                status = win32service.QueryServiceStatus(handle)
+            finally:
+                win32service.CloseServiceHandle(handle)
+        finally:
+            win32service.CloseServiceHandle(scm)
         current = int(status[1])
-        states = {
-            win32service.SERVICE_STOPPED: "остановлена",
-            win32service.SERVICE_START_PENDING: "запускается",
-            win32service.SERVICE_STOP_PENDING: "останавливается",
-            win32service.SERVICE_RUNNING: "работает",
-        }
-        state = states.get(current, "состояние " + str(current))
-        return {"installed": True, "state": "running" if current ==
-                win32service.SERVICE_RUNNING else "stopped",
+        state = _status_text(current)
+        return {"installed": True,
+                "state": "running" if current == win32service.SERVICE_RUNNING
+                else "stopped",
                 "message": f"Служба {SERVICE_NAME}: {state}."}
     except Exception as exc:  # noqa: BLE001 - служба может быть не установлена
         text = str(exc)
@@ -260,115 +319,254 @@ def _run_script(*arguments: str) -> dict:
     return _result_from_output(answer.returncode, text)
 
 
+def _native_install() -> dict:
+    """Создаёт или обновляет службу напрямую через SCM (без PythonService)."""
+    import pywintypes
+    import win32service
+
+    image = _service_image_path()
+    scm = win32service.OpenSCManager(
+        None, None, win32service.SC_MANAGER_ALL_ACCESS
+    )
+    try:
+        handle = None
+        try:
+            handle = win32service.OpenService(
+                scm, SERVICE_NAME, win32service.SERVICE_ALL_ACCESS
+            )
+        except pywintypes.error as exc:
+            if getattr(exc, "winerror", None) != 1060:
+                raise
+        if handle is not None:
+            try:
+                win32service.ChangeServiceConfig(
+                    handle,
+                    win32service.SERVICE_WIN32_OWN_PROCESS,
+                    win32service.SERVICE_AUTO_START,
+                    win32service.SERVICE_ERROR_NORMAL,
+                    image, None, 0, None, None, None,
+                    SERVICE_DISPLAY_NAME,
+                )
+                try:
+                    win32service.ChangeServiceConfig2(
+                        handle, win32service.SERVICE_CONFIG_DESCRIPTION,
+                        SERVICE_DESCRIPTION,
+                    )
+                except Exception:  # noqa: BLE001 - описание не обязательно
+                    pass
+            finally:
+                win32service.CloseServiceHandle(handle)
+            return {
+                "ok": True,
+                "message": f"Служба {SERVICE_NAME} обновлена: {image}",
+            }
+        handle = win32service.CreateService(
+            scm,
+            SERVICE_NAME,
+            SERVICE_DISPLAY_NAME,
+            win32service.SERVICE_ALL_ACCESS,
+            win32service.SERVICE_WIN32_OWN_PROCESS,
+            win32service.SERVICE_AUTO_START,
+            win32service.SERVICE_ERROR_NORMAL,
+            image, None, 0, None, None, None,
+        )
+        try:
+            try:
+                win32service.ChangeServiceConfig2(
+                    handle, win32service.SERVICE_CONFIG_DESCRIPTION,
+                    SERVICE_DESCRIPTION,
+                )
+            except Exception:  # noqa: BLE001 - описание не обязательно
+                pass
+        finally:
+            win32service.CloseServiceHandle(handle)
+        return {
+            "ok": True,
+            "message": f"Служба {SERVICE_NAME} установлена: {image}",
+        }
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False,
+                "message": f"Не удалось установить службу {SERVICE_NAME}: {exc}"}
+    finally:
+        win32service.CloseServiceHandle(scm)
+
+
+def _native_start() -> dict:
+    """Запускает службу и ждёт состояние «работает»."""
+    import time
+
+    import pywintypes
+    import win32service
+
+    scm = win32service.OpenSCManager(
+        None, None, win32service.SC_MANAGER_CONNECT
+    )
+    try:
+        try:
+            handle = win32service.OpenService(
+                scm, SERVICE_NAME,
+                win32service.SERVICE_START | win32service.SERVICE_QUERY_STATUS,
+            )
+        except pywintypes.error as exc:
+            if getattr(exc, "winerror", None) == 1060:
+                return {"ok": False,
+                        "message": f"Служба {SERVICE_NAME} не установлена. "
+                                   "Сначала нажмите «Установить службу»."}
+            raise
+        try:
+            current = int(win32service.QueryServiceStatus(handle)[1])
+            if current != win32service.SERVICE_RUNNING:
+                try:
+                    win32service.StartService(handle, None)
+                except pywintypes.error as exc:
+                    # 1056 — служба уже запущена.
+                    if getattr(exc, "winerror", None) != 1056:
+                        raise
+                deadline = time.time() + 20
+                while time.time() < deadline:
+                    current = int(win32service.QueryServiceStatus(handle)[1])
+                    if current == win32service.SERVICE_RUNNING:
+                        break
+                    time.sleep(0.3)
+            if current != win32service.SERVICE_RUNNING:
+                return {
+                    "ok": False,
+                    "message": f"Служба {SERVICE_NAME} не запустилась за 20 с "
+                               f"({_status_text(current)}). "
+                               "Проверьте logs\\web_service.log.",
+                }
+        finally:
+            win32service.CloseServiceHandle(handle)
+        return {"ok": True, "message": f"Служба {SERVICE_NAME} запущена."}
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False,
+                "message": f"Не удалось запустить службу {SERVICE_NAME}: {exc}"}
+    finally:
+        win32service.CloseServiceHandle(scm)
+
+
+def _native_stop() -> dict:
+    """Останавливает службу и ждёт состояние «остановлена»."""
+    import time
+
+    import pywintypes
+    import win32service
+
+    scm = win32service.OpenSCManager(
+        None, None, win32service.SC_MANAGER_CONNECT
+    )
+    try:
+        try:
+            handle = win32service.OpenService(
+                scm, SERVICE_NAME,
+                win32service.SERVICE_STOP | win32service.SERVICE_QUERY_STATUS,
+            )
+        except pywintypes.error as exc:
+            if getattr(exc, "winerror", None) == 1060:
+                return {"ok": False,
+                        "message": f"Служба {SERVICE_NAME} не установлена."}
+            raise
+        try:
+            current = int(win32service.QueryServiceStatus(handle)[1])
+            if current != win32service.SERVICE_STOPPED:
+                try:
+                    win32service.ControlService(
+                        handle, win32service.SERVICE_CONTROL_STOP
+                    )
+                except pywintypes.error as exc:
+                    # 1062 — служба уже остановлена.
+                    if getattr(exc, "winerror", None) != 1062:
+                        raise
+                deadline = time.time() + 20
+                while time.time() < deadline:
+                    current = int(win32service.QueryServiceStatus(handle)[1])
+                    if current == win32service.SERVICE_STOPPED:
+                        break
+                    time.sleep(0.3)
+            if current != win32service.SERVICE_STOPPED:
+                return {
+                    "ok": False,
+                    "message": f"Служба {SERVICE_NAME} не остановилась за 20 с "
+                               f"({_status_text(current)}).",
+                }
+        finally:
+            win32service.CloseServiceHandle(handle)
+        return {"ok": True, "message": f"Служба {SERVICE_NAME} остановлена."}
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False,
+                "message": f"Не удалось остановить службу {SERVICE_NAME}: {exc}"}
+    finally:
+        win32service.CloseServiceHandle(scm)
+
+
+def _native_remove() -> dict:
+    """Останавливает и удаляет службу из SCM."""
+    import time
+
+    import pywintypes
+    import win32service
+
+    stop_result = _native_stop()
+    if not stop_result.get("ok") and "не установлена" not in str(
+        stop_result.get("message") or ""
+    ):
+        return stop_result
+    scm = win32service.OpenSCManager(
+        None, None, win32service.SC_MANAGER_CONNECT
+    )
+    try:
+        try:
+            handle = win32service.OpenService(
+                scm, SERVICE_NAME, win32service.SERVICE_ALL_ACCESS
+            )
+        except pywintypes.error as exc:
+            if getattr(exc, "winerror", None) == 1060:
+                return {"ok": True,
+                        "message": f"Служба {SERVICE_NAME} уже удалена."}
+            raise
+        try:
+            win32service.DeleteService(handle)
+        except pywintypes.error as exc:
+            if getattr(exc, "winerror", None) != 1072:
+                raise
+        finally:
+            win32service.CloseServiceHandle(handle)
+        # Ждём, пока служба исчезнет из SCM.
+        deadline = time.time() + 10
+        while time.time() < deadline:
+            try:
+                test = win32service.OpenService(
+                    scm, SERVICE_NAME, win32service.SERVICE_QUERY_STATUS
+                )
+            except pywintypes.error as exc:
+                if getattr(exc, "winerror", None) == 1060:
+                    break
+                raise
+            win32service.CloseServiceHandle(test)
+            time.sleep(0.3)
+        return {"ok": True, "message": f"Служба {SERVICE_NAME} удалена."}
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False,
+                "message": f"Не удалось удалить службу {SERVICE_NAME}: {exc}"}
+    finally:
+        win32service.CloseServiceHandle(scm)
+
+
 def _run_elevated_action(arguments: list[str]) -> tuple[int, str]:
     """Выполняет команду службы в процессе с правами администратора."""
-    import contextlib
-    import io
-
     actions = [str(item).lower() for item in arguments]
-    if "install" in actions or "start" in actions:
-        _configure_service_environment()
-    buffer = io.StringIO()
-    code = 0
-    with contextlib.redirect_stdout(buffer), contextlib.redirect_stderr(buffer):
-        try:
-            old_argv = sys.argv
-            sys.argv = [sys.argv[0], *arguments]
-            try:
-                win32serviceutil.HandleCommandLine(CmdbWebService)
-            finally:
-                sys.argv = old_argv
-        except SystemExit as exc:
-            value = exc.code
-            code = value if isinstance(value, int) else (0 if value is None else 1)
-        except Exception:  # noqa: BLE001
-            traceback.print_exc()
-            code = 1
-        if "install" in actions:
-            _configure_service_environment()
-    return code, buffer.getvalue()
-
-
-def _pywin32_dirs() -> list[str]:
-    """Каталоги pywin32 и site-packages для окружения службы."""
-    dirs: list[str] = []
-
-    def add(path) -> None:
-        text = str(path or "").strip()
-        if text and Path(text).is_dir() and text not in dirs:
-            dirs.append(text)
-
-    for name in ("servicemanager", "win32service", "win32serviceutil",
-                 "win32con", "win32event", "pywintypes"):
-        try:
-            module = __import__(name)
-        except ImportError:
-            continue
-        file_name = getattr(module, "__file__", None)
-        if not file_name:
-            continue
-        folder = Path(file_name).resolve().parent
-        add(str(folder))
-        # Пакет win32: рядом лежат lib и Pythonwin.
-        if folder.name.lower() == "win32":
-            add(str(folder.parent))
-            add(str(folder / "lib"))
-            add(str(folder.parent / "Pythonwin"))
-    try:
-        import site
-
-        for folder in list(site.getsitepackages()) + [site.getusersitepackages()]:
-            add(str(folder))
-            add(str(Path(folder) / "win32"))
-            add(str(Path(folder) / "win32" / "lib"))
-            add(str(Path(folder) / "pywin32_system32"))
-    except Exception:  # noqa: BLE001 - без site пути не обязательны
-        pass
-    try:
-        import pywintypes
-
-        dll = getattr(pywintypes, "__file__", "")
-        if dll:
-            add(str(Path(dll).resolve().parent))
-    except ImportError:
-        pass
-    return dirs
-
-
-def _configure_service_environment() -> None:
-    """Добавляет pywin32 и site-packages в окружение службы.
-
-    Служба работает от LocalSystem и не видит пользовательский каталог
-    site-packages, где обычно установлен pywin32. Без PYTHONPATH
-    PythonService.exe не находит servicemanager и служба не запускается
-    (ошибка 1053).
-    """
-    if os.name != "nt":
-        return
-    dirs = _pywin32_dirs()
-    if not dirs:
-        return
-    pythonpath = ";".join(dirs)
-    path_value = os.environ.get("PATH") or ""
-    extra = ";".join(item for item in dirs if item not in path_value)
-    if extra:
-        path_value = (path_value + ";" + extra).strip(";")
-    try:
-        import winreg
-
-        access = winreg.KEY_SET_VALUE
-        with winreg.OpenKey(
-            winreg.HKEY_LOCAL_MACHINE,
-            "SYSTEM\\CurrentControlSet\\Services\\" + SERVICE_NAME,
-            0, access,
-        ) as key:
-            winreg.SetValueEx(
-                key, "Environment", 0, winreg.REG_MULTI_SZ,
-                [f"PYTHONPATH={pythonpath}", f"PATH={path_value}"],
-            )
-    except OSError as exc:
-        # Без прав администратора установка службы уже сообщит об ошибке.
-        print(f"Не удалось задать окружение службы: {exc}", file=sys.stderr)
+    if "install" in actions:
+        result = _native_install()
+    elif "start" in actions:
+        result = _native_start()
+    elif "stop" in actions:
+        result = _native_stop()
+    elif "remove" in actions:
+        result = _native_remove()
+    else:
+        result = {"ok": False,
+                  "message": "Неизвестная команда службы: " + " ".join(arguments)}
+    return (0 if result.get("ok") else 1), str(result.get("message") or "")
 
 
 def install_service(host: str, port: int, cert: str = "",
@@ -379,10 +577,8 @@ def install_service(host: str, port: int, cert: str = "",
         return {"ok": False,
                 "message": check["message"] + "\n" + check.get("hint", "")}
     save_service_settings(host, port, cert, key)
-    result = _run_script("--startup", "auto", "install")
+    result = _run_script("install")
     if result.get("ok"):
-        if _is_admin():
-            _configure_service_environment()
         status = service_status()
         if not status.get("installed"):
             return {"ok": False,
@@ -400,13 +596,7 @@ def start_service() -> dict:
     if not check.get("ok"):
         return {"ok": False,
                 "message": check["message"] + "\n" + check.get("hint", "")}
-    # Повторно задаём окружение: служба могла быть установлена старой версией.
-    if _is_admin():
-        _configure_service_environment()
-    result = _run_script("start")
-    if result.get("ok"):
-        result["message"] = f"Служба {SERVICE_NAME} запущена."
-    return result
+    return _run_script("start")
 
 
 def stop_service() -> dict:
@@ -414,10 +604,7 @@ def stop_service() -> dict:
     if not check.get("ok"):
         return {"ok": False,
                 "message": check["message"] + "\n" + check.get("hint", "")}
-    result = _run_script("stop")
-    if result.get("ok"):
-        result["message"] = f"Служба {SERVICE_NAME} остановлена."
-    return result
+    return _run_script("stop")
 
 
 def remove_service() -> dict:
@@ -425,10 +612,7 @@ def remove_service() -> dict:
     if not check.get("ok"):
         return {"ok": False,
                 "message": check["message"] + "\n" + check.get("hint", "")}
-    result = _run_script("remove")
-    if result.get("ok"):
-        result["message"] = f"Служба {SERVICE_NAME} удалена."
-    return result
+    return _run_script("remove")
 
 try:  # pywin32 нужен только для работы самой службы
     import servicemanager
@@ -564,16 +748,30 @@ def cli(argv: list[str] | None = None) -> int:
         print("Не установлен pywin32: python -m pip install pywin32",
               file=sys.stderr)
         return 2
+    code, text = _run_elevated_action(arguments)
+    if text:
+        print(text)
+    return code
+
+
+def run_service_host() -> int:
+    """Запускает службу в этом процессе: вызывается SCM для `--service-run`.
+
+    CMDB.exe сам сообщает диспетчеру служб о запуске и остановке. Рабочий
+    Python и установленный pywin32 на компьютере не нужны: всё внутри EXE.
+    """
+    if CmdbWebService is None:
+        return 2
     try:
-        old_argv = sys.argv
-        sys.argv = [sys.argv[0], *arguments]
+        servicemanager.Initialize()
+        servicemanager.PrepareToHostSingle(CmdbWebService)
+        servicemanager.StartServiceCtrlDispatcher()
+    except Exception as exc:  # noqa: BLE001 - причина важна в журнале
         try:
-            win32serviceutil.HandleCommandLine(CmdbWebService)
-        finally:
-            sys.argv = old_argv
-    except SystemExit as exc:
-        value = exc.code
-        return value if isinstance(value, int) else (0 if value is None else 1)
+            CmdbWebService._write_log(f"Ошибка запуска службы: {exc}")
+        except Exception:  # noqa: BLE001
+            pass
+        return 1
     return 0
 
 
@@ -585,4 +783,5 @@ __all__ = [
     "SERVICE_NAME", "SERVICE_DISPLAY_NAME", "component_status",
     "service_status", "install_service", "start_service", "stop_service",
     "remove_service", "save_service_settings", "CmdbWebService", "cli",
+    "run_service_host",
 ]
