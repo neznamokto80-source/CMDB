@@ -14,6 +14,8 @@ from PyQt5.QtWidgets import (
     QWidget,
 )
 
+from ui.design import tokens
+
 
 class StartupSplash(QWidget):
     """Небольшое окно со строкой состояния запуска."""
@@ -27,13 +29,14 @@ class StartupSplash(QWidget):
         self.setAttribute(Qt.WA_DeleteOnClose, False)
         self.setFixedSize(430, 150)
         self.setStyleSheet(
-            "QWidget { background-color: #1b2430; }"
-            "QLabel#startup_title { color: #22c1e8; font-size: 24px; "
-            "font-weight: 700; letter-spacing: 1px; }"
-            "QLabel#startup_status { color: #dbe4ee; font-size: 13px; }"
-            "QProgressBar { background-color: #2b3a4d; border: none; "
-            "border-radius: 5px; height: 10px; }"
-            "QProgressBar::chunk { background-color: #22c1e8; "
+            "QWidget { background-color: " + tokens.DARK_COLORS["bg"] + "; }"
+            "QLabel#startup_title { color: " + tokens.DARK_COLORS["accent"] + "; "
+            "font-size: 24px; font-weight: 700; letter-spacing: 1px; }"
+            "QLabel#startup_status { color: " + tokens.DARK_COLORS["text"] + "; "
+            "font-size: 13px; }"
+            "QProgressBar { background-color: " + tokens.DARK_COLORS["surface_2"] + "; "
+            "border: none; border-radius: 5px; height: 10px; }"
+            "QProgressBar::chunk { background-color: " + tokens.DARK_COLORS["accent"] + "; "
             "border-radius: 5px; }"
         )
         layout = QVBoxLayout(self)

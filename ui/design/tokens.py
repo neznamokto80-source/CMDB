@@ -412,8 +412,10 @@ RADIUS: dict[str, int] = {
     "xl": 12,
 }
 
-FONT_FAMILY = "Segoe UI"
-FONT_MONO = "Consolas"
+import sys
+
+FONT_FAMILY = "Segoe UI" if sys.platform == "win32" else "DejaVu Sans"
+FONT_MONO = "Consolas" if sys.platform == "win32" else "monospace"
 FONT_SIZE: dict[str, int] = {
     "caption": 11,
     "small": 12,

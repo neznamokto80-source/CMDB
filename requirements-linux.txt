@@ -1,0 +1,22 @@
+# Зависимости CMDB для Linux (рабочий стол)
+PyQt5>=5.15
+
+# Экспорт в Excel
+openpyxl>=3.1
+
+# Шифрование резервных копий
+cryptography>=41
+
+# Внешние СУБД (необязательно)
+psycopg2-binary>=2.9
+oracledb>=2.0
+
+# QR-код
+segno>=1.5
+
+# Веб-версия
+-r web/requirements.txt
+
+# Тесты (необязательно)
+pytest>=7.0
+pytest-qt>=4.2
