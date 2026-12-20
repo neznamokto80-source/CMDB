@@ -56,7 +56,7 @@ from typing import Callable
 
 logger = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 31
+SCHEMA_VERSION = 32
 
 
 def current_version(conn: sqlite3.Connection) -> int:
@@ -1736,6 +1736,19 @@ def _migrate_v31(conn: sqlite3.Connection) -> None:
     logger.info("Миграция v31: описания правил SLA")
 
 
+
+def _migrate_v32(conn: sqlite3.Connection) -> None:
+    """Мягкое удаление лицензий."""
+    if _table_exists(conn, "licenses"):
+        columns = _columns(conn, "licenses")
+        if "deleted" not in columns:
+            conn.execute(
+                "ALTER TABLE licenses ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0"
+            )
+    logger.info("Миграция v32: поле deleted в licenses")
+
+
+
 MIGRATIONS: dict[int, str | Callable[[sqlite3.Connection], None]] = {
     2: _migrate_v2,
     3: _SCHEMA_V3_STATUSES,
@@ -1767,6 +1780,7 @@ MIGRATIONS: dict[int, str | Callable[[sqlite3.Connection], None]] = {
     29: _migrate_v29,
     30: _migrate_v30,
     31: _migrate_v31,
+    32: _migrate_v32,
 }
 
 

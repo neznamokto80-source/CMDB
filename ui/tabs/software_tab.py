@@ -150,6 +150,8 @@ class SoftwareTab(QWidget):
         self.unassign_button.clicked.connect(self.unassign_device)
         self.remove_button = make_button("Удалить лицензию", "danger", parent=self)
         self.remove_button.clicked.connect(self.remove_license)
+        self.licenses_button = make_button("Лицензии", "secondary", parent=self)
+        self.licenses_button.clicked.connect(self.open_licenses)
         for button in (
             self.add_software_button, self.edit_software_button,
             self.remove_software_button,
@@ -294,6 +296,7 @@ class SoftwareTab(QWidget):
             self.remove_software_button, self.add_license_button,
             self.edit_license_button, self.assign_button,
             self.unassign_button, self.remove_button,
+            self.licenses_button,
         ):
             button.setEnabled(editable)
         self.table.setColumnHidden(
@@ -348,6 +351,19 @@ class SoftwareTab(QWidget):
             self.edit_license()
         else:
             self.edit_software()
+
+    def open_licenses(self) -> None:
+        """Открывает окно лицензий выбранной программы."""
+        item = self._selected_item()
+        if item is None:
+            QMessageBox.information(self, "Программы", "Выберите строку.")
+            return
+        from ui.dialogs.software_dialog import ProgramLicensesDialog
+
+        ProgramLicensesDialog(
+            self.services, int(item["software_id"]), self
+        ).exec_()
+        self.refresh()
 
     def add_license(self) -> None:
         """Добавляет лицензию в отдельном окне."""

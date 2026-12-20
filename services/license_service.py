@@ -149,8 +149,10 @@ class LicenseService:
         )
         params: tuple = ()
         if software_id is not None:
-            sql += " WHERE l.software_id = ?"
+            sql += " WHERE l.software_id = ? AND l.deleted = 0"
             params = (int(software_id),)
+        else:
+            sql += " WHERE l.deleted = 0"
         sql += " ORDER BY s.name, l.valid_until"
         result = []
         for row in self.db.query(sql, params):
@@ -207,7 +209,8 @@ class LicenseService:
     ) -> bool:
         """Меняет лицензию в новом окне."""
         if self.db.query_one(
-            "SELECT 1 FROM licenses WHERE license_id = ?", (int(license_id),)
+            "SELECT 1 FROM licenses WHERE license_id = ? AND deleted = 0",
+            (int(license_id),),
         ) is None:
             raise NotFoundError("Лицензия не найдена")
         if self.db.query_one(
@@ -228,13 +231,23 @@ class LicenseService:
         return True
 
     def remove_license(self, license_id: int) -> None:
-        """Удаляет лицензию вместе с привязками к устройствам."""
+        """Мягко удаляет лицензию, если нет активных привязок."""
         if self.db.query_one(
-            "SELECT 1 FROM licenses WHERE license_id = ?", (int(license_id),)
+            "SELECT 1 FROM licenses WHERE license_id = ? AND deleted = 0",
+            (int(license_id),),
         ) is None:
             raise NotFoundError("Лицензия не найдена")
+        used = int(self.db.scalar(
+            "SELECT COUNT(*) FROM license_devices WHERE license_id = ?",
+            (int(license_id),), default=0,
+        ))
+        if used:
+            raise ConflictError(
+                "Сначала освободите места: лицензия привязана к устройствам"
+            )
         self.db.execute(
-            "DELETE FROM licenses WHERE license_id = ?", (int(license_id),)
+            "UPDATE licenses SET deleted = 1 WHERE license_id = ?",
+            (int(license_id),),
         )
 
     # ------------------------------------------------------------------ #
@@ -269,7 +282,8 @@ class LicenseService:
                user: str | None = None) -> int:
         """Ставит лицензию на устройство."""
         license_row = self.db.query_one(
-            "SELECT seats FROM licenses WHERE license_id = ?", (int(license_id),)
+            "SELECT seats FROM licenses WHERE license_id = ? AND deleted = 0",
+            (int(license_id),),
         )
         if license_row is None:
             raise NotFoundError("Лицензия не найдена")

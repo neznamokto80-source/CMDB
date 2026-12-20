@@ -13,12 +13,18 @@ from PyQt5.QtWidgets import (
     QDialog,
     QDialogButtonBox,
     QFormLayout,
+    QHBoxLayout,
+    QInputDialog,
     QLabel,
     QLineEdit,
     QMessageBox,
+    QPushButton,
     QSpinBox,
+    QTableWidget,
+    QTableWidgetItem,
     QVBoxLayout,
 )
+from PyQt5.QtCore import Qt
 
 from services.license_service import KINDS
 from ui.dialogs.changes_dialog import (
@@ -78,6 +84,11 @@ class SoftwareDialog(QDialog):
         form.addRow("Вид", self.kind_combo)
         form.addRow("Примечание", self.notes_edit)
         layout.addLayout(form)
+        self.licenses_button = QPushButton("Лицензии", self)
+        self.licenses_button.setObjectName("secondary")
+        self.licenses_button.setEnabled(self.item is not None)
+        self.licenses_button.clicked.connect(self.open_licenses)
+        layout.addWidget(self.licenses_button)
         self._initial_values = snapshot(self._review_fields())
 
         buttons = QDialogButtonBox(
@@ -126,6 +137,15 @@ class SoftwareDialog(QDialog):
             QMessageBox.warning(self, "Программа не сохранена", str(exc))
             return
         QDialog.accept(self)
+
+    def open_licenses(self) -> None:
+        if self.item is None:
+            return
+        from ui.dialogs.software_dialog import ProgramLicensesDialog
+
+        ProgramLicensesDialog(
+            self.services, int(self.item["software_id"]), self
+        ).exec_()
 
 
 class LicenseDialog(QDialog):
@@ -332,3 +352,183 @@ class DeviceAssignDialog(QDialog):
 
 
 __all__ = ["SoftwareDialog", "LicenseDialog", "DeviceAssignDialog"]
+
+
+def _mask_key(value) -> str:
+    """Маскирует ключ лицензии, оставляя только последние символы."""
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    if len(text) <= 4:
+        return "•" * len(text)
+    return "•" * (len(text) - 4) + text[-4:]
+
+
+class ProgramLicensesDialog(QDialog):
+    """Список лицензий одной программы и действия с ними."""
+
+    COLUMNS = (
+        ("license_key", "Ключ"),
+        ("seats", "Мест всего"),
+        ("used", "Занято"),
+        ("valid_until", "Срок действия"),
+        ("is_active", "Активна"),
+        ("notes", "Примечание"),
+    )
+
+    def __init__(self, services, software_id: int, parent=None):
+        super().__init__(parent)
+        self.services = services
+        self.software_id = int(software_id)
+        program = None
+        for item in services.licenses.software():
+            if int(item["software_id"]) == self.software_id:
+                program = item
+                break
+        name = str((program or {}).get("name") or "")
+        self.setWindowTitle(f"Лицензии: {name}" if name else "Лицензии")
+        self.resize(760, 420)
+        self._build_ui()
+        self.refresh()
+
+    def _build_ui(self) -> None:
+        root = QVBoxLayout(self)
+        root.setContentsMargins(16, 16, 16, 16)
+        root.setSpacing(10)
+
+        from PyQt5.QtWidgets import QAbstractItemView
+
+        self.table = QTableWidget(0, len(self.COLUMNS), self)
+        self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.table.setAlternatingRowColors(True)
+        self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.table.setSelectionMode(QAbstractItemView.SingleSelection)
+        self.table.verticalHeader().setVisible(False)
+        self.table.horizontalHeader().setStretchLastSection(True)
+        self.table.setHorizontalHeaderLabels([label for _key, label in self.COLUMNS])
+        root.addWidget(self.table, 1)
+
+        buttons = QHBoxLayout()
+        self.add_button = QPushButton("Добавить")
+        self.add_button.setObjectName("primary")
+        self.add_button.clicked.connect(self.add_license)
+        self.edit_button = QPushButton("Изменить")
+        self.edit_button.setObjectName("secondary")
+        self.edit_button.clicked.connect(self.edit_license)
+        self.remove_button = QPushButton("Удалить")
+        self.remove_button.setObjectName("danger")
+        self.remove_button.clicked.connect(self.remove_license)
+        self.assign_button = QPushButton("Привязать устройство")
+        self.assign_button.setObjectName("secondary")
+        self.assign_button.clicked.connect(self.assign_device)
+        self.unassign_button = QPushButton("Освободить устройство")
+        self.unassign_button.setObjectName("secondary")
+        self.unassign_button.clicked.connect(self.unassign_device)
+        close_button = QPushButton("Закрыть")
+        close_button.setObjectName("secondary")
+        close_button.clicked.connect(self.accept)
+        for button in (
+            self.add_button, self.edit_button, self.remove_button,
+            self.assign_button, self.unassign_button, close_button,
+        ):
+            buttons.addWidget(button)
+        root.addLayout(buttons)
+
+    def refresh(self) -> None:
+        items = [
+            item for item in self.services.licenses.licenses(self.software_id)
+        ]
+        self.items = items
+        self.table.setRowCount(len(items))
+        for row, item in enumerate(items):
+            values = {
+                "license_key": _mask_key(item.get("license_key")),
+                "seats": item.get("seats"),
+                "used": item.get("used"),
+                "valid_until": item.get("valid_until") or "",
+                "is_active": "да" if item.get("is_active") else "нет",
+                "notes": item.get("notes") or "",
+            }
+            for column, (name, _label) in enumerate(self.COLUMNS):
+                self.table.setItem(
+                    row, column, QTableWidgetItem(str(values.get(name) or ""))
+                )
+            if row == 0:
+                pass
+        from ui.tablefit import fit_columns
+
+        fit_columns(self.table)
+
+    def _selected(self) -> dict | None:
+        row = self.table.currentRow()
+        if row < 0 or row >= len(getattr(self, "items", [])):
+            return None
+        return self.items[row]
+
+    def add_license(self) -> None:
+        if LicenseDialog(
+            self.services, None, software_id=self.software_id, parent=self
+        ).exec_() == LicenseDialog.Accepted:
+            self.refresh()
+
+    def edit_license(self) -> None:
+        item = self._selected()
+        if item is None:
+            QMessageBox.information(self, "Лицензии", "Выберите лицензию.")
+            return
+        if LicenseDialog(self.services, item, parent=self).exec_() == LicenseDialog.Accepted:
+            self.refresh()
+
+    def remove_license(self) -> None:
+        item = self._selected()
+        if item is None:
+            QMessageBox.information(self, "Лицензии", "Выберите лицензию.")
+            return
+        if QMessageBox.question(
+            self, "Удаление лицензии", "Удалить выбранную лицензию?"
+        ) != QMessageBox.Yes:
+            return
+        try:
+            self.services.licenses.remove_license(int(item["license_id"]))
+        except CmdbError as exc:
+            QMessageBox.warning(self, "Не удалось удалить", str(exc))
+            return
+        self.refresh()
+
+    def assign_device(self) -> None:
+        item = self._selected()
+        if item is None:
+            QMessageBox.information(self, "Лицензии", "Выберите лицензию.")
+            return
+        if DeviceAssignDialog(
+            self.services, int(item["license_id"]), self
+        ).exec_() == DeviceAssignDialog.Accepted:
+            self.refresh()
+
+    def unassign_device(self) -> None:
+        item = self._selected()
+        if item is None:
+            QMessageBox.information(self, "Лицензии", "Выберите лицензию.")
+            return
+        devices = self.services.licenses.devices(int(item["license_id"]))
+        if not devices:
+            QMessageBox.information(self, "Лицензии", "Нет привязанных устройств.")
+            return
+        if len(devices) == 1:
+            device = devices[0]
+        else:
+            labels = [
+                f"{d['device_type']}: {d['inventory_no']}" for d in devices
+            ]
+            choice, ok = QInputDialog.getItem(
+                self, "Освободить устройство", "Устройство:", labels, 0, False
+            )
+            if not ok:
+                return
+            device = devices[labels.index(choice)]
+        try:
+            self.services.licenses.unassign(int(device["license_device_id"]))
+        except CmdbError as exc:
+            QMessageBox.warning(self, "Не удалось снять", str(exc))
+            return
+        self.refresh()

@@ -441,6 +441,7 @@ TABLES: dict[str, tuple[str, dict[str, str]]] = {
             "purchase_date": "Дата покупки",
             "notes": "Примечание",
             "is_active": "1 — лицензия учитывается",
+            "deleted": "1 — лицензия удалена и скрыта",
             "created_at": "Когда добавлено (UTC)",
             "created_by": "Кто добавил",
         },

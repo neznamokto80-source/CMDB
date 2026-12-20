@@ -28,8 +28,8 @@ def test_tables_exist(database):
     assert "act_sequence" in tables
 
 
-def test_schema_version_31(database):
-    assert database.schema_version() == 31
+def test_schema_version_32(database):
+    assert database.schema_version() == 32
 
 
 def test_act_number_format(services):
