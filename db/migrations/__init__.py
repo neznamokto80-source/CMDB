@@ -56,7 +56,7 @@ from typing import Callable
 
 logger = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 32
+SCHEMA_VERSION = 33
 
 
 def current_version(conn: sqlite3.Connection) -> int:
@@ -1749,6 +1749,30 @@ def _migrate_v32(conn: sqlite3.Connection) -> None:
 
 
 
+
+def _migrate_v33(conn: sqlite3.Connection) -> None:
+    """Шаблоны портала заявителя: сброс пароля, неработоспособность, картридж."""
+    if _table_exists(conn, "service_catalog_items"):
+        conn.execute(
+            "INSERT OR IGNORE INTO service_catalog_items"
+            " (code, name, category, description, priority,"
+            "  auto_escalate_to_incident, active) VALUES"
+            " ('password-reset','Сброс пароля','Доступ',"
+            "  'Сброс или восстановление пароля учётной записи','medium',0,1),"
+            " ('hardware-failure','Неработоспособность техники','Инциденты',"
+            "  'Техника или программа не работает','high',1,1),"
+            " ('cartridge-replacement','Замена картриджа','Расходные материалы',"
+            "  'Замена картриджа в принтере','medium',0,1)"
+        )
+    if _table_exists(conn, "tickets_data"):
+        columns = _columns(conn, "tickets_data")
+        if "cartridge_id" not in columns:
+            conn.execute("ALTER TABLE tickets_data ADD COLUMN cartridge_id INTEGER")
+    logger.info("Миграция v33: шаблоны портала и привязка картриджа")
+
+
+
+
 MIGRATIONS: dict[int, str | Callable[[sqlite3.Connection], None]] = {
     2: _migrate_v2,
     3: _SCHEMA_V3_STATUSES,
@@ -1781,6 +1805,7 @@ MIGRATIONS: dict[int, str | Callable[[sqlite3.Connection], None]] = {
     30: _migrate_v30,
     31: _migrate_v31,
     32: _migrate_v32,
+    33: _migrate_v33,
 }
 
 

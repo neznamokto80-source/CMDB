@@ -71,7 +71,7 @@ CHANGE_EXTRA = {"new": ("approval",), "in_progress": ("approval",),
 TICKET_COLUMNS = (
     "ticket_id", "ticket_number", "ticket_type", "title", "description",
     "status", "priority", "requester_user_id", "assignment_group_id",
-    "assignee_app_user_id", "parent_ticket_id", "sla_due_at",
+    "cartridge_id", "assignee_app_user_id", "parent_ticket_id", "sla_due_at",
     "sla_paused_at", "resolution_summary", "change_risk", "rollback_plan",
     "created_by",
 )
@@ -453,6 +453,7 @@ class ITSMService:
         *,
         requester_user_id: int | None = None,
         assignment_group_id: int | None = None,
+        cartridge_id: int | None = None,
         priority: str = "medium",
         status: str = "new",
         assignee_app_user_id: int | None = None,
@@ -477,12 +478,13 @@ class ITSMService:
             "INSERT INTO tickets_data"
             " (ticket_id, ticket_number, ticket_type, title, description,"
             "  status, priority, requester_user_id, assignment_group_id,"
-            "  assignee_app_user_id, parent_ticket_id, sla_due_at,"
+            "  cartridge_id, assignee_app_user_id, parent_ticket_id, sla_due_at,"
             "  sla_paused_at, resolution_summary, change_risk, rollback_plan,"
             "  created_by, valid_from, valid_to)"
-            " VALUES (0,?,?,?,?,?,?,?,?,?,?,?,NULL,'',?,?,?,?,NULL)",
+            " VALUES (0,?,?,?,?,?,?,?,?,?,?,?,?,NULL,'',?,?,?,?,NULL)",
             (ticket_number, ticket_type, text_title, str(description or ""),
              status, priority, requester_user_id, assignment_group_id,
+             cartridge_id,
              assignee_app_user_id, parent_ticket_id,
              self.calculate_due(ticket_type, priority, _parse(created)),
              str(change_risk or ""), str(rollback_plan or ""),
@@ -1306,6 +1308,7 @@ class ITSMService:
     def create_from_catalog(
         self, item, login: str, description: str = "",
         title: str = "", devices: list | None = None,
+        cartridge_id: int | None = None,
     ) -> dict:
         """Заявка с портала: всегда HD; при шаблоне — сразу INC в той же транзакции."""
         author = str(login or self.user)
@@ -1337,6 +1340,7 @@ class ITSMService:
                 str(description or ""),
                 requester_user_id=user_id,
                 assignment_group_id=template.get("assignment_group_id"),
+                cartridge_id=cartridge_id,
                 priority=str(template.get("priority") or "medium"),
                 devices=devices or [],
                 author=author, moment=moment,
@@ -1348,6 +1352,7 @@ class ITSMService:
                     str(description or ""),
                     requester_user_id=user_id,
                     assignment_group_id=template.get("assignment_group_id"),
+                    cartridge_id=cartridge_id,
                     priority="high",
                     parent_ticket_id=int(hd["ticket_id"]),
                     devices=devices or [],

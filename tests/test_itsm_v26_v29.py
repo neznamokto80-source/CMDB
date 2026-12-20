@@ -71,8 +71,8 @@ def _admin(client: TestClient) -> None:
         assert response.status_code == 303
 
 
-def test_schema_version_32(services):
-    assert services.database.schema_version() == 32
+def test_schema_version_33(services):
+    assert services.database.schema_version() == 33
     assert services.database.query("SELECT COUNT(*) FROM tickets")[0][0] == 0
     assert services.database.query("SELECT COUNT(*) FROM sla_rules")[0][0] > 0
 
@@ -413,3 +413,63 @@ def test_portal_web_pages(client, services):
     assert client.get("/portal/new").status_code == 200
     page = client.get("/portal/tickets")
     assert page.status_code == 200
+
+
+def test_portal_three_templates_and_multidevice(client, services):
+    _requester(client, services)
+    services.computers.create({"inventory_no": "PC-1"})
+    services.computers.create({"inventory_no": "PC-2"})
+    catalog = client.get("/api/portal/catalog").json()["items"]
+    names = {item["name"] for item in catalog}
+    assert "Сброс пароля" in names
+    assert "Неработоспособность техники" in names
+    assert "Замена картриджа" in names
+    item = next(x for x in catalog if x["name"] == "Сброс пароля")
+    created = client.post("/api/portal/requests", json={
+        "item_id": int(item["item_id"]),
+        "description": "Сбросьте пароль",
+        "devices": ["PC-1", "PC-2"],
+    })
+    assert created.status_code == 201, created.text
+    number = created.json()["interaction"]["ticket_number"]
+    devices = services.itsm.list_devices(number)
+    assert {d["inventory_no"] for d in devices} == {"PC-1", "PC-2"}
+
+
+def test_portal_cartridge_auto_and_choice(client, services):
+    _requester(client, services)
+    services.printers.create({"inventory_no": "PR-1", "model": "HP LaserJet"})
+    # один совместимый картридж
+    services.database.execute(
+        "INSERT OR IGNORE INTO cartridges(model, deleted) VALUES('CF283A', 0)"
+    )
+    car = services.database.query_one(
+        "SELECT cartridge_id FROM cartridges WHERE model='CF283A'"
+    )
+    dev = services.database.query_one(
+        "SELECT device_id FROM devices WHERE inventory_no='PR-1' AND valid_to IS NULL"
+    )
+    services.database.execute(
+        "INSERT OR IGNORE INTO printer_cartridges(device_id, cartridge_id) VALUES(?, ?)",
+        (int(dev["device_id"]), int(car["cartridge_id"])),
+    )
+    user = services.database.query_one(
+        "SELECT user_id FROM users WHERE login='user1' AND valid_to IS NULL"
+    )
+    services.database.execute(
+        "INSERT INTO user_equipment_data(user_id, device_id, valid_from, valid_to, created_by) "
+        "VALUES(?, ?, datetime('now'), NULL, 'setup')",
+        (int(user["user_id"]), int(dev["device_id"])),
+    )
+    catalog = client.get("/api/portal/catalog").json()["items"]
+    item = next(x for x in catalog if x["name"] == "Замена картриджа")
+    # автоподстановка
+    created = client.post("/api/portal/requests", json={
+        "item_id": int(item["item_id"]),
+        "description": "Нужен картридж",
+        "devices": ["PR-1"],
+        "printer_device": str(dev["device_id"]),
+    })
+    assert created.status_code == 201, created.text
+    ticket = services.itsm.get_ticket(created.json()["interaction"]["ticket_number"])
+    assert int(ticket.get("cartridge_id") or 0) == int(car["cartridge_id"])

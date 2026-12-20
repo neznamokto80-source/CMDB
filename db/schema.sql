@@ -808,6 +808,7 @@ CREATE TABLE IF NOT EXISTS tickets_data (
     priority            TEXT NOT NULL DEFAULT 'medium',
     requester_user_id   INTEGER,
     assignment_group_id INTEGER,
+    cartridge_id        INTEGER,
     assignee_app_user_id INTEGER,
     parent_ticket_id    INTEGER,
     sla_due_at          TEXT,

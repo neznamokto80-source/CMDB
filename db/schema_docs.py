@@ -551,6 +551,7 @@ TABLES: dict[str, tuple[str, dict[str, str]]] = {
             "priority": "Приоритет",
             "requester_user_id": "Заявитель: users_data.user_id",
             "assignment_group_id": "Группа: assignment_groups.group_id",
+            "cartridge_id": "Картридж: cartridges.cartridge_id",
             "assignee_app_user_id": "Исполнитель: app_users.id",
             "parent_ticket_id": "Родительский тикет: tickets_data.ticket_id",
             "sla_due_at": "Срок решения по SLA (UTC)",

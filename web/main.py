@@ -5506,11 +5506,15 @@ def create_app(path: str | None = None,
             return _login_redirect()
         itsm = services_for(request, account).itsm
         items = itsm.catalog_items()
+        wanted = {"password-reset", "hardware-failure", "cartridge-replacement"}
+        cards_items = [item for item in items if str(item.get("code")) in wanted]
+        if not cards_items:
+            cards_items = items
         tiles = "".join(
             f"<a class='card' href='/portal/new?item={int(item['item_id'])}'>"
             f"<b>{esc(item['name'])}</b><br><span class='muted'>"
             f"{esc(item.get('category') or '')} — {esc(item.get('description') or '')}</span></a>"
-            for item in items
+            for item in cards_items
         ) or "<p class='muted'>Активных шаблонов нет.</p>"
         body = (
             card("Подать заявку", tiles)
@@ -5531,28 +5535,62 @@ def create_app(path: str | None = None,
             return _page(request, account, "Подать заявку",
                          card("Подать заявку", "<p class='muted'>Шаблонов нет.</p>"),
                          "/portal")
+        wanted = {"password-reset", "hardware-failure", "cartridge-replacement"}
+        preferred = [t for t in templates if str(t.get("code")) in wanted]
+        if preferred and not item:
+            item = int(preferred[0]["item_id"])
         current = next((t for t in templates if int(t["item_id"]) == int(item or 0)),
                        templates[0])
         devices = itsm.requester_devices(str(account["login"]))
-        device_options = "<option value=''>— без техники —</option>" + "".join(
-            f"<option value='{int(dev['device_id'])}'>"
-            f"{esc(dev['inventory_no'] or '')} {esc(dev.get('name') or '')} "
-            f"({esc(dev.get('source') or '')})</option>"
-            for dev in devices
+        is_cartridge = (
+            str(current.get("code")) == "cartridge-replacement"
+            or "картридж" in str(current.get("name") or "").lower()
         )
+        device_checks = "".join(
+            f"<label class='checkbox'><input type='checkbox' name='devices' "
+            f"value='{int(dev['device_id'])}'> "
+            f"{esc(dev.get('inventory_no') or '')} {esc(dev.get('name') or '')} "
+            f"({esc(dev.get('source') or '')})</label>"
+            for dev in devices
+        ) or "<p class='muted'>Закреплённой техники нет.</p>"
         template_options = "".join(
             f"<option value='{int(t['item_id'])}'"
             f"{' selected' if int(t['item_id']) == int(current['item_id']) else ''}>"
             f"{esc(t['name'])}</option>"
             for t in templates
         )
+        printer_options = "<option value=''>— выберите принтер —</option>" + "".join(
+            f"<option value='{int(dev['device_id'])}'>"
+            f"{esc(dev.get('inventory_no') or '')} {esc(dev.get('name') or '')}</option>"
+            for dev in devices if str(dev.get("device_type") or "") == "printer"
+        )
+        maintenance = services_for(request, account).maintenance
+        cartridge_options = "<option value=''>— автоподстановка —</option>"
+        for cartridge in maintenance.cartridges():
+            cartridge_options += (
+                f"<option value='{int(cartridge['cartridge_id'])}'>"
+                f"{esc(cartridge['model'])}</option>"
+            )
+        extra = ""
+        if is_cartridge:
+            extra = (
+                "<label>Принтер</label>"
+                f"<select name='printer_device'>{printer_options}</select>"
+                "<label>Картридж</label>"
+                f"<select name='cartridge_id'>{cartridge_options}</select>"
+                "<p class='muted'>Если для принтера подходит один картридж, "
+                "он подставится автоматически.</p>"
+            )
         body = card(
             "Подать заявку",
             "<form method='post' action='/portal/tickets' enctype='multipart/form-data'>"
+            f"<input type='hidden' name='item_id' value='{int(current['item_id'])}'>"
             f"<label>Шаблон</label><select name='item_id'>{template_options}</select>"
-            f"<label>Техника</label><select name='device'>{device_options}</select>"
+            f"<label>Тема</label><input name='title' value='{esc(current.get('name') or '')}'>"
+            f"<label>Техника</label><div class='checkbox-list'>{device_checks}</div>"
+            + extra +
             "<label>Что случилось</label>"
-            "<textarea name='description' rows='4' required></textarea>"
+            f"<textarea name='description' rows='4' required>{esc(current.get('description') or '')}</textarea>"
             "<label>Вложение</label><input type='file' name='file'>"
             "<div class='actions'><button class='btn btn-primary'>Отправить</button></div>"
             "</form>",
@@ -5567,14 +5605,36 @@ def create_app(path: str | None = None,
         form = await request.form()
         login = str(account["login"])
         item_text = str(form.get("item_id") or "").strip()
+        devices = [str(x).strip() for x in form.getlist("devices") if str(x).strip()]
         device_text = str(form.get("device") or "").strip()
+        if device_text and device_text not in devices:
+            devices.append(device_text)
+        printer_text = str(form.get("printer_device") or "").strip()
+        if printer_text and printer_text not in devices:
+            devices.append(printer_text)
+        cartridge_text = str(form.get("cartridge_id") or "").strip()
+        cartridge_id = int(cartridge_text) if cartridge_text.isdigit() else None
+        # Автоподстановка картриджа для принтера.
+        if cartridge_id is None and printer_text:
+            maintenance = services_for(request, account).maintenance
+            devices_map = {str(d["device_id"]): d for d in services_for(request, account).itsm.requester_devices(login)}
+            printer_no = str(devices_map.get(printer_text, {}).get("inventory_no") or "").strip()
+            if printer_no:
+                models = maintenance.cartridge_models("printer", printer_no)
+                if len(models) == 1:
+                    for cartridge in maintenance.cartridges():
+                        if str(cartridge.get("model")) == str(models[0]):
+                            cartridge_id = int(cartridge["cartridge_id"])
+                            break
         upload = form.get("file")
         try:
             created = services_for(request, account).itsm.create_from_catalog(
                 int(item_text) if item_text.isdigit() else item_text,
                 login,
                 description=str(form.get("description") or ""),
-                devices=[device_text] if device_text else [],
+                title=str(form.get("title") or ""),
+                devices=devices,
+                cartridge_id=cartridge_id,
             )
         except CmdbError as exc:
             return RedirectResponse("/portal/new?error=" + quote(str(exc)), status_code=303)
@@ -5760,6 +5820,22 @@ def create_app(path: str | None = None,
             devices = [item.strip() for item in devices.split(",") if item.strip()]
         if not devices and data.get("device"):
             devices = [str(data["device"])]
+        printer_text = str(data.get("printer_device") or data.get("printer") or "").strip()
+        if printer_text and printer_text not in devices:
+            devices.append(printer_text)
+        cartridge_text = str(data.get("cartridge_id") or data.get("cartridge") or "").strip()
+        cartridge_id = int(cartridge_text) if cartridge_text.isdigit() else None
+        if cartridge_id is None and printer_text:
+            maintenance = services_for(request, account).maintenance
+            dev_map = {str(d["device_id"]): d for d in services_for(request, account).itsm.requester_devices(str(account["login"]))}
+            printer_no = str(dev_map.get(printer_text, {}).get("inventory_no") or "").strip()
+            if printer_no:
+                models = maintenance.cartridge_models("printer", printer_no)
+                if len(models) == 1:
+                    for cartridge in maintenance.cartridges():
+                        if str(cartridge.get("model")) == str(models[0]):
+                            cartridge_id = int(cartridge["cartridge_id"])
+                            break
         try:
             created = services_for(request, account).itsm.create_from_catalog(
                 data.get("item_id") or data.get("item") or data.get("template") or "request",
@@ -5767,6 +5843,7 @@ def create_app(path: str | None = None,
                 description=str(data.get("description") or ""),
                 title=str(data.get("title") or ""),
                 devices=devices,
+                cartridge_id=cartridge_id,
             )
         except CmdbError as exc:
             return _api_error(exc)
