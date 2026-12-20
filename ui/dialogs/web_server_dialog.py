@@ -62,15 +62,12 @@ class WebServerDialog(QDialog):
         self.services = services
         self.controller = WebServerController(db_path=services.database.path)
         self._web_section = self._load_web_section()
-        # Кэш состояния службы: опрос службы Windows — отдельный процесс
-        # и занимает заметное время, поэтому не повторяем его на каждой
-        # вкладке и не чаще раза в минуту.
-        self._service_cache: dict | None = None
-        self._service_cache_at = 0.0
         self.setWindowTitle("Веб-сервер")
         self.resize(680, 680)
         self._build_ui()
-        self.refresh_state()
+        # Состояние проверяется только по кнопке «Обновить состояние»:
+        # автоматические проверки при открытии и переключении вкладок
+        # вызывали заметные задержки.
 
     def _load_web_section(self) -> dict:
         """Раздел web из config.json: адрес, порт, HTTPS, public_url."""
@@ -135,7 +132,9 @@ class WebServerDialog(QDialog):
         local_buttons.addWidget(self.https_button)
         local_buttons.addStretch(1)
         local_form.addRow(local_buttons)
-        self.local_status = QLabel("Состояние: проверяю…")
+        self.local_status = QLabel(
+            "Состояние: не проверено — нажмите «Обновить состояние»"
+        )
         self.local_status.setWordWrap(True)
         local_form.addRow("Состояние", self.local_status)
         self.local_diag = QLabel("")
@@ -158,7 +157,7 @@ class WebServerDialog(QDialog):
         self.phone_url_edit.setCursorPosition(0)
         self.phone_url_edit.setToolTip("Ссылка на веб-версию для телефона")
         phone_text.addWidget(self.phone_url_edit)
-        self.phone_status = QLabel("Состояние: сервер выключен")
+        self.phone_status = QLabel("Состояние: не проверено")
         self.phone_status.setWordWrap(True)
         phone_text.addWidget(self.phone_status)
         phone_hint = QLabel(
@@ -211,7 +210,9 @@ class WebServerDialog(QDialog):
             service_buttons.addWidget(button)
         service_buttons.addStretch(1)
         service_layout.addLayout(service_buttons)
-        self.service_status = QLabel("Служба: проверяю…")
+        self.service_status = QLabel(
+            "Служба: не проверено — нажмите «Обновить состояние»"
+        )
         self.service_status.setWordWrap(True)
         service_layout.addWidget(self.service_status)
         self.tabs.addTab(service_box, "Через службу на этом компьютере")
@@ -280,14 +281,13 @@ class WebServerDialog(QDialog):
         self.remote_status.setWordWrap(True)
         remote_form.addRow("Состояние", self.remote_status)
         self.tabs.addTab(remote, "На другом компьютере")
-        self.tabs.currentChanged.connect(self._on_tab_changed)
         layout.addWidget(self.tabs)
 
         layout.addStretch(1)
         refresh_row = QHBoxLayout()
         self.refresh_button = QPushButton("Обновить состояние")
         self.refresh_button.setObjectName("secondary")
-        self.refresh_button.clicked.connect(lambda: self.refresh_state(force=True))
+        self.refresh_button.clicked.connect(self.refresh_state)
         refresh_row.addWidget(self.refresh_button)
         refresh_row.addStretch(1)
         layout.addLayout(refresh_row)
@@ -341,39 +341,8 @@ class WebServerDialog(QDialog):
         else:
             QMessageBox.warning(self, "Веб-сервер", text)
 
-    def _on_tab_changed(self, index: int) -> None:
-        """Переключение вкладки обновляет только её данные (без тормозов)."""
-        if index == 0:
-            # Эта вкладка локальная: быстрая проверка порта и QR.
-            self._update_local_status()
-            self._update_phone_qr()
-        elif index == 1:
-            self._update_service_status()
-        # Вкладка «На другом компьютере» проверяется только по кнопке.
-
-    def _update_local_status(self) -> None:
-        """Короткая проверка сервера на этом компьютере."""
-        status = self.controller.local_status()
-        detail = (f"{status['url']} ({status['detail']})"
-                  if status["running"] else status["detail"])
-        self.local_status.setText(
-            f"Состояние: {'работает' if status['running'] else 'не отвечает'} — {detail}"
-        )
-        self.stop_button.setEnabled(status["running"])
-        self.open_button.setEnabled(status["running"])
-        if status["running"]:
-            self.phone_status.setText(
-                "Состояние: сервер работает — откройте ссылку с телефона"
-            )
-        else:
-            self.phone_status.setText(
-                "Состояние: сервер выключен — QR-код показан по настройкам"
-            )
-
-    def refresh_state(self, force: bool = False) -> None:
-        """Показывает полное состояние сервера (по кнопке или после действия)."""
-        if force:
-            self._service_cache = None
+    def refresh_state(self) -> None:
+        """Проверяет состояние сервера только по кнопке или после действия."""
         status = self.controller.local_status()
         detail = (f"{status['url']} ({status['detail']})"
                   if status["running"] else status["detail"])
@@ -418,12 +387,7 @@ class WebServerDialog(QDialog):
 
     def _update_service_status(self) -> None:
         """Показывает состояние службы Windows и доступность кнопок."""
-        import time as _time
-        now = _time.monotonic()
-        if self._service_cache is None or now - self._service_cache_at > 60.0:
-            self._service_cache = service_status()
-            self._service_cache_at = now
-        status = self._service_cache
+        status = service_status()
         text = str(status.get("message") or "")
         hint = str(status.get("hint") or "")
         if hint:
@@ -446,8 +410,6 @@ class WebServerDialog(QDialog):
             QMessageBox.information(
                 self, "Служба Windows", str(result.get("message") or "Готово")
             )
-        # После действия состояние службы изменилось: сбрасываем кэш.
-        self._service_cache = None
         self._update_service_status()
 
     def install_service(self) -> None:

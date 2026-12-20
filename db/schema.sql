@@ -772,8 +772,11 @@ CREATE TABLE IF NOT EXISTS sla_rules (
     response_minutes   INTEGER NOT NULL,
     resolution_minutes INTEGER NOT NULL,
     active             INTEGER NOT NULL DEFAULT 1,
+    description        TEXT NOT NULL DEFAULT '',
     UNIQUE (ticket_type, priority)
 );
+-- Стартовая запись без нового поля description: старые БД ещё не имеют
+-- этой колонки, её добавляет миграция v31 вместе с описаниями.
 INSERT OR IGNORE INTO sla_rules
     (ticket_type, priority, response_minutes, resolution_minutes, active) VALUES
     ('incident',    'critical', 240, 240,  1),

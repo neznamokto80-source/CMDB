@@ -56,7 +56,7 @@ from typing import Callable
 
 logger = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 30
+SCHEMA_VERSION = 31
 
 
 def current_version(conn: sqlite3.Connection) -> int:
@@ -1681,6 +1681,61 @@ def _migrate_v30(conn: sqlite3.Connection) -> None:
     logger.info("Миграция v30: таблицы актов приёма-передачи")
 
 
+SLA_DEFAULT_DESCRIPTIONS: dict[tuple[str, str], str] = {
+    ("incident", "critical"):
+        "Критический инцидент: полная недоступность сервиса или массовый "
+        "сбой; реакция и решение 4 ч.",
+    ("incident", "high"):
+        "Высокий инцидент: важный сервис сильно нарушен; реакция 4 ч, "
+        "решение 8 ч.",
+    ("incident", "medium"):
+        "Средний инцидент: сбой у одного пользователя или некритичной "
+        "функции; реакция 8 ч, решение 24 ч.",
+    ("incident", "low"):
+        "Низкий инцидент: неудобство без потери работы; реакция 24 ч, "
+        "решение 48 ч.",
+    ("interaction", "critical"):
+        "Критическое обращение: срочная заявка с остановкой работы; "
+        "реакция 2 ч, решение 8 ч.",
+    ("interaction", "high"):
+        "Высокое обращение: срочная заявка; реакция 2 ч, решение 8 ч.",
+    ("interaction", "medium"):
+        "Обычное обращение: плановая заявка или вопрос; реакция 2 ч, "
+        "решение 8 ч.",
+    ("interaction", "low"):
+        "Низкое обращение: несрочный запрос; реакция 4 ч, решение 8 ч.",
+    ("change", "critical"):
+        "Критическое изменение: аварийные работы с максимальным риском; "
+        "согласование 4 ч, решение 72 ч.",
+    ("change", "high"):
+        "Высокое изменение: работы с высоким риском; согласование 4 ч, "
+        "решение 72 ч.",
+    ("change", "medium"):
+        "Среднее изменение: плановые работы; согласование 4 ч, решение 72 ч.",
+    ("change", "low"):
+        "Низкое изменение: безопасные работы; согласование 8 ч, решение 72 ч.",
+}
+
+
+def _migrate_v31(conn: sqlite3.Connection) -> None:
+    """Описания правил SLA для каждого типа и приоритета."""
+    if _table_exists(conn, "sla_rules"):
+        columns = _columns(conn, "sla_rules")
+        if "description" not in columns:
+            conn.execute(
+                "ALTER TABLE sla_rules ADD COLUMN description TEXT NOT NULL"
+                " DEFAULT ''"
+            )
+        for (ticket_type, priority), text in SLA_DEFAULT_DESCRIPTIONS.items():
+            conn.execute(
+                "UPDATE sla_rules SET description = ?"
+                " WHERE ticket_type = ? AND priority = ?"
+                " AND (description IS NULL OR description = '')",
+                (text, ticket_type, priority),
+            )
+    logger.info("Миграция v31: описания правил SLA")
+
+
 MIGRATIONS: dict[int, str | Callable[[sqlite3.Connection], None]] = {
     2: _migrate_v2,
     3: _SCHEMA_V3_STATUSES,
@@ -1711,6 +1766,7 @@ MIGRATIONS: dict[int, str | Callable[[sqlite3.Connection], None]] = {
     28: _migrate_v28,
     29: _migrate_v29,
     30: _migrate_v30,
+    31: _migrate_v31,
 }
 
 

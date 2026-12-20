@@ -120,7 +120,7 @@ valid_to > valid_from)` и частичные UNIQUE-индексы «одна �
 | Таблица | Назначение |
 | --- | --- |
 | `audit_log` | журнал действий: кто, когда, что; `details` — JSON «было/стало»; `device_id` — ID техники для фильтра |
-| `schema_version` | применённые версии схемы (сейчас 30) |
+| `schema_version` | применённые версии схемы (сейчас 31) |
 | `schema_docs` | описания таблиц, колонок и представлений на русском |
 | `entity_types` | типы сущностей |
 
@@ -160,7 +160,8 @@ valid_to > valid_from)` и частичные UNIQUE-индексы «одна �
 * `departments`, `locations` — иерархические деревья подразделений и локаций
   (старые плоские значения перенесены с сохранением ID, `parent_id = NULL`).
 * `assignment_groups`, `assignment_group_members` — рабочие группы и состав.
-* `sla_rules` — нормативы реакции и решения по типу и приоритету.
+* `sla_rules` — нормативы реакции и решения по типу и приоритету и
+  текстовое описание правила (`description`).
 * `ticket_counters`, `tickets_data` + VIEW `tickets`, `ticket_devices_data` +
   VIEW `ticket_devices`, `ticket_activities` — заявки HD, инциденты INC,
   изменения CHG (SCD2), связанные КЕ, ход работ с признаком `is_public`;

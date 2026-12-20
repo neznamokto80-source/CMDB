@@ -526,6 +526,7 @@ TABLES: dict[str, tuple[str, dict[str, str]]] = {
             "response_minutes": "Норматив реакции, минут",
             "resolution_minutes": "Норматив решения, минут",
             "active": "1 — правило действует",
+            "description": "Описание правила SLA для этого типа и приоритета",
         },
     ),
     "ticket_counters": (

@@ -5392,13 +5392,15 @@ def create_app(path: str | None = None,
         rule_rows = [
             [esc(item["ticket_type"]), esc(item["priority"]),
              esc(item["response_minutes"]), esc(item["resolution_minutes"]),
-             "да" if int(item.get("active") or 0) else "нет"]
+             "да" if int(item.get("active") or 0) else "нет",
+             esc(item.get("description") or "")]
             for item in rules
         ]
         sla_card = card(
             "Правила SLA",
             render_table(Table(
-                ["Тип", "Приоритет", "Реакция, мин", "Решение, мин", "Действует"],
+                ["Тип", "Приоритет", "Реакция, мин", "Решение, мин",
+                 "Действует", "Описание"],
                 rule_rows,
             ))
             + "<form method='post' action='/itsm/sla' class='grid'>"
@@ -5411,6 +5413,7 @@ def create_app(path: str | None = None,
             "<input name='response_minutes' type='number' value='240'></div>"
             "<div><label>Решение, мин</label>"
             "<input name='resolution_minutes' type='number' value='1440'></div>"
+            "<div><label>Описание</label><input name='description'></div>"
             "<div><button class='btn btn-primary'>Сохранить правило</button></div></form>",
         )
         body = create_group + "".join(blocks) + sla_card
@@ -5488,6 +5491,7 @@ def create_app(path: str | None = None,
                 int(form.get("response_minutes") or 0),
                 int(form.get("resolution_minutes") or 0),
                 bool(form.get("active", "1")),
+                description=str(form.get("description") or ""),
             )
         except (CmdbError, ValueError) as exc:
             return RedirectResponse("/itsm/groups?error=" + quote(str(exc)), status_code=303)

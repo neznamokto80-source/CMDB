@@ -257,7 +257,8 @@ class ITSMService:
 
     def save_sla_rule(self, ticket_type: str, priority: str,
                       response_minutes: int, resolution_minutes: int,
-                      active: bool = True, rule_id: int | None = None) -> int:
+                      active: bool = True, rule_id: int | None = None,
+                      description: str = "") -> int:
         if ticket_type not in TICKET_TYPES:
             raise ValidationError("ticket_type", "Неизвестный тип тикета")
         if priority not in PRIORITY_LABELS:
@@ -266,43 +267,49 @@ class ITSMService:
         resolution = int(resolution_minutes)
         if response < 0 or resolution <= 0:
             raise ValidationError("sla", "Нормативы SLA должны быть положительными")
+        text = str(description or "").strip()
         with self.db.transaction() as conn:
             if rule_id is not None:
                 conn.execute(
                     "UPDATE sla_rules SET ticket_type = ?, priority = ?,"
-                    " response_minutes = ?, resolution_minutes = ?, active = ?"
+                    " response_minutes = ?, resolution_minutes = ?, active = ?,"
+                    " description = CASE WHEN ? <> '' THEN ? ELSE description END"
                     " WHERE rule_id = ?",
                     (ticket_type, priority, response, resolution,
-                     1 if active else 0, int(rule_id)),
+                     1 if active else 0, text, text, int(rule_id)),
                 )
                 target = int(rule_id)
             else:
                 row = conn.execute(
-                    "SELECT rule_id FROM sla_rules"
+                    "SELECT rule_id, description FROM sla_rules"
                     " WHERE ticket_type = ? AND priority = ?",
                     (ticket_type, priority),
                 ).fetchone()
                 if row is not None:
+                    keep = text or str(row["description"] or "")
                     conn.execute(
                         "UPDATE sla_rules SET response_minutes = ?,"
-                        " resolution_minutes = ?, active = ? WHERE rule_id = ?",
-                        (response, resolution, 1 if active else 0,
+                        " resolution_minutes = ?, active = ?, description = ?"
+                        " WHERE rule_id = ?",
+                        (response, resolution, 1 if active else 0, keep,
                          int(row["rule_id"])),
                     )
                     target = int(row["rule_id"])
                 else:
                     cursor = conn.execute(
                         "INSERT INTO sla_rules(ticket_type, priority,"
-                        " response_minutes, resolution_minutes, active)"
-                        " VALUES (?,?,?,?,?)",
+                        " response_minutes, resolution_minutes, active,"
+                        " description) VALUES (?,?,?,?,?,?)",
                         (ticket_type, priority, response, resolution,
-                         1 if active else 0),
+                         1 if active else 0, text),
                     )
                     target = int(cursor.lastrowid)
             AuditRepository.write(
                 conn, "sla_rules", f"{ticket_type}:{priority}", "UPDATE",
                 now_utc(), self.user,
-                {"response_minutes": response, "resolution_minutes": resolution},
+                {"response_minutes": response,
+                 "resolution_minutes": resolution,
+                 "description": text},
             )
         return target
 

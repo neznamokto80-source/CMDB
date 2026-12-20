@@ -72,7 +72,7 @@ def _admin(client: TestClient) -> None:
 
 
 def test_schema_version_29(services):
-    assert services.database.schema_version() == 29
+    assert services.database.schema_version() == 31
     assert services.database.query("SELECT COUNT(*) FROM tickets")[0][0] == 0
     assert services.database.query("SELECT COUNT(*) FROM sla_rules")[0][0] > 0
 
@@ -167,6 +167,19 @@ def test_org_api_tree(client, services):
 # --------------------------------------------------------------------- #
 #  Этап 3. ITSM
 # --------------------------------------------------------------------- #
+def test_sla_rules_have_descriptions(services):
+    rules = services.itsm.list_sla_rules()
+    assert len(rules) == 12
+    assert all(str(item.get("description") or "").strip() for item in rules)
+    services.itsm.save_sla_rule("incident", "medium", 480, 1440, True,
+                                description="Новое описание")
+    saved = services.database.query_one(
+        "SELECT description FROM sla_rules"
+        " WHERE ticket_type = 'incident' AND priority = 'medium'"
+    )
+    assert saved["description"] == "Новое описание"
+
+
 def test_sla_pause_and_resume(services):
     itsm = services.itsm
     ticket = itsm.create_ticket("incident", "Нет сети", priority="critical",
