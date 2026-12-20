@@ -38,9 +38,9 @@ def database_path(path: str | Path | None = None) -> Path:
     try:
         return load_config().db_path
     except Exception:  # noqa: BLE001 - без конфига берём путь по умолчанию
-        from utils.paths import app_dir
+        from utils.paths import data_dir
 
-        return app_dir() / DEFAULT_RELATIVE_PATH
+        return data_dir() / DEFAULT_RELATIVE_PATH
 
 
 def open_database(path: str | Path | None = None) -> Database:

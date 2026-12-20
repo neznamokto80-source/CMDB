@@ -33,7 +33,7 @@ from utils.logging import (
     log_file_path,
     setup_logging,
 )
-from utils.paths import app_dir
+from utils.paths import app_dir, data_dir, has_legacy_data, has_profile_data, migrate_legacy_data, user_data_dir
 from utils.db_warning import take_warning
 from utils.startup import ask_move_plaintext_password, open_log, prepare_database
 
@@ -271,6 +271,39 @@ def main(argv: list[str] | None = None) -> int:
     if args.serve_web:
         return serve_web(args)
 
+    # Однократный перенос данных из папки программы в профиль пользователя.
+    try:
+        from PyQt5.QtWidgets import QApplication, QMessageBox
+        _old_root = app_dir()
+        _new_root = user_data_dir()
+        if not has_profile_data(_new_root) and has_legacy_data(_old_root):
+            _app = QApplication.instance() or QApplication(sys.argv[:1])
+            _box = QMessageBox()
+            _box.setWindowTitle("Найдены данные старой версии")
+            _box.setText(
+                "Найдены данные старой версии в папке программы.\n"
+                f"Путь: {_old_root}\n\nПеренести их в профиль пользователя?"
+            )
+            _box.setStandardButtons(QMessageBox.Yes | QMessageBox.No)
+            _yes = _box.button(QMessageBox.Yes)
+            _no = _box.button(QMessageBox.No)
+            if _yes is not None:
+                _yes.setText("Перенести в профиль")
+            if _no is not None:
+                _no.setText("Не переносить, начать с чистой базы")
+            if _box.exec_() == QMessageBox.Yes:
+                migrate_legacy_data(_old_root, _new_root)
+        elif has_profile_data(_new_root) and has_legacy_data(_old_root):
+            _app = QApplication.instance() or QApplication(sys.argv[:1])
+            QMessageBox.warning(
+                None,
+                "Старые файлы не используются",
+                "Старые файлы в папке программы не используются.\n"
+                f"Путь: {_old_root}"
+            )
+    except Exception as exc:  # noqa: BLE001 - диалог не должен ломать старт
+        print(f"Миграция данных: {exc}", file=sys.stderr)
+
     # Конфиг читаем до логирования: из него берётся каталог журналов.
     try:
         config = load_config()
@@ -340,6 +373,36 @@ def main(argv: list[str] | None = None) -> int:
 
         # Открытый пароль БД в config.json: предупредить и предложить перенос.
         ask_move_plaintext_password(config)
+
+        # Пароль внешней СУБД: если password_ref не расшифровался, спросить один раз.
+        if config.db_is_external and not str(config.db_settings.get("password") or "").strip():
+            from PyQt5.QtWidgets import QInputDialog, QLineEdit, QMessageBox
+            from db.external import connect_external
+            from utils import secrets_store
+
+            text, ok = QInputDialog.getText(
+                None, "Введите пароль СУБД", "Пароль:", QLineEdit.Password
+            )
+            if not ok or not str(text or "").strip():
+                logger.warning("Пароль СУБД не введён, запуск остановлен")
+                return 1
+            password = str(text)
+            settings = dict(config.db_settings)
+            settings["password"] = password
+            try:
+                conn = connect_external(config.db_engine, settings, config.timeout)
+                conn.close()
+            except Exception as exc:  # noqa: BLE001
+                logger.exception("Не удалось подключиться к СУБД")
+                QMessageBox.critical(None, "Ошибка подключения", str(exc))
+                return 1
+            try:
+                ref = secrets_store.store_password(password)
+                config.set("database", "password_ref", ref)
+                config.set("database", "password", "")
+                config.save()
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Не удалось сохранить пароль: %s", exc)
 
         # Права папок: база, программа, конфиг и ключ копий.
         key_setting = str(config.value("security", "backup_key_file", "") or "")

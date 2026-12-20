@@ -15,7 +15,8 @@ from PyQt5.QtCore import QUrl
 from PyQt5.QtGui import QDesktopServices
 from PyQt5.QtWidgets import QFileDialog, QMessageBox
 
-from db.connection import Database, ensure_database, file_state, verify_schema
+from db.connection import (Database, ensure_database, file_state, verify_schema,
+                           app_version_newer, stored_app_version)
 from utils import secrets_store
 from utils.config import AppConfig
 from utils.errors import DatabaseError
@@ -142,6 +143,23 @@ def prepare_database(cfg: AppConfig, parent=None) -> Database | None:
     # При ошибке можно открыть меню выбора БД и настроек подключения.
     while cfg.db_is_external:
         try:
+            from db.external import connect_external
+            from gui.version import APP_VERSION
+            _conn = connect_external(cfg.db_engine, cfg.db_settings, cfg.timeout)
+            _stored = stored_app_version(_conn)
+            _conn.close()
+            if app_version_newer(_stored, APP_VERSION):
+                QMessageBox.critical(
+                    parent,
+                    "База новее программы",
+                    "База данных записана более новой версией приложения.\n"
+                    f"Версия базы: {_stored}, текущая: {APP_VERSION}.\n"
+                    "Откройте её более новой версией программы."
+                )
+                return None
+        except Exception:  # noqa: BLE001
+            pass
+        try:
             ensure_database(
                 cfg.db_path,
                 timeout=cfg.timeout,
@@ -231,6 +249,25 @@ def prepare_database(cfg: AppConfig, parent=None) -> Database | None:
                     return None
                 continue
             return None
+
+        # 3.1. База от более новой версии приложения — не открываем.
+        if state not in ("missing", "empty", "corrupt"):
+            try:
+                _conn = sqlite3.connect(str(path))
+                _stored = stored_app_version(_conn)
+                _conn.close()
+                from gui.version import APP_VERSION
+                if app_version_newer(_stored, APP_VERSION):
+                    QMessageBox.critical(
+                        parent,
+                        "База новее программы",
+                        "База данных записана более новой версией приложения.\n"
+                        f"Версия базы: {_stored}, текущая: {APP_VERSION}.\n"
+                        "Откройте её более новой версией программы."
+                    )
+                    return None
+            except Exception:  # noqa: BLE001
+                pass
 
         # 4. Создание/доводка схемы.
         try:

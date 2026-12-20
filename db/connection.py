@@ -419,6 +419,15 @@ def ensure_external_database(
             conn.execute(
                 "UPDATE schema_version SET version = ?", (SCHEMA_VERSION,),
             )
+        try:
+            from gui.version import APP_VERSION
+            conn.execute(
+                "UPDATE schema_version SET app_version=? "
+                "WHERE version=(SELECT MAX(version) FROM schema_version)",
+                (APP_VERSION,),
+            )
+        except Exception:  # noqa: BLE001
+            pass
         ensure_schema_docs(conn)
         ensure_attribute_layer(conn)
         missing = verify_schema(conn)
@@ -438,6 +447,37 @@ def ensure_external_database(
         raise DatabaseError(f"Ошибка при создании схемы: {text}") from None
     finally:
         conn.close()
+
+
+def stored_app_version(conn) -> str:
+    """Версия приложения, записавшая БД (пусто, если неизвестна)."""
+    try:
+        row = conn.execute(
+            "SELECT app_version FROM schema_version "
+            "WHERE app_version IS NOT NULL AND app_version <> '' "
+            "ORDER BY version DESC LIMIT 1"
+        ).fetchone()
+        return str(row[0]).strip() if row and row[0] is not None else ""
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def app_version_newer(stored: str, current: str) -> bool:
+    """True, если stored новее current (сравнение по числам версии)."""
+
+    def parts(value: str):
+        out = []
+        for chunk in str(value or "").replace("-", ".").split("."):
+            digits = "".join(ch for ch in chunk if ch.isdigit())
+            out.append(int(digits) if digits else 0)
+        return out
+
+    a = parts(stored)
+    b = parts(current)
+    n = max(len(a), len(b))
+    a += [0] * (n - len(a))
+    b += [0] * (n - len(b))
+    return a > b
 
 
 def ensure_database(
@@ -501,7 +541,22 @@ def ensure_database(
 
         # 1. Таблицы и индексы, которые безопасны для старой схемы.
         conn.executescript(schema_sql())
+        try:
+            from db.introspect import table_columns
+            if "app_version" not in table_columns(conn, "schema_version"):
+                conn.execute("ALTER TABLE schema_version ADD COLUMN app_version TEXT")
+        except Exception:  # noqa: BLE001
+            pass
         ensure_version_record(conn)
+        try:
+            from gui.version import APP_VERSION
+            conn.execute(
+                "UPDATE schema_version SET app_version=? "
+                "WHERE version=(SELECT MAX(version) FROM schema_version)",
+                (APP_VERSION,),
+            )
+        except Exception:  # noqa: BLE001
+            pass
         # 2. Миграции: добавляют колонки и новые таблицы.
         applied = apply_migrations(conn)
         if applied:

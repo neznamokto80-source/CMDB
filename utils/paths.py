@@ -46,6 +46,102 @@ def user_data_dir() -> Path:
     return base / "CMDB"
 
 
+def data_dir() -> Path:
+    """Каталог данных пользователя: всегда профиль, рядом с EXE ничего не ищем."""
+    return user_data_dir()
+
+
+def legacy_app_dir() -> Path:
+    """Старый каталог данных рядом с EXE (для однократного переноса)."""
+    return app_dir()
+
+
+def has_profile_data(root: Path | None = None) -> bool:
+    """Есть ли в каталоге конфиг или база данных."""
+    base = Path(root) if root is not None else user_data_dir()
+    if (base / "config.json").exists():
+        return True
+    data = base / "data"
+    if data.is_dir() and any(data.glob("*.db")):
+        return True
+    return False
+
+
+def has_legacy_data(root: Path | None = None) -> bool:
+    """Есть ли старые данные рядом с EXE."""
+    base = Path(root) if root is not None else app_dir()
+    if base == user_data_dir():
+        return False
+    if (base / "config.json").exists():
+        return True
+    data = base / "data"
+    if data.is_dir():
+        if any(data.glob("*.db")):
+            return True
+        if (data / "cmdb.db").exists():
+            return True
+    return False
+
+
+def migrate_legacy_data(old_root: Path, new_root: Path) -> Path:
+    """Переносит config, базу и каталоги из старой папки в профиль.
+
+    Старые файлы не удаляет. Перед переносом делает страховочную копию БД.
+    Возвращает каталог backup, куда положена копия.
+    """
+    old_root = Path(old_root)
+    new_root = Path(new_root)
+    new_root.mkdir(parents=True, exist_ok=True)
+    (new_root / "data").mkdir(parents=True, exist_ok=True)
+    (new_root / "data" / "backup").mkdir(parents=True, exist_ok=True)
+    backup_dir = new_root / "data" / "backup"
+    # страховочная копия старой базы
+    old_db = old_root / "data" / "cmdb.db"
+    if old_db.exists():
+        import datetime
+        stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+        try:
+            import shutil
+            shutil.copy2(old_db, backup_dir / f"cmdb.pre-migration-{stamp}.db")
+        except OSError:
+            pass
+    import shutil
+    # config
+    old_config = old_root / "config.json"
+    new_config = new_root / "config.json"
+    if old_config.exists() and not new_config.exists():
+        try:
+            shutil.copy2(old_config, new_config)
+        except OSError:
+            pass
+    # data dir
+    old_data = old_root / "data"
+    new_data = new_root / "data"
+    if old_data.is_dir():
+        for item in old_data.iterdir():
+            target = new_data / item.name
+            if item.is_dir():
+                try:
+                    shutil.copytree(item, target, dirs_exist_ok=True)
+                except OSError:
+                    pass
+            elif not target.exists():
+                try:
+                    shutil.copy2(item, target)
+                except OSError:
+                    pass
+    # logs and exports
+    for name in ("logs", "exports"):
+        old_dir = old_root / name
+        new_dir = new_root / name
+        if old_dir.is_dir():
+            try:
+                shutil.copytree(old_dir, new_dir, dirs_exist_ok=True)
+            except OSError:
+                pass
+    return backup_dir
+
+
 def resource_path(*parts: str) -> Path:
     """Путь к файлу ресурса внутри пакета (schema.sql, иконки, docs)."""
     return project_root().joinpath(*parts)

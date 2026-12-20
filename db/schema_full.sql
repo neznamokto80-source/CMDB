@@ -194,7 +194,7 @@ CREATE TABLE app_sessions (
     heartbeat   TEXT NOT NULL
 );
 
-CREATE TABLE schema_version (version INTEGER NOT NULL);
+CREATE TABLE schema_version (version INTEGER NOT NULL, app_version TEXT);
 
 CREATE TABLE filter_state (
     entity      TEXT NOT NULL,

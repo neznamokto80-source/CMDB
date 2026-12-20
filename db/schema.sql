@@ -331,7 +331,7 @@ CREATE INDEX IF NOT EXISTS ix_app_sessions_heartbeat
     ON app_sessions(heartbeat DESC);
 
 -- 17. Версия схемы --------------------------------------------------------
-CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL, app_version TEXT);
 
 -- 17a. Память фильтров ---------------------------------------------------
 -- Последние условия поиска: раздел плюс логин. Кнопка «Сбросить» стирает.

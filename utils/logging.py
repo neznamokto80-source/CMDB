@@ -14,7 +14,7 @@ from datetime import datetime
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
-from utils.paths import app_dir, is_frozen
+from utils.paths import data_dir, is_frozen
 
 # Формат строки журнала: время, уровень, модуль, сообщение.
 LOG_FORMAT = "%(asctime)s | %(levelname)-8s | %(name)-28s | %(message)s"
@@ -101,7 +101,7 @@ def log_environment() -> None:
         platform.release(),
         platform.python_version(),
         is_frozen(),
-        app_dir(),
+        data_dir(),
     )
     try:
         from PyQt5.QtCore import QT_VERSION_STR, PYQT_VERSION_STR

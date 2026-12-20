@@ -22,7 +22,7 @@ import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from utils.paths import app_dir, is_writable, user_data_dir
+from utils.paths import app_dir, data_dir, is_writable, user_data_dir
 
 CONFIG_NAME = "config.json"
 
@@ -240,24 +240,24 @@ class AppConfig:
     @property
     def db_path(self) -> Path:
         raw = Path(str(self.value("database", "path", "data/cmdb.db")))
-        return raw if raw.is_absolute() else app_dir() / raw
+        return raw if raw.is_absolute() else data_dir() / raw
 
     @property
     def log_dir(self) -> Path:
         raw = Path(str(self.value("logging", "dir", "logs")))
-        base = raw if raw.is_absolute() else app_dir() / raw
+        base = raw if raw.is_absolute() else data_dir() / raw
         return base if is_writable(base) else (self.local_dir or user_data_dir()) / "logs"
 
     @property
     def backup_dir(self) -> Path:
         """Каталог резервных копий."""
         raw = Path(str(self.value("database", "backup_dir", "data/backup")))
-        return raw if raw.is_absolute() else app_dir() / raw
+        return raw if raw.is_absolute() else data_dir() / raw
 
     @property
     def export_dir(self) -> Path:
         raw = Path(str(self.value("export", "dir", "exports")))
-        base = raw if raw.is_absolute() else app_dir() / raw
+        base = raw if raw.is_absolute() else data_dir() / raw
         return base if is_writable(base) else (self.local_dir or user_data_dir()) / "exports"
 
     # --- сетевой режим ---
@@ -375,10 +375,7 @@ class AppConfig:
 
 
 def config_path() -> Path:
-    """Путь к config.json: каталог EXE, а если он только для чтения — профиль."""
-    preferred = app_dir() / CONFIG_NAME
-    if is_writable(app_dir()):
-        return preferred
+    """Путь к config.json: всегда профиль пользователя."""
     target = user_data_dir() / CONFIG_NAME
     target.parent.mkdir(parents=True, exist_ok=True)
     return target
