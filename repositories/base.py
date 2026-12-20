@@ -103,11 +103,11 @@ class VersionedRepository:
         start = f"{prefix}-"
         numbers: list[int] = []
         for row in self.db.query(
-            f"SELECT DISTINCT {self.key_field} AS key FROM {self.table}"
+            f"SELECT DISTINCT {self.key_field} AS key_value FROM {self.table}"
             f" WHERE {self.key_field} LIKE ?",
             (start + "%",),
         ):
-            tail = str(row["key"])[len(start):]
+            tail = str(row["key_value"])[len(start):]
             if tail.isdigit():
                 numbers.append(int(tail))
         number = max(numbers, default=0) + 1

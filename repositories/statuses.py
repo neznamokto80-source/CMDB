@@ -99,7 +99,7 @@ class StatusRepository:
                     f"SELECT status FROM {table} WHERE valid_to IS NULL"
                     for table in STATUS_TABLES
                 )
-                + ") GROUP BY status"
+                + ") AS status_usage GROUP BY status"
             )
         }
         for row in rows:
@@ -158,7 +158,7 @@ class StatusRepository:
                 continue
             key_column = ENTITY_KEYS[entity]
             rows = self.db.query(
-                f"SELECT {key_column} AS key FROM {table}"
+                f"SELECT {key_column} AS key_value FROM {table}"
                 f" WHERE valid_to IS NULL AND status = ?"
                 f" ORDER BY {key_column} LIMIT ?",
                 (code, limit),
@@ -168,7 +168,7 @@ class StatusRepository:
                     "entity": entity,
                     "entity_label": ENTITY_LABELS[entity],
                     "total": total,
-                    "keys": [str(row["key"]) for row in rows],
+                    "keys": [str(row["key_value"]) for row in rows],
                 }
             )
         return result

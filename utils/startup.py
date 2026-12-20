@@ -36,22 +36,13 @@ def open_log(parent=None) -> None:
 
 
 def choose_db_path(cfg: AppConfig, parent=None) -> bool:
-    """Диалог выбора другого файла БД; путь сохраняется в config.json."""
-    start = str(cfg.db_path.parent if cfg.db_path.parent.exists() else Path.home())
-    chosen, _filter = QFileDialog.getSaveFileName(
-        parent,
-        "Указать файл базы данных",
-        start,
-        "База SQLite (*.db *.sqlite *.sqlite3);;Все файлы (*)",
-    )
-    if not chosen:
+    """Диалог выбора БД и настроек подключения; сохраняет config.json."""
+    from PyQt5.QtWidgets import QDialog
+    from ui.dialogs.database_dialog import DatabaseDialog
+    dialog = DatabaseDialog(cfg, parent)
+    if dialog.exec_() != QDialog.Accepted:
         return False
-    cfg.set("database", "path", chosen)
-    try:
-        cfg.save()
-    except OSError as exc:
-        logger.error("Не удалось сохранить конфиг: %s", exc)
-    logger.info("Выбран новый путь БД: %s", chosen)
+    logger.info("Выбрана новая БД: %s", cfg.db_target)
     return True
 
 
@@ -92,7 +83,7 @@ def show_db_error(title: str, text: str, cfg: AppConfig, parent=None) -> str:
     box.setText(text)
     box.setInformativeText(f"База данных: {cfg.db_target}\nЖурнал: {log_file_path()}")
     log_button = box.addButton("Открыть лог", QMessageBox.ActionRole)
-    path_button = box.addButton("Указать другой путь к БД", QMessageBox.ActionRole)
+    path_button = box.addButton("Настроить базу данных…", QMessageBox.ActionRole)
     exit_button = box.addButton("Выход", QMessageBox.RejectRole)
     box.setDefaultButton(exit_button)
     box.exec_()
@@ -148,7 +139,8 @@ def prepare_database(cfg: AppConfig, parent=None) -> Database | None:
     """
     logger.info("Подготовка БД: %s", cfg.db_target)
     # Внешняя СУБД: файла нет, схема создаётся в самой СУБД.
-    if cfg.db_is_external:
+    # При ошибке можно открыть меню выбора БД и настроек подключения.
+    while cfg.db_is_external:
         try:
             ensure_database(
                 cfg.db_path,
@@ -158,7 +150,12 @@ def prepare_database(cfg: AppConfig, parent=None) -> Database | None:
             )
         except (DatabaseError, ValueError) as exc:
             logger.exception("Не удалось подготовить внешнюю БД %s", cfg.db_target)
-            show_db_error("Ошибка базы данных", str(exc), cfg, parent)
+            answer = show_db_error("Ошибка базы данных", str(exc), cfg, parent)
+            if answer == "log":
+                open_log(parent)
+                continue
+            if answer == "path" and choose_db_path(cfg, parent):
+                continue
             return None
         database = Database(
             cfg.db_path,
@@ -172,12 +169,17 @@ def prepare_database(cfg: AppConfig, parent=None) -> Database | None:
             logger.error("В схеме внешней БД %s не хватает объектов: %s",
                          cfg.db_target, missing)
             database.close()
-            show_db_error(
+            answer = show_db_error(
                 "Схема неполная",
                 "Не хватает объектов: " + ", ".join(missing),
                 cfg,
                 parent,
             )
+            if answer == "log":
+                open_log(parent)
+                continue
+            if answer == "path" and choose_db_path(cfg, parent):
+                continue
             return None
         logger.info("БД готова к работе: %s", cfg.db_target)
         return database

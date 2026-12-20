@@ -684,14 +684,16 @@ class MainWindow(QMainWindow):
             return
         self._restart_with_database(Path(path))
 
-    def _restart_with_database(self, path: Path) -> None:
+    def _restart_with_database(self, path: Path | None = None) -> None:
         """Запускает новый экземпляр с другой БД и закрывает текущее окно."""
         if getattr(sys, "frozen", False):
             program = sys.executable
-            arguments = ["--db", str(path)]
+            arguments = ["--db", str(path)] if path is not None else []
         else:
             program = sys.executable
-            arguments = [str(app_dir() / "main.py"), "--db", str(path)]
+            arguments = [str(app_dir() / "main.py")]
+            if path is not None:
+                arguments += ["--db", str(path)]
         self._start_restarted(program, arguments, f"БД {path}")
 
     def _restart_with_current_config(self) -> None:

@@ -91,7 +91,7 @@ from services.report_service import REPORTS, REPORT_LABELS
 from db.dialect import normalize_engine
 from db.external import driver_hint
 from utils import secrets_store
-from utils.config import load_config
+from utils.config import ConfigError, ensure_valid_config, load_config, validate_config
 from utils.documents import inventory_protocol
 from utils.errors import CmdbError, DatabaseError, StaleVersionError
 from utils.timeutil import ISO_FORMAT, parse_iso, to_local_text
@@ -565,18 +565,12 @@ def _overview_actions(theme: str, account: dict) -> str:
             f"href='/theme?theme={value}&next=%2Foverview'>"
             f"{icon(icon_name, 16)}</a>"
         )
-    actions = (
+    return (
         "<span class='theme-pill'>"
         + pill("light", "sun", "Светлая тема")
         + pill("dark", "moon", "Тёмная тема")
         + "</span>"
     )
-    if can_edit(account):
-        actions += (
-            f"<a class='btn btn-primary' href='/entity/computers/new/form'>"
-            f"{icon('plus', 16)}Добавить устройство</a>"
-        )
-    return actions
 
 
 def _overview_chart(rows: list[dict]) -> str:
@@ -670,6 +664,36 @@ def _overview_change_title(row: dict, details: dict) -> tuple[str, str, str]:
     return "Изменено", "edit", "orange" if fields else "blue"
 
 
+def _overview_statuses(counts: dict[str, int], total: int) -> str:
+    """Карточка «Распределение оборудования по статусам», как в GUI."""
+    from utils.validators import STATUS_LABELS as GLOBAL_STATUSES
+    labels = dict(GLOBAL_STATUSES)
+    codes = ["active", "storage", "repair", "written_off"]
+    for code in sorted(counts):
+        if code not in codes and code != "deleted":
+            codes.append(code)
+    rows = []
+    for code in codes:
+        count = int(counts.get(code, 0) or 0)
+        if count <= 0 and code not in labels:
+            continue
+        share = round(count * 100 / total) if total else 0
+        rows.append(
+            "<div class='ov-status-row'>"
+            f"<span class='name'>{esc(labels.get(code, code))}</span>"
+            f"<span class='num'>{count}</span>"
+            f"<span class='pct'>{share}%</span></div>"
+        )
+    body = "".join(rows) or (
+        "<p class='muted'>Нет данных о статусах.</p>"
+    )
+    return (
+        "<div class='panel'>"
+        "<div class='title'>Распределение оборудования по статусам</div>"
+        f"{body}</div>"
+    )
+
+
 def _overview_body(database, account: dict, theme: str = "dark",
                    sort: str = "inventory_no", order: str = "asc",
                    status: str = "", page: int = 1) -> str:
@@ -677,32 +701,38 @@ def _overview_body(database, account: dict, theme: str = "dark",
     scope = department_scope(account)
     cond, cond_params = scope_sql(database, "devices", scope)
     rows = _overview_rows(database, account)
-    total = len(rows)
-    active = sum(1 for row in rows if str(row.get("status")) == "active")
-    repair = sum(1 for row in rows if str(row.get("status")) == "repair")
-    drafts = int(database.scalar(
-        "SELECT COUNT(*) FROM devices WHERE valid_to IS NULL"
-        " AND IFNULL(is_draft, 0) = 1" + cond,
-        cond_params, default=0,
-    ) or 0)
+    stats = database.stats() if hasattr(database, "stats") else {}
+    device_rows = database.query(
+        "SELECT status FROM devices WHERE valid_to IS NULL" + cond,
+        tuple(cond_params),
+    )
+    equipment_total = len(device_rows)
+    status_counts: dict[str, int] = {}
+    for item in device_rows:
+        code = str(item["status"] or "").strip()
+        if code:
+            status_counts[code] = status_counts.get(code, 0) + 1
+    stock = (status_counts.get("storage", 0)
+             + status_counts.get("stock", 0))
+    workplaces = int(stats.get("workplaces", 0) or 0)
+    users = int(stats.get("users", 0) or 0)
     cards = (
-        ("Всего устройств", total, "computer", "blue",
-         _overview_delta(database, "total", cond, cond_params)),
-        ("В эксплуатации", active, "check", "green",
-         _overview_delta(database, "active", cond, cond_params)),
-        ("В ремонте", repair, "wrench", "orange",
-         _overview_delta(database, "repair", cond, cond_params)),
-        ("Черновики", drafts, "note", "violet",
-         _overview_delta(database, "drafts", cond, cond_params)),
+        ("Всего оборудования", equipment_total, "boxes", "blue",
+         "ПК, ноутбуки, принтеры, мониторы, телефоны"),
+        ("В эксплуатации", status_counts.get("active", 0), "check", "green",
+         "Статус «В эксплуатации»"),
+        ("На складе", stock, "workplace", "violet", "Статус «На складе»"),
+        ("В ремонте", status_counts.get("repair", 0), "wrench", "orange",
+         "Статус «В ремонте»"),
+        ("Рабочие места", workplaces, "workplace", "blue", ""),
+        ("Пользователи", users, "user", "green", ""),
     )
     card_html = ""
-    for title, value, icon_name, tone, delta in cards:
-        note_tone = "ok" if delta > 0 else "warn" if delta < 0 else ""
+    for title, value, icon_name, tone, hint in cards:
         card_html += (
-            "<div class='ov-card'>"
+            f"<div class='ov-card' title='{esc(hint)}'>"
             f"<div><div class='t'>{esc(title)}</div>"
-            f"<div class='v'>{value}</div>"
-            f"<div class='n {note_tone}'>{esc(_delta_text(delta))}</div></div>"
+            f"<div class='v'>{value}</div></div>"
             f"<span class='badge {tone}'>{icon(icon_name, 22)}</span></div>"
         )
 
@@ -815,48 +845,6 @@ def _overview_body(database, account: dict, theme: str = "dark",
         "</div></details></div>"
     )
 
-    kind_by_inv = {
-        str(row.get("inventory_no") or ""): str(row.get("device_type") or "")
-        for row in rows
-    }
-    changes = database.query(
-        "SELECT changed_at, changed_by, table_name, business_key, action,"
-        " details FROM audit_log ORDER BY id DESC LIMIT 5"
-    )
-    change_html = []
-    for row in changes:
-        item = dict(row)
-        details: dict = {}
-        if item.get("details"):
-            try:
-                parsed = json.loads(str(item["details"]))
-                if isinstance(parsed, dict):
-                    details = parsed
-            except ValueError:
-                details = {}
-        title, icon_name, tone = _overview_change_title(item, details)
-        key = str(item.get("business_key") or "")
-        table = str(item.get("table_name") or "")
-        label = OVERVIEW_TABLES.get(table, table)
-        if table in ("devices", "devices_data"):
-            label = OVERVIEW_SECTIONS.get(
-                kind_by_inv.get(key, ""), "Оборудование"
-            )
-            if title == "Сохранён черновик":
-                label = "Черновики"
-        heading = f"{title} — {key}" if key else title
-        change_html.append(
-            "<div class='change'>"
-            f"<span class='badge {tone}'>{icon(icon_name, 16)}</span>"
-            f"<div class='txt'><b title='{esc(item.get('changed_by') or '')}'>"
-            f"{esc(heading)}</b><span>{esc(label)}</span></div>"
-            f"<span class='when'>"
-            f"{esc(_short_time(item.get('changed_at')))}</span></div>"
-        )
-    changes_block = "".join(change_html) or (
-        "<p class='muted'>Изменений пока нет.</p>"
-    )
-
     table_panel = (
         "<div class='panel'>"
         f"<div class='ov-panel-head'>"
@@ -866,19 +854,83 @@ def _overview_body(database, account: dict, theme: str = "dark",
         + "</tr></thead><tbody>" + rows_html + "</tbody></table></div>"
         + "".join(pager) + "</div>"
     )
+    from repositories.auth_events import EVENT_LABELS
+    from utils.diff import describe_action
+    changes_rows = []
+    for row in database.query(
+        "SELECT changed_at, changed_by, table_name, business_key, action"
+        " FROM audit_log ORDER BY id DESC LIMIT 8"
+    ):
+        item = dict(row)
+        table = str(item.get("table_name") or "")
+        changes_rows.append([
+            esc(_short_time(item.get("changed_at"))),
+            esc(OVERVIEW_TABLES.get(table, table)),
+            esc(str(item.get("business_key") or "")),
+            esc(describe_action(str(item.get("action") or ""))),
+            esc(str(item.get("changed_by") or "")),
+        ])
+    changes_body = "".join(
+        "<tr>" + "".join(f"<td>{cell}</td>" for cell in row) + "</tr>"
+        for row in changes_rows
+    ) or "<tr><td colspan='5' class='dim'>Изменений пока нет.</td></tr>"
     changes_panel = (
-        "<div class='panel ov-changes'>"
-        "<div class='ov-panel-head'>"
-        "<div class='title'>Последние изменения</div>"
-        "<div class='tools'><a href='/audit'>Все изменения →</a></div></div>"
-        + changes_block
-        + "</div>"
+        "<div class='panel'><div class='title'>Последние изменения</div>"
+        "<div class='table-wrap'><table class='ov-table'><thead><tr>"
+        "<th>Когда</th><th>Объект</th><th>Ключ</th><th>Действие</th>"
+        "<th>Кто</th></tr></thead><tbody>" + changes_body +
+        "</tbody></table></div></div>"
     )
+    actions_rows = []
+    for row in database.query(
+        "SELECT occurred_at, event_type, actor, target, details"
+        " FROM auth_events ORDER BY event_id DESC LIMIT 8"
+    ):
+        item = dict(row)
+        event_type = str(item.get("event_type") or "")
+        actions_rows.append([
+            esc(_short_time(item.get("occurred_at"))),
+            esc(str(item.get("actor") or item.get("target") or "")),
+            esc(EVENT_LABELS.get(event_type, event_type)),
+            esc(str(item.get("target") or item.get("details") or "")),
+        ])
+    actions_body = "".join(
+        "<tr>" + "".join(f"<td>{cell}</td>" for cell in row) + "</tr>"
+        for row in actions_rows
+    ) or ("<tr><td colspan='4' class='dim'>Действий пользователей "
+          "пока нет.</td></tr>")
+    actions_panel = (
+        "<div class='panel'><div class='title'>Последние действия пользователей</div>"
+        "<div class='table-wrap'><table class='ov-table'><thead><tr>"
+        "<th>Когда</th><th>Кто</th><th>Действие</th><th>Объект</th>"
+        "</tr></thead><tbody>" + actions_body +
+        "</tbody></table></div></div>"
+    )
+    quick = ""
+    if can_edit(account):
+        quick = (
+            "<div class='panel'><div class='title'>Быстрые действия</div>"
+            "<div class='ov-quick'>"
+            "<a class='btn btn-primary' href='/entity/computers/new/form'>"
+            "Добавить компьютер</a>"
+            "<a class='btn' href='/entity/laptops/new/form'>"
+            "Добавить ноутбук</a>"
+            "<a class='btn' href='/entity/printers/new/form'>Принтер</a>"
+            "<a class='btn' href='/entity/monitors/new/form'>Монитор</a>"
+            "<a class='btn' href='/entity/phones/new/form'>Телефон</a>"
+            "<a class='btn' href='/entity/users/new/form'>"
+            "Добавить пользователя</a>"
+            "<a class='btn' href='/entity/workplaces/new/form'>"
+            "Добавить рабочее место</a></div></div>"
+        )
     return (
         f"<div class='ov-cards'>{card_html}</div>"
-        + _overview_chart(rows)
+        "<div class='ov-bottom'>" + _overview_chart(rows)
+        + _overview_statuses(status_counts, equipment_total) + "</div>"
         + table_panel
-        + changes_panel
+        + "<div class='ov-bottom' style='margin-top:12px'>"
+        + changes_panel + actions_panel + "</div>"
+        + ("<div style='margin-top:12px'>" + quick + "</div>" if quick else "")
     )
 
 
@@ -1088,6 +1140,12 @@ def create_app(path: str | None = None,
     """Собирает приложение. path — файл базы приложения (для проверки)."""
     config = load_config()
     if settings is None:
+        problems = validate_config(config)
+        if problems:
+            raise ConfigError(
+                "config.json содержит ошибки. Исправьте файл и запустите "
+                "сервер снова:\n- " + "\n- ".join(problems)
+            )
         settings = load_settings(config)
     secrets_store.log_plaintext_warning(config, logger)
 
@@ -1510,9 +1568,9 @@ def create_app(path: str | None = None,
             return _login_redirect()
         theme = _theme_of(request)
         return _page(
-            request, account, "Обзор инфраструктуры",
+            request, account, "Обзор",
             _overview_body(database, account, theme, sort, order, status, page),
-            "/overview", "Сводка IT-активов",
+            "/overview", "Сводка по оборудованию, рабочим местам и пользователям",
             actions=_overview_actions(theme, account),
         )
 
@@ -1642,6 +1700,385 @@ def create_app(path: str | None = None,
             f"/entity/{entity}",
             "Список, фильтры и переход в карточку записи.",
         )
+
+    @application.get("/entity/{entity}/labels", response_class=HTMLResponse)
+    def entity_labels(request: Request, entity: str):
+        """Печать наклеек списка (как кнопка «Печать → Наклейки» в программе)."""
+        account = _login_or_none(request)
+        if account is None:
+            return _login_redirect()
+        if entity not in FIELDS:
+            return HTMLResponse("Раздел не найден", status_code=404)
+        from utils.labels import label_url, render_labels
+        try:
+            public_url = str(load_config().value("web", "public_url", "") or "")
+        except Exception:  # noqa: BLE001
+            public_url = ""
+        key_name = forms.key_field(entity)
+        rows = []
+        for row in _entity_rows(database, account, entity, {}):
+            key = str(row.get(key_name) or "")
+            rows.append({
+                "number": key,
+                "title": str(row.get("model") or row.get("fio") or
+                             row.get("name") or row.get("code") or ""),
+                "serial": str(row.get("serial_no") or row.get("inventory_no") or ""),
+                "url": label_url(public_url, key) if public_url else key,
+            })
+        return HTMLResponse(render_labels(
+            rows, ENTITY_LABELS_PLURAL.get(entity, entity)
+        ))
+
+    @application.get("/entity/{entity}/{key}/document", response_class=HTMLResponse)
+    def entity_document(request: Request, entity: str, key: str):
+        """Печатный документ записи (акт, паспорт, лист рабочего места)."""
+        account = _login_or_none(request)
+        if account is None:
+            return _login_redirect()
+        if entity not in FIELDS:
+            return HTMLResponse("Раздел не найден", status_code=404)
+        from utils.documents import build_record_document
+        try:
+            _name, content = build_record_document(
+                services_for(request, account), entity, key
+            )
+        except Exception as exc:  # noqa: BLE001 - показываем причину
+            return HTMLResponse(esc(str(exc)), status_code=400)
+        return HTMLResponse(content)
+
+    @application.get("/entity/{entity}/at-date", response_class=HTMLResponse)
+    def entity_at_date(request: Request, entity: str, date: str = ""):
+        """Срез списка на дату по истории SCD2."""
+        account = _login_or_none(request)
+        if account is None:
+            return _login_redirect()
+        if entity not in FIELDS:
+            return HTMLResponse("Раздел не найден", status_code=404)
+        date = str(date or request.query_params.get("date") or "").strip()
+        key_name = forms.key_field(entity)
+        view = forms.view_name(entity)
+        condition, params = scope_sql(database, entity, department_scope(account))
+        body = (
+            f"<form method='get' action='/entity/{entity}/at-date' class='actions'>"
+            f"<label>Дата <input type='date' name='date' value='{esc(date)}'></label>"
+            " <button class='btn btn-primary'>Показать</button> "
+            f"<a class='btn' href='/entity/{entity}'>К списку</a></form>"
+        )
+        if date:
+            stamp = date + "T23:59:59Z"
+            rows = database.query(
+                f"SELECT * FROM {view} WHERE valid_from <= ? "
+                "AND (valid_to IS NULL OR valid_to > ?)" + condition +
+                f" ORDER BY {key_name}",
+                tuple([date, stamp] + list(params)),
+            )
+            columns = ["Ключ"] + [item.label for item in FIELDS[entity]]
+            table_rows = []
+            for row in rows:
+                key = str(row[key_name] or "")
+                cells = [f"<a href='/entity/{entity}/{esc(key)}'>{esc(key)}</a>"]
+                cells += [esc(_value_text(item.name, row[item.name]))
+                          for item in FIELDS[entity]]
+                table_rows.append(cells)
+            body += render_table(Table(
+                columns, table_rows, empty=f"На {date} записей нет."
+            ))
+        return _page(request, account,
+                     f"Состояние на дату — {ENTITY_LABELS_PLURAL.get(entity, entity)}",
+                     body, f"/entity/{entity}")
+
+    @application.get("/entity/{entity}/export.xlsx")
+    def entity_export_xlsx(request: Request, entity: str):
+        """Выгрузка списка в Excel (как «Экспорт → Excel» в программе)."""
+        account = _login_or_none(request)
+        if account is None:
+            return _login_redirect()
+        if entity not in FIELDS:
+            return HTMLResponse("Раздел не найден", status_code=404)
+        import tempfile
+        from utils.export import ExportUnavailable, export_workbook
+        values = forms.filter_values(request.query_params)
+        if not values:
+            values = FilterStateRepository(database).get(
+                entity, str(account.get("login") or "")
+            )
+        rows = _entity_rows(database, account, entity, values)
+        fields = list(FIELDS.get(entity, ()))
+        key_name = forms.key_field(entity)
+        columns = [("__key__", "Ключ")] + [(f.name, f.label) for f in fields]
+        data_rows = []
+        for row in rows:
+            item = {"__key__": str(row.get(key_name) or "")}
+            for f in fields:
+                item[f.name] = _value_text(f.name, row.get(f.name))
+            data_rows.append(item)
+        handle = tempfile.NamedTemporaryFile(suffix=".xlsx", delete=False)
+        temp_path = Path(handle.name)
+        handle.close()
+        try:
+            export_workbook(
+                temp_path,
+                [(ENTITY_LABELS_PLURAL.get(entity, entity), columns, data_rows)],
+            )
+            content = temp_path.read_bytes()
+        except ExportUnavailable as exc:
+            return HTMLResponse(esc(str(exc)), status_code=503)
+        finally:
+            try:
+                temp_path.unlink()
+            except OSError:
+                pass
+        filename = f"{entity}.xlsx"
+        return Response(
+            content=content,
+            media_type=("application/vnd.openxmlformats-officedocument."
+                        "spreadsheetml.sheet"),
+            headers={"Content-Disposition": f"attachment; filename={filename}"},
+        )
+
+    @application.get("/entity/{entity}/import", response_class=HTMLResponse)
+    def entity_import_form(request: Request, entity: str):
+        """Импорт CSV/Excel/ODS (как кнопка «Импорт» в программе)."""
+        account = _login_or_none(request)
+        if account is None:
+            return _login_redirect()
+        if entity not in FIELDS:
+            return HTMLResponse("Раздел не найден", status_code=404)
+        if not can_edit(account):
+            return _denied(account)
+        body = (
+            f"<p class='actions'><a class='btn btn-ghost' "
+            f"href='/entity/{entity}'>К списку</a></p>"
+            f"<form method='post' action='/entity/{entity}/import' "
+            "enctype='multipart/form-data' class='card'>"
+            "<div class='grid'><div><label>Файл CSV, Excel или ODS</label>"
+            "<input type='file' name='file' accept='.csv,.txt,.xlsx,.xlsm,.ods' "
+            "required></div></div>"
+            "<div class='actions'><label style='display:flex;gap:6px;"
+            "align-items:center'><input type='checkbox' name='update_existing' "
+            "value='1'> Обновлять существующие записи</label></div>"
+            "<p class='muted'>Первая строка — заголовки. Колонки сопоставляются "
+            "с полями раздела по названиям. Строки с ошибками не загружаются.</p>"
+            "<div class='actions'><button class='btn btn-primary'>Загрузить"
+            "</button></div></form>"
+        )
+        return _page(request, account,
+                     f"Импорт: {ENTITY_LABELS_PLURAL.get(entity, entity)}",
+                     body, f"/entity/{entity}")
+
+    @application.post("/entity/{entity}/import", response_class=HTMLResponse)
+    async def entity_import(request: Request, entity: str):
+        account = _login_or_none(request)
+        if account is None:
+            return _login_redirect()
+        if entity not in FIELDS:
+            return HTMLResponse("Раздел не найден", status_code=404)
+        if not can_edit(account):
+            return _denied(account)
+        import tempfile
+        from utils.importer import (
+            ImportFileError, apply_rows, map_columns, missing_required,
+            prepare_rows, read_sheets,
+        )
+        form = await request.form()
+        upload = form.get("file")
+        if upload is None or not getattr(upload, "filename", ""):
+            return _page(request, account, "Импорт",
+                         error_block("Выберите файл для импорта.") +
+                         f"<p><a class='btn' href='/entity/{entity}/import'>Назад</a></p>",
+                         f"/entity/{entity}", status=400)
+        filename = str(upload.filename or "file.csv")
+        suffix = Path(filename).suffix.lower() or ".csv"
+        handle = tempfile.NamedTemporaryFile(suffix=suffix, delete=False)
+        temp_path = Path(handle.name)
+        try:
+            content = await upload.read()
+            handle.write(content)
+            handle.close()
+            sheets = read_sheets(temp_path)
+        except (ImportFileError, OSError, ValueError) as exc:
+            try:
+                handle.close()
+            except Exception:  # noqa: BLE001
+                pass
+            return _page(request, account, "Импорт",
+                         error_block(str(exc)) +
+                         f"<p><a class='btn' href='/entity/{entity}/import'>Назад</a></p>",
+                         f"/entity/{entity}", status=400)
+        finally:
+            try:
+                temp_path.unlink()
+            except OSError:
+                pass
+        table = sheets[0][1] if sheets else []
+        if not table:
+            return _page(request, account, "Импорт",
+                         error_block("Файл пустой: нет строк для загрузки.") +
+                         f"<p><a class='btn' href='/entity/{entity}/import'>Назад</a></p>",
+                         f"/entity/{entity}", status=400)
+        headers = list(table[0])
+        mapping = map_columns(entity, headers)
+        missing = missing_required(entity, mapping)
+        if missing:
+            names = ", ".join(f"«{field.label}»" for field in missing)
+            return _page(request, account, "Импорт",
+                         error_block("В файле нет обязательных колонок: " + names +
+                                     ". Переименуйте заголовки и повторите импорт.") +
+                         f"<p><a class='btn' href='/entity/{entity}/import'>Назад</a></p>",
+                         f"/entity/{entity}", status=400)
+        update = str(form.get("update_existing") or "") in ("1", "true", "on")
+        service = services_for(request, account).entity_service(entity)
+        rows = prepare_rows(entity, headers, table, service,
+                            mapping=mapping, update_existing=update)
+        result = apply_rows(service, rows, update_existing=update)
+        errors = "".join(f"<li>{esc(text)}</li>" for text in result.errors[:15])
+        body = (
+            "<p>" + chip(f"Создано: {result.imported}", "ok") +
+            " " + chip(f"Обновлено: {result.updated}", "ok") +
+            " " + chip(f"Пропущено: {result.skipped}", "warn") + "</p>" +
+            (f"<div class='card'><div class='title'>Ошибки</div><ul>{errors}</ul>"
+             "</div>" if errors else "") +
+            f"<p class='actions'><a class='btn btn-primary' "
+            f"href='/entity/{entity}'>К списку</a> "
+            f"<a class='btn' href='/entity/{entity}/import'>Импортировать ещё"
+            "</a></p>"
+        )
+        return _page(request, account,
+                     f"Импорт: {ENTITY_LABELS_PLURAL.get(entity, entity)}",
+                     body, f"/entity/{entity}")
+
+    @application.get("/entity/{entity}/bulk", response_class=HTMLResponse)
+    def entity_bulk_form(request: Request, entity: str, error: str = ""):
+        """Массовые операции: правка поля и групповые действия."""
+        account = _login_or_none(request)
+        if account is None:
+            return _login_redirect()
+        if entity not in FIELDS:
+            return HTMLResponse("Раздел не найден", status_code=404)
+        if not can_edit(account):
+            return _denied(account)
+        from utils.fields import ENTITY_EQUIPMENT_TYPE
+        fields = list(FIELDS[entity])
+        key_name = forms.key_field(entity)
+        rows = _entity_rows(database, account, entity, {})
+        check_rows = []
+        for row in rows:
+            key = str(row.get(key_name) or "")
+            cells = [
+                f"<input type='checkbox' name='key' value='{esc(key)}' "
+                "aria-label='Выбрать запись'",
+                f"<a href='/entity/{entity}/{esc(key)}'>{esc(key)}</a>",
+            ]
+            cells += [esc(_value_text(item.name, row.get(item.name)))
+                      for item in fields[:3]]
+            check_rows.append(cells)
+        field_options = "".join(
+            f"<option value='{esc(item.name)}'>{esc(item.label)}</option>"
+            for item in fields
+        )
+        group_options = ""
+        if entity in ENTITY_EQUIPMENT_TYPE:
+            group_options = (
+                "<option value='place'>Поставить на рабочее место</option>"
+                "<option value='unplace'>Снять с рабочего места</option>"
+                "<option value='assign'>Выдать пользователю</option>"
+                "<option value='unassign'>Снять выдачу</option>"
+                "<option value='status'>Сменить статус</option>"
+            )
+        body = (
+            error_block(error) +
+            f"<p class='actions'><a class='btn btn-ghost' "
+            f"href='/entity/{entity}'>К списку</a></p>" +
+            render_table(Table(
+                ["Выбор", "Ключ"] + [item.label for item in fields[:3]],
+                check_rows,
+                empty="Нет записей для массовых операций.",
+            )) +
+            f"<form method='post' action='/entity/{entity}/bulk'>" +
+            "<div class='grid'>"
+            "<div><label>Операция</label><select name='operation'>"
+            "<option value='edit'>Изменить поле у выбранных</option>"
+            f"{group_options}</select></div>"
+            f"<div><label>Поле для правки</label><select name='field'>"
+            f"{field_options}</select></div>"
+            "<div><label>Значение</label><input name='value' "
+            "placeholder='новое значение или код'></div></div>"
+            "<p class='muted'>Для групповых операций: место — код РМ "
+            "(например РМ-001), пользователь — логин, статус — код статуса.</p>"
+            "<div class='actions'><button class='btn btn-primary'>"
+            "Выполнить</button></div></form>"
+        )
+        return _page(request, account,
+                     f"Массовые операции: {ENTITY_LABELS_PLURAL.get(entity, entity)}",
+                     body, f"/entity/{entity}")
+
+    @application.post("/entity/{entity}/bulk", response_class=HTMLResponse)
+    async def entity_bulk(request: Request, entity: str):
+        account = _login_or_none(request)
+        if account is None:
+            return _login_redirect()
+        if entity not in FIELDS:
+            return HTMLResponse("Раздел не найден", status_code=404)
+        if not can_edit(account):
+            return _denied(account)
+        form = await request.form()
+        keys = [str(item) for item in form.getlist("key") if str(item).strip()]
+        if not keys:
+            return RedirectResponse(
+                f"/entity/{entity}/bulk?error=" + quote("Не выбрано ни одной записи."),
+                status_code=303,
+            )
+        operation = str(form.get("operation") or "edit")
+        value = str(form.get("value") or "")
+        services = services_for(request, account)
+        login = str(account["login"])
+        done = 0
+        errors: list[str] = []
+        if operation == "edit":
+            field_name = str(form.get("field") or "")
+            field_names = {item.name for item in FIELDS[entity]}
+            if field_name not in field_names:
+                return RedirectResponse(
+                    f"/entity/{entity}/bulk?error=" + quote("Неизвестное поле."),
+                    status_code=303,
+                )
+            service = services.entity_service(entity)
+            for key in keys:
+                try:
+                    _row_id, changed = service.update(
+                        key, {field_name: value}, login
+                    )
+                    if changed:
+                        done += 1
+                except CmdbError as exc:
+                    errors.append(f"{key}: {exc}")
+        else:
+            try:
+                done, errors = services.bulk.apply(entity, keys, operation, value)
+            except CmdbError as exc:
+                errors = [str(exc)]
+        errors_html = "".join(f"<li>{esc(text)}</li>" for text in errors[:15])
+        body = (
+            "<p>" + chip(f"Выполнено: {done}", "ok") + " " +
+            chip(f"Ошибок: {len(errors)}", "warn" if errors else "ok") + "</p>" +
+            (f"<div class='card'><div class='title'>Не удалось</div>"
+             f"<ul>{errors_html}</ul></div>" if errors else "") +
+            f"<p class='actions'><a class='btn btn-primary' "
+            f"href='/entity/{entity}'>К списку</a> "
+            f"<a class='btn' href='/entity/{entity}/bulk'>Ещё раз</a></p>"
+        )
+        return _page(request, account, "Массовые операции", body,
+                     f"/entity/{entity}")
+
+    @application.get("/entity/users/transfer", response_class=HTMLResponse)
+    @application.get("/entity/users/{key}/transfer", response_class=HTMLResponse)
+    def users_transfer_form(request: Request, key: str = ""):
+        return _users_transfer_page(request, key)
+
+    @application.post("/entity/users/transfer", response_class=HTMLResponse)
+    @application.post("/entity/users/{key}/transfer", response_class=HTMLResponse)
+    async def users_transfer(request: Request, key: str = ""):
+        return await _users_transfer_run(request, key)
 
     @application.get("/entity/{entity}/export.csv")
     def entity_export(request: Request, entity: str):
@@ -3906,6 +4343,67 @@ def create_app(path: str | None = None,
     # ------------------------------------------------------------------ #
     #  Веб-сервер: состояние и остановка
     # ------------------------------------------------------------------ #
+    @application.get("/backups", response_class=HTMLResponse)
+    def backups_page(request: Request):
+        """Список архивных копий и кнопка «Создать копию» из веб-версии."""
+        account = _login_or_none(request)
+        if account is None:
+            return _login_redirect()
+        if access.denied(account, "admin"):
+            return _denied(account)
+        service = application.state.backup
+        rows = []
+        for path in service.archives():
+            stat = path.stat()
+            moment = datetime.fromtimestamp(
+                stat.st_mtime, tz=timezone.utc
+            ).strftime("%Y-%m-%d %H:%M")
+            rows.append([
+                f"<a href='/backups/{esc(path.name)}'>{esc(path.name)}</a>",
+                esc(moment),
+                esc(f"{stat.st_size / 1024:.0f} КБ"),
+                "зашифрована" if path.suffix == ".enc" else "открытая",
+            ])
+        create = (
+            "<form method='post' action='/backups/create' class='actions'>"
+            "<button class='btn btn-primary'>Создать копию сейчас</button></form>"
+            if not getattr(database, "is_external", False) else
+            "<p class='muted'>Для внешней СУБД копию делает сама СУБД.</p>"
+        )
+        body = (
+            create
+            + render_table(Table(
+                ["Файл", "Создана", "Размер", "Вид"], rows,
+                empty="Архивных копий пока нет.",
+            ))
+        )
+        return _page(request, account, "Резервные копии", body, "/backups")
+
+    @application.post("/backups/create")
+    def backups_create(request: Request):
+        account = _login_or_none(request)
+        if account is None:
+            return _login_redirect()
+        if access.denied(account, "admin"):
+            return _denied(account)
+        try:
+            application.state.backup.create("daily")
+        except Exception as exc:  # noqa: BLE001 - показываем причину
+            return RedirectResponse(f"/backups?error={str(exc)}", status_code=303)
+        return RedirectResponse("/backups", status_code=303)
+
+    @application.get("/backups/{name}")
+    def backups_download(request: Request, name: str):
+        account = _login_or_none(request)
+        if account is None:
+            return _login_redirect()
+        if access.denied(account, "admin"):
+            return _denied(account)
+        for path in application.state.backup.archives():
+            if path.name == name:
+                return FileResponse(path, filename=path.name)
+        return HTMLResponse("Копия не найдена", status_code=404)
+
     @application.get("/server", response_class=HTMLResponse)
     def server_page(request: Request):
         account = _login_or_none(request)
@@ -4250,6 +4748,108 @@ def _entity_rows(database, account: dict, entity: str,
     return [dict(row) for row in database.query(sql, tuple(params))]
 
 
+def _users_transfer_page(request: Request, key: str = "", error: str = "",
+                         summary: dict | None = None) -> HTMLResponse:
+    """Страница «Передать дела»: техника, РМ и статус сотрудника."""
+    account = _login_or_none(request)
+    if account is None:
+        return _login_redirect()
+    if not can_edit(account):
+        return _denied(account)
+    database = request.app.state.database
+    services = services_for(request, account)
+    if key and _record(database, account, "users", key) is None:
+        return HTMLResponse("Сотрудник не найден", status_code=404)
+    choices = services.users.choices()
+    body = error_block(error)
+    if summary is not None:
+        body += (
+            "<p>" + chip("Передача выполнена", "ok") + "</p>"
+            f"<p>Техники обработано: {summary['devices']}. "
+            f"Рабочих мест: {summary['workplaces']}. "
+            f"Статус: {esc(STATUS_LABELS.get(summary['status'], summary['status'])
+                            or 'не менялся')}.</p>"
+        )
+        if summary.get("errors"):
+            errors = "".join(
+                f"<li>{esc(item)}</li>" for item in summary["errors"][:10]
+            )
+            body += f"<div class='card'><div class='title'>Не выполнено</div><ul>{errors}</ul></div>"
+    if key:
+        card = services.transfer.card(key) or {}
+        devices = card.get("devices") or []
+        workplaces = card.get("workplaces") or []
+        body += f"<p class='actions'><a class='btn btn-ghost' href='/entity/users/{esc(key)}'>Карточка сотрудника</a></p>"
+        body += render_table(Table(
+            ["Техника", "Номер"],
+            [[esc(item.get("equipment_type") or ""),
+              esc(item.get("equipment_no") or "")] for item in devices],
+            empty="За сотрудником не числится техника.",
+        ))
+        body += render_table(Table(
+            ["Рабочее место", "Код"],
+            [[esc(item.get("location") or ""), esc(item.get("code") or "")]
+             for item in workplaces],
+            empty="За сотрудником не закреплены рабочие места.",
+        ))
+    user_field = (
+        f"<p><b>Сотрудник:</b> {esc(key)}</p>" if key else
+        "<div><label>Сотрудник</label><select name='user' required>" +
+        "".join(f"<option value='{esc(value)}'>{esc(label)}</option>"
+                for value, label in choices) + "</select></div>"
+    )
+    target_options = "".join(
+        f"<option value='{esc(value)}'>{esc(label)}</option>"
+        for value, label in choices if value != key
+    )
+    status_options = "".join(
+        f"<option value='{code}'>{esc(label)}</option>"
+        for code, label in (("fired", "Уволен"), ("active", "Активен"),
+                            ("works", "Работает"))
+    )
+    action = (f"/entity/users/{quote(key, safe='')}/transfer" if key
+              else "/entity/users/transfer")
+    body += (
+        f"<form method='post' action='{action}' class='card'>"
+        f"<div class='grid'>{user_field}"
+        "<div><label>Что сделать</label><select name='mode'>"
+        "<option value='storage'>Вернуть технику на склад и освободить РМ</option>"
+        "<option value='transfer'>Передать технику и РМ другому сотруднику</option>"
+        "<option value='status'>Только сменить статус, связи не трогать</option>"
+        "</select></div>"
+        f"<div><label>Новый сотрудник</label><select name='target'>{target_options}</select></div>"
+        f"<div><label>Статус</label><select name='status'>{status_options}</select></div>"
+        "</div><div class='actions'><button class='btn btn-primary'>"
+        "Выполнить</button> <a class='btn btn-ghost' href='/entity/users'>К списку</a>"
+        "</div></form>"
+    )
+    return _page(request, account, "Передать дела", body, "/entity/users")
+
+
+async def _users_transfer_run(request: Request, key: str = "") -> HTMLResponse:
+    """Выполняет увольнение или перевод сотрудника."""
+    account = _login_or_none(request)
+    if account is None:
+        return _login_redirect()
+    if not can_edit(account):
+        return _denied(account)
+    form = await request.form()
+    login = str(key or form.get("user") or "").strip()
+    if not login:
+        return _users_transfer_page(request, "", error="Выберите сотрудника.")
+    mode = str(form.get("mode") or "storage")
+    target = str(form.get("target") or "") if mode == "transfer" else ""
+    status = str(form.get("status") or "fired") if mode != "transfer" else "fired"
+    try:
+        summary = services_for(request, account).transfer.run(
+            login, mode=mode, target_login=target, status=status,
+            author=str(account["login"]),
+        )
+    except CmdbError as exc:
+        return _users_transfer_page(request, login, error=str(exc))
+    return _users_transfer_page(request, login, summary=summary)
+
+
 def _list_body(database, entity: str, rows: list[dict], values: dict,
                account: dict, saved: list[dict] | None = None) -> str:
     """Фильтры, кнопки действий и таблица списка."""
@@ -4268,13 +4868,32 @@ def _list_body(database, entity: str, rows: list[dict], values: dict,
         cells = [key_cell]
         for name in names:
             cells.append(esc(_value_text(name, row.get(name))))
-        cells.append(
-            "<div class='row-actions'>"
+        row_actions = (
             f"<a class='btn btn-ghost' href='/entity/{entity}/{esc(key)}'>"
             "Карточка</a>"
-            f"<a class='btn btn-ghost' "
-            f"href='/entity/{entity}/{esc(key)}/history'>История</a></div>"
         )
+        if can_edit(account):
+            row_actions += (
+                f"<a class='btn btn-ghost' href='/entity/{entity}/{esc(key)}'>"
+                "Изменить</a>"
+            )
+        row_actions += (
+            f"<a class='btn btn-ghost' "
+            f"href='/entity/{entity}/{esc(key)}/history'>История</a>"
+        )
+        if entity == "users" and can_edit(account):
+            row_actions += (
+                f"<a class='btn btn-ghost' "
+                f"href='/entity/users/{esc(key)}/transfer'>Передать дела</a>"
+            )
+        if str(account.get("role")) == "admin":
+            row_actions += (
+                f"<form method='post' style='display:inline' "
+                f"action='/entity/{entity}/{esc(key)}/delete' "
+                f"data-confirm='Удалить запись {esc(key)}?'>"
+                "<button class='btn btn-ghost'>Удалить</button></form>"
+            )
+        cells.append(f"<div class='row-actions'>{row_actions}</div>")
         table_rows.append(cells)
     actions = []
     if can_edit(account):
@@ -4282,8 +4901,28 @@ def _list_body(database, entity: str, rows: list[dict], values: dict,
             f"<a class='btn btn-primary' href='/entity/{entity}/new/form'>"
             "Добавить</a>"
         )
+        actions.append(
+            f"<a class='btn' href='/entity/{entity}/import'>Импорт</a>"
+        )
+    actions.append(
+        f"<a class='btn' href='/entity/{entity}/at-date'>Состояние на дату</a>"
+    )
+    if can_edit(account):
+        actions.append(
+            f"<a class='btn' href='/entity/{entity}/bulk'>Массовые</a>"
+        )
+    actions.append(
+        f"<a class='btn' href='/entity/{entity}/labels'>Печать наклеек</a>"
+    )
+    if entity == "users" and can_edit(account):
+        actions.append(
+            "<a class='btn' href='/entity/users/transfer'>Передать дела</a>"
+        )
     actions.append(
         f"<a class='btn' href='/entity/{entity}/export.csv'>Экспорт CSV</a>"
+    )
+    actions.append(
+        f"<a class='btn' href='/entity/{entity}/export.xlsx'>Экспорт Excel</a>"
     )
     condition, params = scope_sql(database, entity,
                                   department_scope(account))
@@ -4296,7 +4935,9 @@ def _list_body(database, entity: str, rows: list[dict], values: dict,
         + f"<p class='actions'>{''.join(actions)}</p>"
         + render_table(Table(columns, table_rows,
                              foot=f"Строк: {len(rows)}. Фильтры ищут по "
-                                  "части значения."))
+                                  "части значения.",
+                             empty="Записей пока нет. Нажмите «Добавить», "
+                                   "чтобы создать первую запись."))
     )
 
 
@@ -4496,6 +5137,8 @@ def _card_body(request: Request, account: dict, entity: str,
     )
     parts.append(
         "<p class='actions'>"
+        f"<a class='btn btn-ghost' href='/entity/{entity}/{key}/document'>"
+        "Печать документа</a>"
         f"<a class='btn btn-ghost' href='/entity/{entity}/{key}/history'>"
         "История версий</a>"
         f"<a class='btn btn-ghost' href='/entity/{entity}'>К списку</a></p>"
@@ -4769,7 +5412,12 @@ if __name__ == "__main__":
     if "--port" in _args:
         _port = int(_args[_args.index("--port") + 1])
     # TLS: сертификат и ключ вне папки приложения, пути — в config.json.
-    _settings = load_settings(load_config())
+    _config = load_config()
+    try:
+        ensure_valid_config(_config)
+    except ConfigError as _exc:
+        raise SystemExit(str(_exc)) from None
+    _settings = load_settings(_config)
     _tls: dict = {}
     if _settings.ssl_certfile:
         _tls = {"ssl_certfile": _settings.ssl_certfile,
