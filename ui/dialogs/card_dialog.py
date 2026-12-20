@@ -19,6 +19,7 @@ from PyQt5.QtGui import QDesktopServices
 from PyQt5.QtWidgets import (
     QAbstractItemView,
     QDialog,
+    QMenu,
     QHBoxLayout,
     QLabel,
     QMessageBox,
@@ -37,7 +38,11 @@ from ui.dialogs.maintenance_dialog import MaintenanceDialog
 from ui.dialogs.transfer_dialog import TransferDialog
 from ui.design.theme import repolish
 from ui.widgets.tabs import ProjectTabWidget
-from utils.documents import build_record_document, write_document
+from utils.documents import (
+    build_record_document,
+    create_act_document,
+    write_document,
+)
 from utils.errors import CmdbError
 from utils.fields import ENTITY_LABELS, FIELDS
 from utils.timeutil import to_local_text
@@ -190,7 +195,15 @@ class CardDialog(QDialog):
         self.document_button.setToolTip(
             "Акт приёма-передачи, лист рабочего места или паспорт техники"
         )
-        self.document_button.clicked.connect(self._print_document)
+        self.document_menu = QMenu(self.document_button)
+        passport_action = self.document_menu.addAction("Карточка устройства")
+        passport_action.triggered.connect(self._print_document)
+        if self.equipment_type:
+            issue_action = self.document_menu.addAction("Акт выдачи")
+            issue_action.triggered.connect(lambda: self._print_act("issue"))
+            return_action = self.document_menu.addAction("Акт возврата")
+            return_action.triggered.connect(lambda: self._print_act("return"))
+        self.document_button.setMenu(self.document_menu)
         self.transfer_button = QPushButton("Передать дела")
         self.transfer_button.setObjectName("secondary")
         self.transfer_button.setToolTip("Вернуть технику или передать её другому сотруднику")
@@ -281,6 +294,27 @@ class CardDialog(QDialog):
             to_local_text(str(current.get("valid_to", "") or "")) or "по настоящее время",
         ))
         rows.append(("Автор версии", str(current.get("created_by") or "—")))
+
+        if self.equipment_type:
+            device_id = current.get("device_id")
+            issue = (
+                self.services.acts.last_act(int(device_id), "issue")
+                if device_id is not None else None
+            )
+            ret = (
+                self.services.acts.last_act(int(device_id), "return")
+                if device_id is not None else None
+            )
+            issue_text = (
+                f"{issue['act_no']} от {issue['act_date']}"
+                if issue else "—"
+            )
+            return_text = (
+                f"{ret['act_no']} от {ret['act_date']}"
+                if ret else "—"
+            )
+            rows.append(("Последний акт выдачи", issue_text))
+            rows.append(("Последний акт возврата", return_text))
 
         self.details_view.setRowCount(len(rows))
         for row, (caption, value) in enumerate(rows):
@@ -804,6 +838,24 @@ class CardDialog(QDialog):
         except (OSError, ValueError, CmdbError) as exc:
             QMessageBox.warning(self, "Документ", f"Не удалось подготовить документ:\n{exc}")
             return
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
+
+    def _print_act(self, act_type: str) -> None:
+        """Формирует акт приёма-передачи и открывает его в браузере."""
+        folder = self._document_folder()
+        if folder is None:
+            QMessageBox.warning(self, "Акт", "Каталог выгрузки не задан.")
+            return
+        try:
+            path = create_act_document(
+                self.services, self.entity, self.key, act_type, folder
+            )
+        except (OSError, ValueError, RuntimeError, Exception) as exc:
+            QMessageBox.warning(
+                self, "Акт", f"Не удалось подготовить акт:\n{exc}"
+            )
+            return
+        self.reload()
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
 
     def _detach_placement(self) -> None:
