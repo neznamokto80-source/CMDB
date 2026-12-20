@@ -19,7 +19,6 @@ from PyQt5.QtWidgets import (
     QWidget,
 )
 
-from gui.version import APP_NAME
 from ui import style
 from ui.design import icons, theme
 from ui.design.widgets import IconButton
@@ -215,9 +214,6 @@ class TopBar(QFrame):
         self.logo_label = QLabel("CMDB", brand)
         self.logo_label.setObjectName("topbar_logo_text")
         brand_text.addWidget(self.logo_label)
-        subtitle = QLabel(APP_NAME, brand)
-        subtitle.setObjectName("topbar_logo_subtitle")
-        brand_text.addWidget(subtitle)
         brand_layout.addLayout(brand_text)
         layout.addWidget(brand)
 

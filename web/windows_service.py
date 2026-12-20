@@ -11,10 +11,14 @@
 """
 from __future__ import annotations
 
+import ctypes
 import json
 import os
 import subprocess
 import sys
+import tempfile
+import traceback
+import uuid
 from pathlib import Path
 
 # Скрипт запускается и как отдельный файл (python web/windows_service.py):
@@ -118,16 +122,19 @@ def service_status() -> dict:
                 "message": f"Не удалось проверить службу: {exc}"}
 
 
-def _run_script(*arguments: str) -> dict:
-    script = Path(__file__).resolve()
+def _is_admin() -> bool:
+    """Запущено ли текущее приложение с правами администратора."""
+    if os.name != "nt":
+        return False
     try:
-        answer = subprocess.run(
-            [sys.executable, str(script), *arguments],
-            cwd=str(ROOT), capture_output=True, text=True, timeout=30,
-        )
-    except Exception as exc:  # noqa: BLE001 - показываем причину
-        return {"ok": False, "message": f"Не удалось выполнить: {exc}"}
-    text = ((answer.stdout or "") + (answer.stderr or "")).strip()
+        return bool(ctypes.windll.shell32.IsUserAnAdmin())
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _result_from_output(returncode: int, text: str) -> dict:
+    """Разбирает вывод команды службы в результат для интерфейса."""
+    text = (text or "").strip()
     lowered = text.lower()
     access_denied = (
         "отказано в доступе" in lowered
@@ -137,7 +144,7 @@ def _run_script(*arguments: str) -> dict:
     # pywin32 при отказе в доступе печатает «Error installing service: …» и всё
     # равно завершается с кодом 0, поэтому смотрим и текст вывода.
     failed = (
-        answer.returncode != 0
+        returncode != 0
         or "error installing service" in lowered
         or "error starting service" in lowered
         or "error stopping service" in lowered
@@ -148,11 +155,133 @@ def _run_script(*arguments: str) -> dict:
     if failed:
         if access_denied:
             return {"ok": False,
-                    "message": "Нужны права администратора. Запустите программу "
-                               "от имени администратора и повторите."}
+                    "message": "Не удалось изменить службу: Windows не дала "
+                               "права администратора. Подтвердите запрос прав "
+                               "и повторите."}
         return {"ok": False, "message": text or
-                f"Команда завершилась с кодом {answer.returncode}."}
+                f"Команда завершилась с кодом {returncode}."}
     return {"ok": True, "message": text or "Готово."}
+
+
+def _run_script_elevated(arguments: tuple[str, ...]) -> dict:
+    """Запускает только команду службы с правами администратора.
+
+    Приложение при этом не перезапускается: Windows показывает запрос прав
+    (UAC), дочерний процесс меняет службу и возвращает результат.
+    """
+    class ShellExecuteInfoW(ctypes.Structure):
+        _fields_ = [
+            ("cbSize", ctypes.c_uint32),
+            ("fMask", ctypes.c_uint32),
+            ("hwnd", ctypes.c_void_p),
+            ("lpVerb", ctypes.c_wchar_p),
+            ("lpFile", ctypes.c_wchar_p),
+            ("lpParameters", ctypes.c_wchar_p),
+            ("lpDirectory", ctypes.c_wchar_p),
+            ("nShow", ctypes.c_int),
+            ("hInstApp", ctypes.c_void_p),
+            ("lpIDList", ctypes.c_void_p),
+            ("lpClass", ctypes.c_wchar_p),
+            ("hkeyClass", ctypes.c_void_p),
+            ("dwHotKey", ctypes.c_uint32),
+            ("hIcon", ctypes.c_void_p),
+            ("hProcess", ctypes.c_void_p),
+        ]
+
+    output_file = (Path(tempfile.gettempdir())
+                   / f"cmdb_service_{os.getpid()}_{uuid.uuid4().hex}.json")
+    script = Path(__file__).resolve()
+    parameters = subprocess.list2cmdline(
+        [str(script), "--elevated-run", str(output_file), *arguments]
+    )
+    shell32 = ctypes.WinDLL("shell32", use_last_error=True)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    shell32.ShellExecuteExW.argtypes = [ctypes.POINTER(ShellExecuteInfoW)]
+    shell32.ShellExecuteExW.restype = ctypes.c_int
+    kernel32.WaitForSingleObject.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+    kernel32.WaitForSingleObject.restype = ctypes.c_uint32
+    kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+    kernel32.CloseHandle.restype = ctypes.c_int
+    info = ShellExecuteInfoW()
+    info.cbSize = ctypes.sizeof(ShellExecuteInfoW)
+    info.fMask = 0x00000040  # SEE_MASK_NOCLOSEPROCESS
+    info.lpVerb = "runas"
+    info.lpFile = sys.executable
+    info.lpParameters = parameters
+    info.lpDirectory = str(ROOT)
+    info.nShow = 0  # SW_HIDE
+    if not shell32.ShellExecuteExW(ctypes.byref(info)):
+        error = ctypes.get_last_error()
+        if error == 1223:  # пользователь отменил запрос UAC
+            return {"ok": False,
+                    "message": "Запуск службы отменён: нужно подтвердить "
+                               "запрос прав администратора Windows."}
+        return {"ok": False,
+                "message": f"Не удалось запросить права администратора "
+                           f"для службы (код {error})."}
+    try:
+        kernel32.WaitForSingleObject(info.hProcess, 60000)
+    finally:
+        if info.hProcess:
+            kernel32.CloseHandle(info.hProcess)
+    try:
+        data = json.loads(output_file.read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001 - дочерний процесс мог не создать файл
+        data = {"returncode": 1,
+                "output": "Команда службы не вернула результат."}
+    finally:
+        try:
+            output_file.unlink()
+        except OSError:
+            pass
+    return _result_from_output(int(data.get("returncode", 0)),
+                               str(data.get("output") or ""))
+
+
+def _run_script(*arguments: str) -> dict:
+    script = Path(__file__).resolve()
+    # Без прав администратора повышаем только команду службы (UAC),
+    # а не перезапускаем всё приложение.
+    if os.name == "nt" and not _is_admin():
+        return _run_script_elevated(arguments)
+    try:
+        answer = subprocess.run(
+            [sys.executable, str(script), *arguments],
+            cwd=str(ROOT), capture_output=True, text=True, timeout=30,
+        )
+    except Exception as exc:  # noqa: BLE001 - показываем причину
+        return {"ok": False, "message": f"Не удалось выполнить: {exc}"}
+    text = ((answer.stdout or "") + (answer.stderr or "")).strip()
+    return _result_from_output(answer.returncode, text)
+
+
+def _run_elevated_action(arguments: list[str]) -> tuple[int, str]:
+    """Выполняет команду службы в процессе с правами администратора."""
+    import contextlib
+    import io
+
+    actions = [str(item).lower() for item in arguments]
+    if "install" in actions or "start" in actions:
+        _configure_service_environment()
+    buffer = io.StringIO()
+    code = 0
+    with contextlib.redirect_stdout(buffer), contextlib.redirect_stderr(buffer):
+        try:
+            old_argv = sys.argv
+            sys.argv = [sys.argv[0], *arguments]
+            try:
+                win32serviceutil.HandleCommandLine(CmdbWebService)
+            finally:
+                sys.argv = old_argv
+        except SystemExit as exc:
+            value = exc.code
+            code = value if isinstance(value, int) else (0 if value is None else 1)
+        except Exception:  # noqa: BLE001
+            traceback.print_exc()
+            code = 1
+        if "install" in actions:
+            _configure_service_environment()
+    return code, buffer.getvalue()
 
 
 def _pywin32_dirs() -> list[str]:
@@ -247,7 +376,8 @@ def install_service(host: str, port: int, cert: str = "",
     save_service_settings(host, port, cert, key)
     result = _run_script("--startup", "auto", "install")
     if result.get("ok"):
-        _configure_service_environment()
+        if _is_admin():
+            _configure_service_environment()
         status = service_status()
         if not status.get("installed"):
             return {"ok": False,
@@ -266,7 +396,8 @@ def start_service() -> dict:
         return {"ok": False,
                 "message": check["message"] + "\n" + check.get("hint", "")}
     # Повторно задаём окружение: служба могла быть установлена старой версией.
-    _configure_service_environment()
+    if _is_admin():
+        _configure_service_environment()
     result = _run_script("start")
     if result.get("ok"):
         result["message"] = f"Служба {SERVICE_NAME} запущена."
@@ -406,6 +537,22 @@ except ImportError:  # pragma: no cover - без pywin32 служба не со�
 
 
 if __name__ == "__main__":
+    if len(sys.argv) > 2 and sys.argv[1] == "--elevated-run":
+        output_path = Path(sys.argv[2])
+        elevated_args = sys.argv[3:]
+        if CmdbWebService is None:
+            code, text = 2, "Не установлен pywin32: python -m pip install pywin32"
+        else:
+            code, text = _run_elevated_action(elevated_args)
+        try:
+            output_path.write_text(
+                json.dumps({"returncode": code, "output": text},
+                           ensure_ascii=False),
+                encoding="utf-8",
+            )
+        except OSError:
+            pass
+        raise SystemExit(code)
     if CmdbWebService is None:
         print("Не установлен pywin32: python -m pip install pywin32",
               file=sys.stderr)

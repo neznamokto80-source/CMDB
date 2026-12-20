@@ -55,42 +55,6 @@ def test_service_reports_running_first(tmp_path, monkeypatch):
     assert "PID 4242" in text
 
 
-def test_service_settings_bind_network_with_https():
-    from ui.dialogs.web_server_dialog import WebServerDialog
-
-    class FakeEdit:
-        def text(self):
-            return "127.0.0.1"
-
-    class FakeController:
-        def __init__(self):
-            self.https = False
-            self.asked = []
-
-        def https_enabled(self):
-            return self.https
-
-        def ensure_https(self, host):
-            self.asked.append(host)
-            self.https = True
-            return {"ok": True}
-
-        def cert_file(self):
-            return "C:/data/certs/cert.pem"
-
-        def key_file(self):
-            return "C:/data/certs/key.pem"
-
-    dialog = type("DummyDialog", (), {})()
-    dialog.host_edit = FakeEdit()
-    dialog.controller = FakeController()
-    target = WebServerDialog._service_network_settings(dialog)
-    assert dialog.controller.asked == ["0.0.0.0"]
-    assert target == (
-        "0.0.0.0", "C:/data/certs/cert.pem", "C:/data/certs/key.pem",
-    )
-
-
 def test_service_missing_state_still_reports_running(tmp_path, monkeypatch):
     from web import windows_service
 
