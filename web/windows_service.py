@@ -163,6 +163,13 @@ def _result_from_output(returncode: int, text: str) -> dict:
     return {"ok": True, "message": text or "Готово."}
 
 
+def _command_prefix() -> list[str]:
+    """Как запустить служебную команду: скриптом или самим EXE."""
+    if getattr(sys, "frozen", False):
+        return [sys.executable, "--service-command"]
+    return [sys.executable, str(Path(__file__).resolve())]
+
+
 def _run_script_elevated(arguments: tuple[str, ...]) -> dict:
     """Запускает только команду службы с правами администратора.
 
@@ -190,9 +197,8 @@ def _run_script_elevated(arguments: tuple[str, ...]) -> dict:
 
     output_file = (Path(tempfile.gettempdir())
                    / f"cmdb_service_{os.getpid()}_{uuid.uuid4().hex}.json")
-    script = Path(__file__).resolve()
     parameters = subprocess.list2cmdline(
-        [str(script), "--elevated-run", str(output_file), *arguments]
+        [*_command_prefix(), "--elevated-run", str(output_file), *arguments]
     )
     shell32 = ctypes.WinDLL("shell32", use_last_error=True)
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -239,14 +245,13 @@ def _run_script_elevated(arguments: tuple[str, ...]) -> dict:
 
 
 def _run_script(*arguments: str) -> dict:
-    script = Path(__file__).resolve()
     # Без прав администратора повышаем только команду службы (UAC),
     # а не перезапускаем всё приложение.
     if os.name == "nt" and not _is_admin():
         return _run_script_elevated(arguments)
     try:
         answer = subprocess.run(
-            [sys.executable, str(script), *arguments],
+            [*_command_prefix(), *arguments],
             cwd=str(ROOT), capture_output=True, text=True, timeout=30,
         )
     except Exception as exc:  # noqa: BLE001 - показываем причину
@@ -536,10 +541,12 @@ except ImportError:  # pragma: no cover - без pywin32 служба не со�
     CmdbWebService = None  # type: ignore[assignment]
 
 
-if __name__ == "__main__":
-    if len(sys.argv) > 2 and sys.argv[1] == "--elevated-run":
-        output_path = Path(sys.argv[2])
-        elevated_args = sys.argv[3:]
+def cli(argv: list[str] | None = None) -> int:
+    """Команды службы из командной строки (в том числе из EXE)."""
+    arguments = list(sys.argv[1:] if argv is None else argv)
+    if len(arguments) > 1 and arguments[0] == "--elevated-run":
+        output_path = Path(arguments[1])
+        elevated_args = arguments[2:]
         if CmdbWebService is None:
             code, text = 2, "Не установлен pywin32: python -m pip install pywin32"
         else:
@@ -552,16 +559,30 @@ if __name__ == "__main__":
             )
         except OSError:
             pass
-        raise SystemExit(code)
+        return code
     if CmdbWebService is None:
         print("Не установлен pywin32: python -m pip install pywin32",
               file=sys.stderr)
-        raise SystemExit(2)
-    win32serviceutil.HandleCommandLine(CmdbWebService)
+        return 2
+    try:
+        old_argv = sys.argv
+        sys.argv = [sys.argv[0], *arguments]
+        try:
+            win32serviceutil.HandleCommandLine(CmdbWebService)
+        finally:
+            sys.argv = old_argv
+    except SystemExit as exc:
+        value = exc.code
+        return value if isinstance(value, int) else (0 if value is None else 1)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(cli())
 
 
 __all__ = [
     "SERVICE_NAME", "SERVICE_DISPLAY_NAME", "component_status",
     "service_status", "install_service", "start_service", "stop_service",
-    "remove_service", "save_service_settings", "CmdbWebService",
+    "remove_service", "save_service_settings", "CmdbWebService", "cli",
 ]

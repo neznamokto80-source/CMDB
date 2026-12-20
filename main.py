@@ -235,7 +235,13 @@ def show_startup_error(exc: BaseException) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     """Запуск приложения. Возвращает код выхода."""
-    args = parse_args(argv if argv is not None else sys.argv[1:])
+    raw_args = list(argv if argv is not None else sys.argv[1:])
+    # Служебный режим для собранного EXE: команды службы Windows без окна.
+    if raw_args[:1] == ["--service-command"]:
+        from web.windows_service import cli as service_cli
+
+        return service_cli(raw_args[1:])
+    args = parse_args(raw_args)
 
     # Версия: печатаем и выходим до конфига, журналов, Qt и базы.
     if args.version:
