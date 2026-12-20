@@ -154,7 +154,7 @@ class UserEditDialog(QDialog):
             QDialogButtonBox.Ok | QDialogButtonBox.Cancel, self
         )
         save = self.buttons.button(QDialogButtonBox.Ok)
-        save.setText("Проверить")
+        save.setText("Сохранить")
         save.setObjectName("primary")
         self.buttons.button(QDialogButtonBox.Cancel).setText("Отмена")
         self.buttons.accepted.connect(self.review)

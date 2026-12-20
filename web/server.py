@@ -399,6 +399,9 @@ class WebServerController:
                 return {"ok": True, "message": f"Сервер уже работает: {status['url']}"}
             # Сервер запущен на другом адресе или порту — перезапускаем.
             self.stop_local()
+        # Сертификат создаётся автоматически при первом запуске веб-версии.
+        if not self.https_enabled():
+            self.ensure_https(self.host)
         # Локально (127.0.0.1, ::1, localhost) сертификат не нужен.
         # Для остальных адресов HTTPS обязателен.
         local = is_local_host(self.host)
@@ -546,6 +549,21 @@ class WebServerController:
         """Настроен ли HTTPS: оба файла заданы и существуют."""
         cert, key = self.cert_file(), self.key_file()
         return bool(cert and key and Path(cert).exists() and Path(key).exists())
+
+    def cert_expiry(self) -> str:
+        """Дата окончания сертификата (пусто, если сертификата нет)."""
+        cert = self.cert_file()
+        if not cert or not Path(cert).exists():
+            return ""
+        try:
+            from cryptography import x509
+            from cryptography.hazmat.backends import default_backend
+            certificate = x509.load_pem_x509_certificate(
+                Path(cert).read_bytes(), default_backend()
+            )
+            return certificate.not_valid_after.strftime("%d.%m.%Y")
+        except Exception:  # noqa: BLE001
+            return ""
 
     def ensure_https(self, host: str = "") -> dict:
         """Создаёт самоподписанный сертификат и включает HTTPS в конфиге.

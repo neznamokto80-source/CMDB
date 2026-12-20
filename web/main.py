@@ -4526,10 +4526,11 @@ def create_app(path: str | None = None,
                       else chip("не найден", "warn"))
                    + "</p>")
             + card("HTTPS для телефона и другого компьютера",
-                   "<p>Сертификат создаётся одной кнопкой: локальные адреса "
-                   "и имя компьютера попадут в сертификат автоматически.</p>"
+                   "<p>Сертификат создаётся автоматически при первом запуске веб-версии. "
+                   "Локальные адреса и имя компьютера попадут в сертификат автоматически.</p>"
+                   "<p>Сертификат действует до: " + esc(__import__("web.server",fromlist=["WebServerController"]).WebServerController(db_path=application.state.db_path).cert_expiry()) + "</p>" if __import__("web.server",fromlist=["WebServerController"]).WebServerController(db_path=application.state.db_path).cert_expiry() else ""
                    "<form method='post' action='/server/https'>"
-                   "<button class='btn btn-primary'>Включить HTTPS</button>"
+                   "<button class='btn btn-primary'>Перегенерировать HTTPS</button>"
                    "</form>"
                    "<p class='muted'>После включения перезапустите сервер "
                    "в программе и откройте адрес https://&lt;адрес ПК&gt;:порт. "
