@@ -83,6 +83,17 @@ HIDDEN_IMPORTS = [
     "starlette",
     "multipart",
     "python_multipart",
+    # Служба Windows: pywin32 внутри EXE, без установленного Python на ПК.
+    "web.windows_service",
+    "win32service",
+    "win32serviceutil",
+    "servicemanager",
+    "win32event",
+    "win32api",
+    "win32con",
+    "win32timezone",
+    "pywintypes",
+    "pythoncom",
     "web",
     "web.main",
     "web.server",
@@ -167,6 +178,7 @@ PROJECT_MODULES = [
     "main_cli",
     "web.main",
     "web.server",
+    "web.windows_service",
 ]
 
 
@@ -441,6 +453,18 @@ def _build_command(name: str, entry: Path, windowed: bool, onefile: bool) -> lis
             print(f"  [пропущен collect-submodules] {package} — не установлен")
             continue
         command.extend(["--collect-submodules", package])
+
+    # DLL pywin32 (pywintypes312.dll, pythoncom312.dll) кладём в корень
+    # сборки: без них импорт pywintypes падает на чистом компьютере.
+    try:
+        import pythoncom
+        import pywintypes
+
+        for dll in (Path(pywintypes.__file__), Path(pythoncom.__file__)):
+            if dll.is_file():
+                command.extend(["--add-binary", f"{dll}{os.pathsep}."])
+    except ImportError:
+        pass
 
     for module in EXCLUDED_MODULES:
         command.extend(["--exclude-module", module])

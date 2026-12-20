@@ -96,11 +96,14 @@ class WebServerDialog(QDialog):
         # --- этот компьютер ------------------------------------------- #
         local = QGroupBox("На этом компьютере")
         local_form = QFormLayout(local)
-        self.host_edit = QLineEdit(
-            str(self._web_section.get("host") or DEFAULT_HOST)
-        )
-        self.host_edit.setToolTip("127.0.0.1 — только этот компьютер, "
-                                  "0.0.0.0 — вся локальная сеть")
+        configured_host = str(self._web_section.get("host") or NETWORK_HOST)
+        # Локальный адрес больше не нужен: сервер должен открываться
+        # и по реальному IP компьютера (например, 192.168.0.103).
+        if is_local_host(configured_host):
+            configured_host = NETWORK_HOST
+        self.host_edit = QLineEdit(configured_host)
+        self.host_edit.setToolTip("0.0.0.0 — вся локальная сеть (доступ по IP "
+                                  "компьютера), 127.0.0.1 — только этот компьютер")
         self.port_spin = QSpinBox()
         self.port_spin.setRange(1, 65535)
         try:
@@ -476,17 +479,21 @@ class WebServerDialog(QDialog):
 
     def start_local(self) -> None:
         host = self.host_edit.text().strip() or NETWORK_HOST
-        if not is_local_host(host):
-            category = self.controller.network_category()
-            if category.lower() == "public" or category == "Общедоступная":
-                if QMessageBox.question(
-                    self, "Сеть общедоступная",
-                    "Компьютер в общедоступной сети. Сервер будет доступен "
-                    "другим устройствам сети только по HTTPS с паролем. "
-                    "Продолжить запуск?",
-                ) != QMessageBox.Yes:
-                    return
-        if not is_local_host(host) and not self.controller.https_enabled():
+        # Запуск с вкладки «На этом компьютере» тоже слушает всю локальную
+        # сеть: веб открывается по реальному IP компьютера.
+        if is_local_host(host):
+            host = NETWORK_HOST
+            self.host_edit.setText(host)
+        category = self.controller.network_category()
+        if category.lower() == "public" or category == "Общедоступная":
+            if QMessageBox.question(
+                self, "Сеть общедоступная",
+                "Компьютер в общедоступной сети. Сервер будет доступен "
+                "другим устройствам сети только по HTTPS с паролем. "
+                "Продолжить запуск?",
+            ) != QMessageBox.Yes:
+                return
+        if not self.controller.https_enabled():
             created = self.controller.ensure_https(host)
             if not created.get("ok"):
                 QMessageBox.warning(
@@ -494,6 +501,7 @@ class WebServerDialog(QDialog):
                     str(created.get("message") or "Не удалось включить HTTPS"),
                 )
                 return
+            self._web_section = self._load_web_section()
         result = self.controller.start_local(
             host, int(self.port_spin.value())
         )

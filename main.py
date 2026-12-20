@@ -236,6 +236,11 @@ def show_startup_error(exc: BaseException) -> None:
 def main(argv: list[str] | None = None) -> int:
     """Запуск приложения. Возвращает код выхода."""
     raw_args = list(argv if argv is not None else sys.argv[1:])
+    # Режим самой службы Windows: SCM запускает CMDB.exe --service-run.
+    if raw_args[:1] == ["--service-run"]:
+        from web.windows_service import run_service_host
+
+        return run_service_host()
     # Служебный режим для собранного EXE: команды службы Windows без окна.
     if raw_args[:1] == ["--service-command"]:
         from web.windows_service import cli as service_cli
@@ -403,9 +408,11 @@ def main(argv: list[str] | None = None) -> int:
         logger.info("Создаю главное окно")
         splash.set_step(80, "Создание окна…")
         window = MainWindow(services, config)
-        # Полоса заполнена — только теперь открываем главное окно.
-        splash.finish()
+        # Сначала показываем готовое главное окно, затем закрываем окно
+        # запуска: между ними нет пустого промежутка и мелькания.
         window.show()
+        QApplication.processEvents()
+        splash.finish()
         logger.info("Окно открыто: %s", config.db_path)
         # Напоминания о сроках — после открытия окна: диалог не задерживает
         # запуск и не мешает, если сроков нет.
