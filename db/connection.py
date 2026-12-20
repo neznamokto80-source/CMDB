@@ -39,6 +39,7 @@ from db.migrations import (
 from db.schema_docs import ensure_schema_docs
 from utils.errors import DatabaseError
 from utils.paths import resource_path
+from utils.secrets_store import sanitize
 
 logger = logging.getLogger(__name__)
 
@@ -70,6 +71,18 @@ REQUIRED_TABLES = (
     "cartridges",
     "printer_cartridges",
     "saved_filters",
+    "ci_relation_types",
+    "ci_relationships_data",
+    "departments",
+    "locations",
+    "assignment_groups",
+    "assignment_group_members",
+    "sla_rules",
+    "ticket_counters",
+    "tickets_data",
+    "ticket_devices_data",
+    "ticket_activities",
+    "service_catalog_items",
 )
 REQUIRED_VIEWS = (
     "computers",
@@ -101,6 +114,9 @@ REQUIRED_VIEWS = (
     "v_workplace_equipment_history",
     "v_user_equipment_history",
     "v_printer_cartridges",
+    "ci_relationships",
+    "tickets",
+    "ticket_devices",
 )
 REQUIRED_INDEXES = (
     "ux_workplaces_code_current",
@@ -112,6 +128,10 @@ REQUIRED_INDEXES = (
     "ux_wp_equipment_pair",
     "ux_equipment_active_owner",
     "ux_user_equipment_pair",
+    "ux_ci_rel_active",
+    "ux_ci_rel_pair_active",
+    "ux_tickets_number_active",
+    "ux_ticket_devices_active",
 )
 REQUIRED_OBJECTS = REQUIRED_TABLES + REQUIRED_VIEWS + REQUIRED_INDEXES
 
@@ -413,8 +433,9 @@ def ensure_external_database(
         )
         return created
     except sqlite3.Error as exc:
-        logger.exception("Ошибка схемы внешней БД %s: %s", name, exc)
-        raise DatabaseError(f"Ошибка при создании схемы: {exc}") from exc
+        text = sanitize(str(exc))
+        logger.error("Ошибка схемы внешней БД %s: %s", name, text)
+        raise DatabaseError(f"Ошибка при создании схемы: {text}") from None
     finally:
         conn.close()
 

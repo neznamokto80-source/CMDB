@@ -16,19 +16,28 @@
   * сборка идёт только на проверенном Python 3.11–3.12: на Python 3.14
     PyQt5 5.15 даёт сбои запуска и плагина Qt (инцидент v3.14.0);
   * в готовом EXE проверяется наличие плагина Qt platforms/qwindows.dll;
+  * собранный CMDB.exe запускается с --version, вывод сверяется с APP_VERSION;
   * версия приложения в имя EXE не попадает: она видна только в справке
     приложения, поэтому обновление версии не меняет путь к файлу на сетевом
-    диске и ярлыки пользователей продолжают работать.
+    диске и ярлыки пользователей продолжают работать;
+  * если путь проекта или .venv содержит кириллицу (например, папка
+    облачного хранилища), Qt возвращает путь к плагинам с «???» и хук PyInstaller
+    не находит platforms/qwindows.dll. Тогда скрипт сам копирует проект и
+    .venv во временную папку на ASCII-пути, собирает EXE там, переносит
+    результат в dist проекта и удаляет временную папку. При ASCII-пути
+    копирования нет.
 """
 from __future__ import annotations
 
 import argparse
 import hashlib
 import importlib
+import os
 import shutil
 import struct
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 # На Windows консоль GitHub Actions в cp1252: русские строки без этого
@@ -44,8 +53,9 @@ BUILD_DIR = PROJECT_ROOT / "build"
 # Версия приложения — только для отчёта о сборке, не для имени файла.
 sys.path.insert(0, str(PROJECT_ROOT))
 try:
-    from gui.version import APP_VERSION
+    from gui.version import APP_NAME, APP_VERSION
 except Exception:  # pragma: no cover - сборка не должна падать из-за версии
+    APP_NAME = "CMDB"
     APP_VERSION = "0"
 
 # Проверенные версии Python для PyQt5 5.15 (CI собирает на 3.12).
@@ -158,6 +168,148 @@ PROJECT_MODULES = [
     "web.main",
     "web.server",
 ]
+
+
+# --------------------------------------------------------------------------- #
+#  Путь с кириллицей: временная сборка на ASCII-пути
+# --------------------------------------------------------------------------- #
+STAGING_PREFIX = "cmdb_build_ascii_"
+STAGING_ENV = "CMDB_BUILD_STAGED"
+#: Что не копируем во временную папку: служебные и рабочие каталоги.
+STAGING_SKIP = {
+    ".git", ".venv", "dist", "build", "__pycache__", ".pytest_cache",
+    "logs", "data", "exports", "attachments",
+    "рабочий стол",
+}
+
+
+def is_ascii_path(path: Path | str) -> bool:
+    """Путь состоит только из ASCII-символов."""
+    return str(path).isascii()
+
+
+def needs_ascii_staging(project_root: Path | str | None = None,
+                        python_executable: Path | str | None = None,
+                        prefix: Path | str | None = None) -> bool:
+    """Нужна ли сборка из временной папки на ASCII-пути.
+
+    Проверяются путь проекта и путь окружения Python (обычно .venv):
+    Qt и PyInstaller не находят плагины, если в пути есть кириллица.
+    """
+    root = Path(project_root if project_root is not None else PROJECT_ROOT)
+    exe = Path(python_executable if python_executable is not None
+               else sys.executable)
+    env_prefix = Path(prefix) if prefix is not None else Path(sys.prefix)
+    return not (
+        is_ascii_path(root)
+        and is_ascii_path(exe)
+        and is_ascii_path(env_prefix)
+    )
+
+
+def _ascii_temp_base() -> Path:
+    """Папка для временной сборки, путь к которой только ASCII."""
+    temp = Path(tempfile.gettempdir())
+    if is_ascii_path(temp):
+        return temp
+    drive = Path(os.environ.get("SystemDrive", "C:") + os.sep)
+    if is_ascii_path(drive) and drive.exists():
+        return drive
+    return temp
+
+
+def _staging_ignore(directory: str, names: list[str]) -> set[str]:
+    """Что не копировать из проекта во временную папку."""
+    ignored = set()
+    is_docs = Path(directory).name == "docs"
+    for name in names:
+        lower = name.lower()
+        if (lower in STAGING_SKIP or lower.startswith("dist_backup")
+                or lower.endswith(".spec")):
+            ignored.add(name)
+        elif is_docs and name == "design":
+            # Незакоммиченный каталог дизайна сборке не нужен.
+            ignored.add(name)
+    return ignored
+
+
+def prepare_ascii_build(project_root: Path | str,
+                        venv_path: Path | str | None = None
+                        ) -> tuple[Path, Path]:
+    """Готовит временную папку на ASCII-пути.
+
+    Копирует исходники проекта и окружение .venv. Возвращает корень
+    временной папки и путь к Python из скопированного .venv.
+    """
+    source = Path(project_root).resolve()
+    base = _ascii_temp_base()
+    root = Path(tempfile.mkdtemp(prefix=STAGING_PREFIX, dir=str(base)))
+    staged_project = root / "project"
+    shutil.copytree(source, staged_project, ignore=_staging_ignore)
+
+    source_venv = Path(venv_path) if venv_path is not None else Path(sys.prefix)
+    staged_venv = staged_project / ".venv"
+    if source_venv.is_dir():
+        shutil.copytree(
+            source_venv, staged_venv,
+            ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
+        )
+    python_exe = staged_venv / "Scripts" / "python.exe"
+    if not python_exe.exists():
+        python_exe = staged_venv / "bin" / "python"
+    if not python_exe.exists():
+        python_exe = Path(sys.executable)
+    return root, python_exe
+
+
+def staging_env(staged_project: Path) -> dict[str, str]:
+    """Окружение сборки: пути к плагинам Qt из ASCII-папки."""
+    env = os.environ.copy()
+    env[STAGING_ENV] = "1"
+    plugins = (staged_project / ".venv" / "Lib" / "site-packages"
+               / "PyQt5" / "Qt5" / "plugins")
+    if plugins.is_dir():
+        env["QT_PLUGIN_PATH"] = str(plugins)
+        platforms = plugins / "platforms"
+        if platforms.is_dir():
+            env["QT_QPA_PLATFORM_PLUGIN_PATH"] = str(platforms)
+    return env
+
+
+def cleanup_staging(root: Path) -> None:
+    """Удаляет временную папку сборки."""
+    try:
+        shutil.rmtree(root, ignore_errors=True)
+    except OSError:
+        pass
+
+
+def run_staged_build(args: list[str], project_root: Path | str = PROJECT_ROOT
+                     ) -> int:
+    """Собирает во временной ASCII-папке и переносит результат в dist."""
+    root, python_exe = prepare_ascii_build(project_root)
+    staged_project = root / "project"
+    print(f"\n=== Путь с кириллицей: временная сборка ===")
+    print(f"  Временная папка: {root}")
+    print(f"  Скопированы: исходники проекта и .venv")
+    print(f"  Python: {python_exe}")
+    command = [str(python_exe), str(staged_project / "build_exe.py"), *args]
+    try:
+        result = subprocess.run(
+            command, cwd=str(staged_project),
+            env=staging_env(staged_project),
+        )
+        staged_dist = staged_project / "dist"
+        if result.returncode == 0 and staged_dist.is_dir():
+            if DIST_DIR.exists():
+                shutil.rmtree(DIST_DIR)
+            DIST_DIR.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copytree(staged_dist, DIST_DIR)
+            print(f"  Готовый EXE перенесён в: {DIST_DIR}")
+        return result.returncode
+    finally:
+        cleanup_staging(root)
+        print(f"  Временная папка удалена: {root}")
 
 
 # --------------------------------------------------------------------------- #
@@ -293,8 +445,6 @@ def _build_command(name: str, entry: Path, windowed: bool, onefile: bool) -> lis
     for module in EXCLUDED_MODULES:
         command.extend(["--exclude-module", module])
 
-    import os
-
     for source, destination in _datas_existing():
         command.extend(["--add-data", f"{source}{os.pathsep}{destination}"])
 
@@ -392,6 +542,36 @@ def check_qt_platform(path: Path) -> tuple[bool, str]:
     return True, "плагин Qt platforms/qwindows.dll есть"
 
 
+def check_exe_version(path: Path, timeout: int = 60) -> tuple[bool, str]:
+    """Запускает EXE с --version и сверяет вывод с APP_VERSION."""
+    expected = f"{APP_NAME} {APP_VERSION}"
+    try:
+        result = subprocess.run(
+            [str(path), "--version"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout,
+        )
+    except subprocess.TimeoutExpired:
+        return False, f"EXE не ответил на --version за {timeout} с"
+    except OSError as exc:
+        return False, f"не удалось запустить EXE с --version: {exc}"
+    output = (result.stdout or "").strip()
+    if result.returncode != 0:
+        return False, (
+            f"EXE --version завершился с кодом {result.returncode}: "
+            f"{output or (result.stderr or '').strip()}"
+        )
+    if output != expected:
+        return False, (
+            f"версия EXE не совпадает: ожидалось «{expected}», "
+            f"получено «{output}»"
+        )
+    return True, f"--version: {output}"
+
+
 def check_exe(path: Path) -> tuple[bool, str]:
     """Проверяет, что файл — настоящий запускаемый EXE.
 
@@ -440,6 +620,9 @@ def verify_dist() -> bool:
             qt_ok, qt_note = check_qt_platform(item)
             print(f"    Qt: {'OK' if qt_ok else 'ОШИБКА'} — {qt_note}")
             fine = fine and qt_ok
+            ver_ok, ver_note = check_exe_version(item)
+            print(f"    Версия: {'OK' if ver_ok else 'ОШИБКА'} — {ver_note}")
+            fine = fine and ver_ok
         ok = ok and fine
     return ok
 
@@ -473,17 +656,25 @@ def report() -> None:
 # --------------------------------------------------------------------------- #
 def main(argv: list[str] | None = None) -> int:
     """Разбирает аргументы и выполняет сборку."""
+    raw_args = list(sys.argv[1:] if argv is None else argv)
     parser = argparse.ArgumentParser(description="Сборка EXE для CMDB")
     parser.add_argument("--gui", action="store_true", help="только GUI")
     parser.add_argument("--cli", action="store_true", help="только CLI")
     parser.add_argument("--onefile", action="store_true", help="один файл (по умолчанию)")
     parser.add_argument("--dir", action="store_true", help="папка с файлами")
     parser.add_argument("--clean", action="store_true", help="только очистка")
-    args = parser.parse_args(argv)
+    args = parser.parse_args(raw_args)
 
     if args.clean:
         clean()
         return 0
+
+    # Кириллица в пути проекта или .venv: Qt отдаёт путь к плагинам с «???»,
+    # поэтому собираем во временной папке на ASCII-пути автоматически.
+    if not os.environ.get(STAGING_ENV) and needs_ascii_staging():
+        print("Путь проекта или .venv содержит не-ASCII символы: "
+              "собираю во временной папке на ASCII-пути.")
+        return run_staged_build(raw_args, PROJECT_ROOT)
 
     onefile = not args.dir
     print("Режим:", "onefile" if onefile else "onedir")
@@ -508,6 +699,8 @@ def main(argv: list[str] | None = None) -> int:
 
     copy_runtime_files()
     dist_ok = verify_dist()
+    if os.environ.get(STAGING_ENV):
+        print(f"  Сборка шла во временной папке ASCII: {PROJECT_ROOT}")
 
     print("\n=== Итоги сборки ===")
     for name, success in results:

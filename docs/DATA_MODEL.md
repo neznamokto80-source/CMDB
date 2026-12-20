@@ -120,7 +120,7 @@ valid_to > valid_from)` и частичные UNIQUE-индексы «одна �
 | Таблица | Назначение |
 | --- | --- |
 | `audit_log` | журнал действий: кто, когда, что; `details` — JSON «было/стало»; `device_id` — ID техники для фильтра |
-| `schema_version` | применённые версии схемы (сейчас 25) |
+| `schema_version` | применённые версии схемы (сейчас 29) |
 | `schema_docs` | описания таблиц, колонок и представлений на русском |
 | `entity_types` | типы сущностей |
 
@@ -138,6 +138,25 @@ valid_to > valid_from)` и частичные UNIQUE-индексы «одна �
 Ключ создаётся автоматически: префикс и число, не повторяет удалённые
 ключи. `workplaces.code` — `РМ-0001`, `users.login` — `user-0001`,
 техника — `PC-0001`, `LT-0001`, `PRN-0001`, `MON-0001`, `PH-0001`.
+
+## ITSM-контур, связи КЕ и иерархия (схема v26–v29)
+
+* `ci_relation_types` — справочник типов связей КЕ (`connected_to`,
+  `powered_by`, `mounted_in`, `depends_on`) с обратными названиями.
+* `ci_relationships_data` + VIEW `ci_relationships` — версионный граф связей
+  «родитель → ребёнок»; цикл запрещён сервисом, на активную связь и пару
+  действуют частичные UNIQUE-индексы.
+* `departments`, `locations` — иерархические деревья подразделений и локаций
+  (старые плоские значения перенесены с сохранением ID, `parent_id = NULL`).
+* `assignment_groups`, `assignment_group_members` — рабочие группы и состав.
+* `sla_rules` — нормативы реакции и решения по типу и приоритету.
+* `ticket_counters`, `tickets_data` + VIEW `tickets`, `ticket_devices_data` +
+  VIEW `ticket_devices`, `ticket_activities` — заявки HD, инциденты INC,
+  изменения CHG (SCD2), связанные КЕ, ход работ с признаком `is_public`;
+  прежние `service_jobs_data` перенесены как изменения CHG.
+* `service_catalog_items` — шаблоны портала с `auto_escalate_to_incident`.
+* `app_users.user_id` — привязка учётной записи роли `requester` к
+  пользователю CMDB (`users_data.user_id`).
 
 ## Миграции
 

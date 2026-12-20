@@ -34,7 +34,8 @@ from utils.logging import (
     setup_logging,
 )
 from utils.paths import app_dir
-from utils.startup import open_log, prepare_database
+from utils.db_warning import take_warning
+from utils.startup import ask_move_plaintext_password, open_log, prepare_database
 
 logger = logging.getLogger(__name__)
 
@@ -80,6 +81,11 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         default=0,
         metavar="N",
         help="создать N демонстрационных рабочих мест (например, 500)",
+    )
+    parser.add_argument(
+        "--version",
+        action="store_true",
+        help="показать версию и выйти (без окна и без базы)",
     )
     # Внутренний режим: собранный EXE запускает веб-сервер сам, без окна.
     parser.add_argument(
@@ -231,6 +237,11 @@ def main(argv: list[str] | None = None) -> int:
     """Запуск приложения. Возвращает код выхода."""
     args = parse_args(argv if argv is not None else sys.argv[1:])
 
+    # Версия: печатаем и выходим до конфига, журналов, Qt и базы.
+    if args.version:
+        print(f"{APP_NAME} {APP_VERSION}")
+        return 0
+
     # Внутренний режим веб-сервера: без окна, конфига приложения и Qt.
     if args.serve_web:
         return serve_web(args)
@@ -292,6 +303,17 @@ def main(argv: list[str] | None = None) -> int:
         logger.info("Применяю тему: %s", config.theme)
         style.set_app_icon(app)
         style.apply_theme(app, config.theme)
+
+        # Внешняя СУБД: одно короткое предупреждение за сеанс, без запрета работы.
+        engine_warning = take_warning(
+            config.value("database", "engine", "sqlite"), "gui"
+        )
+        if engine_warning:
+            logger.warning("%s", engine_warning)
+            QMessageBox.information(None, "Внешняя СУБД", engine_warning)
+
+        # Открытый пароль БД в config.json: предупредить и предложить перенос.
+        ask_move_plaintext_password(config)
 
         # Права папок: база, программа, конфиг и ключ копий.
         key_setting = str(config.value("security", "backup_key_file", "") or "")

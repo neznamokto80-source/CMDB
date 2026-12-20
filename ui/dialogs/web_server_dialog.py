@@ -1,9 +1,10 @@
 """
 Веб-сервер: запуск и остановка кнопкой.
 
-Окно открывает администратор: «Файл → Веб-сервер…». Два блока:
+Окно открывает администратор: «Файл → Веб-сервер…». Три вкладки:
   * вкладка «На этом компьютере» — программа запускает сервер отдельным
-    процессом, показывает адрес и умеет открыть его в браузере;
+    процессом, показывает адрес и умеет открыть его в браузере, а также
+    показывает QR-код и ссылку для проверки с телефона;
   * вкладка «Через службу на этом компьютере» — установка, запуск и
     остановка службы Windows с автозапуском;
   * вкладка «На другом компьютере» — проверка адреса, остановка по ключу
@@ -15,6 +16,7 @@ from __future__ import annotations
 
 import os
 
+from PyQt5.QtCore import Qt
 from PyQt5.QtWidgets import (
     QDialog,
     QDialogButtonBox,
@@ -28,8 +30,11 @@ from PyQt5.QtWidgets import (
     QSpinBox,
     QTabWidget,
     QVBoxLayout,
+    QWidget,
 )
 
+from utils.config import load_config
+from utils.qr import qr_pixmap, web_url
 from web.security import is_local_host
 from web.windows_service import (
     component_status as service_component_status,
@@ -41,6 +46,7 @@ from web.windows_service import (
     stop_service,
 )
 from web.server import (
+    DEFAULT_HOST,
     DEFAULT_PORT,
     NETWORK_HOST,
     WebServerController,
@@ -55,10 +61,23 @@ class WebServerDialog(QDialog):
         super().__init__(parent)
         self.services = services
         self.controller = WebServerController(db_path=services.database.path)
+        self._web_section = self._load_web_section()
+        # Кэш состояния службы: опрос службы Windows — отдельный процесс
+        # и занимает заметное время, поэтому не повторяем его на каждой
+        # вкладке и не чаще раза в минуту.
+        self._service_cache: dict | None = None
+        self._service_cache_at = 0.0
         self.setWindowTitle("Веб-сервер")
-        self.resize(680, 580)
+        self.resize(680, 680)
         self._build_ui()
         self.refresh_state()
+
+    def _load_web_section(self) -> dict:
+        """Раздел web из config.json: адрес, порт, HTTPS, public_url."""
+        try:
+            return dict(load_config().section("web") or {})
+        except Exception:  # noqa: BLE001 - без конфига работают значения по умолчанию
+            return {}
 
     # ------------------------------------------------------------------ #
     #  Разметка
@@ -80,13 +99,18 @@ class WebServerDialog(QDialog):
         # --- этот компьютер ------------------------------------------- #
         local = QGroupBox("На этом компьютере")
         local_form = QFormLayout(local)
-        # 0.0.0.0 — сервер доступен с других компьютеров и телефонов.
-        self.host_edit = QLineEdit(NETWORK_HOST)
-        self.host_edit.setToolTip("0.0.0.0 — все компьютеры сети, "
-                                  "127.0.0.1 — только этот компьютер")
+        self.host_edit = QLineEdit(
+            str(self._web_section.get("host") or DEFAULT_HOST)
+        )
+        self.host_edit.setToolTip("127.0.0.1 — только этот компьютер, "
+                                  "0.0.0.0 — вся локальная сеть")
         self.port_spin = QSpinBox()
         self.port_spin.setRange(1, 65535)
-        self.port_spin.setValue(DEFAULT_PORT)
+        try:
+            configured_port = int(self._web_section.get("port") or DEFAULT_PORT)
+        except (TypeError, ValueError):
+            configured_port = DEFAULT_PORT
+        self.port_spin.setValue(configured_port)
         local_form.addRow("Адрес", self.host_edit)
         local_form.addRow("Порт", self.port_spin)
 
@@ -118,8 +142,44 @@ class WebServerDialog(QDialog):
         self.local_diag.setWordWrap(True)
         self.local_diag.setObjectName("hint")
         local_form.addRow("Проверка", self.local_diag)
+        # --- с телефона ------------------------------------------------ #
+        phone = QGroupBox("С телефона")
+        phone_layout = QHBoxLayout(phone)
+        self.qr_label = QLabel()
+        self.qr_label.setFixedSize(180, 180)
+        self.qr_label.setAlignment(Qt.AlignCenter)
+        phone_layout.addWidget(self.qr_label)
+        phone_text = QVBoxLayout()
+        self.phone_caption = QLabel("Откройте с телефона")
+        self.phone_caption.setStyleSheet("font-weight: 600;")
+        phone_text.addWidget(self.phone_caption)
+        self.phone_url_edit = QLineEdit()
+        self.phone_url_edit.setReadOnly(True)
+        self.phone_url_edit.setCursorPosition(0)
+        self.phone_url_edit.setToolTip("Ссылка на веб-версию для телефона")
+        phone_text.addWidget(self.phone_url_edit)
+        self.phone_status = QLabel("Состояние: сервер выключен")
+        self.phone_status.setWordWrap(True)
+        phone_text.addWidget(self.phone_status)
+        phone_hint = QLabel(
+            "Телефон и компьютер должны быть в одной сети. Ссылка берётся из "
+            "web.public_url, иначе — из адреса компьютера, порта и HTTPS."
+        )
+        phone_hint.setWordWrap(True)
+        phone_hint.setObjectName("hint")
+        phone_text.addWidget(phone_hint)
+        phone_text.addStretch(1)
+        phone_layout.addLayout(phone_text, 1)
+
+        local_page = QWidget()
+        local_page_layout = QVBoxLayout(local_page)
+        local_page_layout.setContentsMargins(0, 0, 0, 0)
+        local_page_layout.addWidget(local)
+        local_page_layout.addWidget(phone)
+        local_page_layout.addStretch(1)
+
         self.tabs = QTabWidget()
-        self.tabs.addTab(local, "На этом компьютере")
+        self.tabs.addTab(local_page, "На этом компьютере")
 
         # --- служба Windows ------------------------------------------- #
         service_box = QGroupBox("Служба Windows (автозапуск)")
@@ -220,15 +280,56 @@ class WebServerDialog(QDialog):
         self.remote_status.setWordWrap(True)
         remote_form.addRow("Состояние", self.remote_status)
         self.tabs.addTab(remote, "На другом компьютере")
-        self.tabs.currentChanged.connect(lambda _index: self.refresh_state())
+        self.tabs.currentChanged.connect(self._on_tab_changed)
         layout.addWidget(self.tabs)
 
         layout.addStretch(1)
+        refresh_row = QHBoxLayout()
+        self.refresh_button = QPushButton("Обновить состояние")
+        self.refresh_button.setObjectName("secondary")
+        self.refresh_button.clicked.connect(lambda: self.refresh_state(force=True))
+        refresh_row.addWidget(self.refresh_button)
+        refresh_row.addStretch(1)
+        layout.addLayout(refresh_row)
         buttons = QDialogButtonBox(QDialogButtonBox.Close)
         buttons.button(QDialogButtonBox.Close).setText("Закрыть")
         buttons.rejected.connect(self.reject)
         buttons.accepted.connect(self.accept)
         layout.addWidget(buttons)
+
+        self.host_edit.textChanged.connect(self._update_phone_qr)
+        self.port_spin.valueChanged.connect(self._update_phone_qr)
+        self._update_phone_qr()
+
+    # ------------------------------------------------------------------ #
+    #  Ссылка и QR-код для телефона
+    # ------------------------------------------------------------------ #
+    def phone_url(self) -> str:
+        """Ссылка на веб-версию по настройкам и полям окна."""
+        return web_url(
+            self._web_section,
+            host=self.host_edit.text().strip() or DEFAULT_HOST,
+            port=int(self.port_spin.value()),
+        )
+
+    def _update_phone_qr(self) -> None:
+        """Показывает ссылку и QR-код; без библиотеки — только ссылку."""
+        if not hasattr(self, "qr_label"):
+            return
+        url = self.phone_url()
+        self.phone_url_edit.setText(url)
+        self.phone_url_edit.setCursorPosition(0)
+        pixmap = qr_pixmap(url, size=180)
+        if pixmap.isNull():
+            self.qr_label.clear()
+            self.qr_label.setText(
+                "QR-код недоступен: нет библиотеки segno.\n"
+                "Скопируйте ссылку вручную."
+            )
+            self.qr_label.setWordWrap(True)
+        else:
+            self.qr_label.setText("")
+            self.qr_label.setPixmap(pixmap)
 
     # ------------------------------------------------------------------ #
     #  Действия
@@ -240,8 +341,18 @@ class WebServerDialog(QDialog):
         else:
             QMessageBox.warning(self, "Веб-сервер", text)
 
-    def refresh_state(self) -> None:
-        """Показывает, работает ли сервер на этом компьютере."""
+    def _on_tab_changed(self, index: int) -> None:
+        """Переключение вкладки обновляет только её данные (без тормозов)."""
+        if index == 0:
+            # Эта вкладка локальная: быстрая проверка порта и QR.
+            self._update_local_status()
+            self._update_phone_qr()
+        elif index == 1:
+            self._update_service_status()
+        # Вкладка «На другом компьютере» проверяется только по кнопке.
+
+    def _update_local_status(self) -> None:
+        """Короткая проверка сервера на этом компьютере."""
         status = self.controller.local_status()
         detail = (f"{status['url']} ({status['detail']})"
                   if status["running"] else status["detail"])
@@ -250,6 +361,36 @@ class WebServerDialog(QDialog):
         )
         self.stop_button.setEnabled(status["running"])
         self.open_button.setEnabled(status["running"])
+        if status["running"]:
+            self.phone_status.setText(
+                "Состояние: сервер работает — откройте ссылку с телефона"
+            )
+        else:
+            self.phone_status.setText(
+                "Состояние: сервер выключен — QR-код показан по настройкам"
+            )
+
+    def refresh_state(self, force: bool = False) -> None:
+        """Показывает полное состояние сервера (по кнопке или после действия)."""
+        if force:
+            self._service_cache = None
+        status = self.controller.local_status()
+        detail = (f"{status['url']} ({status['detail']})"
+                  if status["running"] else status["detail"])
+        self.local_status.setText(
+            f"Состояние: {'работает' if status['running'] else 'не отвечает'} — {detail}"
+        )
+        self.stop_button.setEnabled(status["running"])
+        self.open_button.setEnabled(status["running"])
+        if status["running"]:
+            self.phone_status.setText(
+                "Состояние: сервер работает — откройте ссылку с телефона"
+            )
+        else:
+            self.phone_status.setText(
+                "Состояние: сервер выключен — QR-код показан по настройкам"
+            )
+        self._update_phone_qr()
         self._update_diagnostics()
         self._update_service_status()
 
@@ -277,7 +418,12 @@ class WebServerDialog(QDialog):
 
     def _update_service_status(self) -> None:
         """Показывает состояние службы Windows и доступность кнопок."""
-        status = service_status()
+        import time as _time
+        now = _time.monotonic()
+        if self._service_cache is None or now - self._service_cache_at > 60.0:
+            self._service_cache = service_status()
+            self._service_cache_at = now
+        status = self._service_cache
         text = str(status.get("message") or "")
         hint = str(status.get("hint") or "")
         if hint:
@@ -300,6 +446,8 @@ class WebServerDialog(QDialog):
             QMessageBox.information(
                 self, "Служба Windows", str(result.get("message") or "Готово")
             )
+        # После действия состояние службы изменилось: сбрасываем кэш.
+        self._service_cache = None
         self._update_service_status()
 
     def install_service(self) -> None:
@@ -395,6 +543,7 @@ class WebServerDialog(QDialog):
             QMessageBox.information(self, "Веб-сервер", str(result["message"]))
         else:
             QMessageBox.warning(self, "Веб-сервер", str(result["message"]))
+        self._web_section = self._load_web_section()
         self.refresh_state()
 
     def check_remote(self) -> None:

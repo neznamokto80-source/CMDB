@@ -256,6 +256,19 @@ class VersionedRepository:
         row = self._current_row(self.db.connection(), self.normalize_key(key))
         return dict(row) if row else None
 
+    def get_current_by_serial(self, serial: str) -> dict | None:
+        """Актуальная версия записи по серийному номеру (или None)."""
+        text = str(serial or "").strip()
+        if not text:
+            return None
+        extra, extra_params = self._type_filter()
+        row = self.db.query_one(
+            f"SELECT * FROM {self.table} WHERE serial_no = ? AND valid_to IS NULL"
+            + extra,
+            [text] + extra_params,
+        )
+        return dict(row) if row else None
+
     def get_at(self, key: str, moment: str | datetime) -> dict | None:
         """Версия, действовавшая на указанный момент (UTC)."""
         stamp = moment if isinstance(moment, str) else to_utc_iso(moment)

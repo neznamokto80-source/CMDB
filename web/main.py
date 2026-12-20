@@ -69,6 +69,7 @@ from db.attrs import (
     DICT_TITLES,
     ENTITY_TYPES,
 )
+from repositories.audit import record_settings_change
 from repositories.auth_events import EVENT_LABELS, EVENT_REQUEST_BLOCKED
 from services.license_service import KINDS, display_date as license_date
 from repositories.filter_state import FilterStateRepository
@@ -87,9 +88,12 @@ from services.backup_service import BackupService
 from services.inventory_service import RESULT_LABELS
 from services.web_sessions import WebSessionService
 from services.report_service import REPORTS, REPORT_LABELS
+from db.dialect import normalize_engine
+from db.external import driver_hint
+from utils import secrets_store
 from utils.config import ConfigError, ensure_valid_config, load_config, validate_config
 from utils.documents import inventory_protocol
-from utils.errors import CmdbError, StaleVersionError
+from utils.errors import CmdbError, DatabaseError, StaleVersionError
 from utils.timeutil import ISO_FORMAT, parse_iso, to_local_text
 from utils.fields import ENTITY_LABELS, ENTITY_LABELS_PLURAL, FIELDS
 from utils.numbering import (
@@ -1143,6 +1147,7 @@ def create_app(path: str | None = None,
                 "сервер снова:\n- " + "\n- ".join(problems)
             )
         settings = load_settings(config)
+    secrets_store.log_plaintext_warning(config, logger)
 
     async def request_guard(request: Request) -> None:
         """Одна проверка на каждый изменяющий запрос.
@@ -1163,13 +1168,16 @@ def create_app(path: str | None = None,
             raise HTTPException(status_code=403, detail="Запрос отклонён")
         if path in ("/login", "/logout", "/forgot-password"):
             return
-        form = await request.form()
         account = current_account(request)
         if account is None:
             _blocked(request, None, path, "изменение без входа в систему")
             raise HTTPException(status_code=403, detail="Запрос отклонён")
+        token_value = str(request.headers.get("x-csrf-token") or "")
+        if not token_value:
+            form = await request.form()
+            token_value = str(form.get(settings.csrf_field) or "")
         if not csrf_valid(str(account.get("csrf_token") or ""),
-                           str(form.get(settings.csrf_field) or "")):
+                           token_value):
             _blocked(request, account, path, "неверный номер формы (CSRF)")
             raise HTTPException(status_code=403, detail="Запрос отклонён")
 
@@ -1177,7 +1185,17 @@ def create_app(path: str | None = None,
         title="CMDB web", docs_url=None, redoc_url=None, openapi_url=None,
         dependencies=[Depends(request_guard)],
     )
-    database = open_database(path)
+    try:
+        database = open_database(path)
+    except Exception as exc:  # noqa: BLE001 - ошибка подключения без пароля
+        raw_section = config.section("database") if hasattr(config, "section") else {}
+        secret_values = [
+            str((raw_section or {}).get("password") or ""),
+            str(os.environ.get(secrets_store.ENV_VAR) or ""),
+        ]
+        text = secrets_store.sanitize(str(exc), secret_values)
+        logger.error("Не удалось открыть базу данных: %s", text)
+        raise DatabaseError(text) from None
     application.state.settings = settings
     application.state.config = config
     application.state.database = database
@@ -1243,6 +1261,25 @@ def create_app(path: str | None = None,
                 status_code=403,
             )
         account = current_account(request)
+        if account is not None and str(account.get("role")) == "requester":
+            # Роль заявителя: только портал самообслуживания.
+            path = request.url.path
+            allowed_prefixes = (
+                "/portal", "/api/portal", "/login", "/logout", "/password",
+                "/forgot-password", "/keyword", "/theme", "/health",
+                "/favicon.ico", "/attachment/",
+            )
+            if not path.startswith(allowed_prefixes):
+                body = (
+                    "<div class='card'>Роль «Заявитель» открывает только "
+                    "портал самообслуживания. Реестр CMDB и чужие заявки "
+                    "недоступны.</div>"
+                )
+                return HTMLResponse(
+                    layout("Доступ ограничен", account, body, "/portal",
+                           "", nonce, theme="dark"),
+                    status_code=403,
+                )
         if account is not None and (
             account.get("must_change_password")
             or account.get("password_expired")
@@ -1392,6 +1429,8 @@ def create_app(path: str | None = None,
         )
         flags = auth.password_state(account)
         target = next_url if next_url.startswith("/") else "/overview"
+        if str(account.get("role")) == "requester":
+            target = "/portal"
         if flags["must_change_password"] or flags["password_expired"]:
             target = "/password"
         response = RedirectResponse(target, status_code=303)
@@ -1521,8 +1560,11 @@ def create_app(path: str | None = None,
 
     @application.get("/", response_class=HTMLResponse)
     def root(request: Request):
-        if current_account(request) is None:
+        account = current_account(request)
+        if account is None:
             return RedirectResponse("/login", status_code=303)
+        if str(account.get("role")) == "requester":
+            return RedirectResponse("/portal", status_code=303)
         return RedirectResponse("/overview", status_code=303)
 
     @application.get("/theme")
@@ -2411,7 +2453,19 @@ def create_app(path: str | None = None,
         if row is None:
             return HTMLResponse("Вложение не найдено", status_code=404)
         entity = str(row["entity"])
-        record = _record(database, account, entity, str(row["entity_key"]))
+        if entity == "tickets":
+            # Вложения тикетов: заявитель видит только свои заявки.
+            if str(account.get("role")) == "requester":
+                ticket = services_for(request, account).itsm.portal_ticket(
+                    str(row["entity_key"]), str(account["login"])
+                )
+                if ticket is None:
+                    return HTMLResponse("Вложение не найдено", status_code=404)
+            elif access.denied(account, "read"):
+                return HTMLResponse("Вложение не найдено", status_code=404)
+            record: object = True
+        else:
+            record = _record(database, account, entity, str(row["entity_key"]))
         if record is None:
             return HTMLResponse("Вложение не найдено", status_code=404)
         status = str(row["av_status"] or antivirus.STATUS_PENDING)
@@ -3702,7 +3756,58 @@ def create_app(path: str | None = None,
             f"{esc(to_local_text(str(last_backup['created_at'])))}, "
             f"{esc(last_backup['name'])}" if last_backup else "копий ещё нет"
         )
+        db_section = cfg.section("database")
+        engine = cfg.db_engine
+        engine_options = "".join(
+            f"<option value='{value}'"
+            f"{' selected' if value == engine else ''}>{label}</option>"
+            for value, label in (
+                ("sqlite", "SQLite"),
+                ("postgresql", "PostgreSQL"),
+                ("mssql", "MSSQL"),
+                ("oracle", "Oracle"),
+            )
+        )
+        dsn_raw = str(db_section.get("dsn") or "")
+        dsn_hidden = secrets_store.dsn_has_password(dsn_raw, engine)
+        dsn_value = "" if dsn_hidden else dsn_raw
+        dsn_placeholder = (
+            "DSN с паролем сохранён; пустое поле не меняет его"
+            if dsn_hidden else "Готовая строка подключения"
+        )
+        if secrets_store.has_plaintext(db_section):
+            password_note = (
+                "<p>" + chip("Пароль в config.json — небезопасно", "danger")
+                + "</p>"
+                + "<form method='post' action='/settings/database/migrate-password'>"
+                "<div class='actions'><button class='btn btn-primary'>"
+                "Перенести пароль в хранилище</button></div></form>"
+            )
+        elif db_section.get("password_ref"):
+            password_note = (
+                "<p class='muted'>Пароль сохранён в защищённом хранилище. "
+                "Пустое поле пароля оставит его без изменений.</p>"
+            )
+        elif os.environ.get(secrets_store.ENV_VAR):
+            password_note = (
+                "<p class='muted'>Пароль берётся из переменной "
+                f"{esc(secrets_store.ENV_VAR)}.</p>"
+            )
+        else:
+            password_note = "<p class='muted'>Пароль ещё не задан.</p>"
+        driver_note = driver_hint(engine)
+        driver_block = (
+            "<p class='muted'>Драйвер не установлен. "
+            f"{esc(driver_note)}</p>" if driver_note else ""
+        )
         body = error_block(error)
+        from utils.db_warning import warning_for_engine
+
+        engine_note = warning_for_engine(
+            cfg.value("database", "engine", "sqlite")
+        )
+        if engine_note:
+            body += f"<p class='muted'>{esc(engine_note)}</p>"
         if saved:
             body += ("<p>" + chip("Настройки сохранены" if saved == 1
                                   else "Настройки сохранены. Копия создана", "ok")
@@ -3714,11 +3819,40 @@ def create_app(path: str | None = None,
             f"<input value='{esc(cfg.db_path)}' readonly></div></div>"
             f"<p class='muted'>Сейчас открыта база: "
             f"{esc(application.state.db_path)}</p>"
-            "<div class='actions'><button class='btn btn-primary' disabled "
-            "title='Путь к базе меняется в программе'>"
-            "Применить и перезапустить</button></div>"
-            "<p class='muted'>Путь к базе меняется в программе. "
-            "После смены базы перезапустите её.</p>",
+            "<form method='post' action='/settings/database'>"
+            "<div class='grid'>"
+            "<div><label>Движок</label>"
+            f"<select name='engine'>{engine_options}</select></div>"
+            "<div><label>Хост</label>"
+            f"<input name='host' value='{esc(db_section.get('host') or 'localhost')}'></div>"
+            "<div><label>Порт</label>"
+            f"<input name='port' value='{esc(db_section.get('port') or 0)}' "
+            "inputmode='numeric'></div>"
+            "<div><label>Имя базы</label>"
+            f"<input name='name' value='{esc(db_section.get('name') or 'cmdb')}'></div>"
+            "<div><label>Пользователь</label>"
+            f"<input name='user' value='{esc(db_section.get('user') or '')}'></div>"
+            "<div><label>Пароль</label>"
+            "<input type='password' name='password' value='' "
+            "autocomplete='new-password' "
+            "placeholder='Пусто — не менять'></div>"
+            "<div><label>DSN</label>"
+            f"<input name='dsn' value='{esc(dsn_value)}' "
+            f"placeholder='{esc(dsn_placeholder)}'></div>"
+            "<div><label>sslmode</label>"
+            f"<input name='sslmode' value='{esc(db_section.get('sslmode') or '')}' "
+            "placeholder='disable, require, verify-full…'></div>"
+            "<div><label>options</label>"
+            f"<input name='options' value='{esc(db_section.get('options') or '')}'></div>"
+            "<div><label>Драйвер MSSQL</label>"
+            f"<input name='driver' value='{esc(db_section.get('driver') or '')}'></div>"
+            "</div>"
+            f"{driver_block}{password_note}"
+            "<div class='actions'><button class='btn btn-primary'>"
+            "Сохранить настройки БД</button></div></form>"
+            "<p class='muted'>Настройки подключения применяются после "
+            "перезапуска программы и веб-сервера. Пароль в config.json "
+            "не показывается и не хранится открытым текстом.</p>",
         )
         body += card(
             "Префиксы номеров",
@@ -3874,6 +4008,118 @@ def create_app(path: str | None = None,
                 "/settings?error=" + quote(f"Не удалось сохранить: {exc}"),
                 status_code=303,
             )
+        return RedirectResponse("/settings?saved=1", status_code=303)
+
+    @application.post("/settings/database")
+    async def settings_database(request: Request):
+        account = _login_or_none(request)
+        if account is None:
+            return _login_redirect()
+        if access.denied(account, "admin"):
+            return _denied(account)
+        form = await request.form()
+        cfg = application.state.config
+        try:
+            engine = normalize_engine(str(form.get("engine") or "sqlite"))
+        except Exception:  # noqa: BLE001 - неизвестный движок
+            return RedirectResponse(
+                "/settings?error=" + quote("Неизвестный движок базы данных"),
+                status_code=303,
+            )
+        port_text = str(form.get("port") or "").strip()
+        try:
+            port = int(port_text) if port_text else 0
+        except ValueError:
+            return RedirectResponse(
+                "/settings?error=" + quote("Порт должен быть числом"),
+                status_code=303,
+            )
+        if port < 0 or port > 65535:
+            return RedirectResponse(
+                "/settings?error=" + quote("Порт должен быть от 0 до 65535"),
+                status_code=303,
+            )
+        password = str(form.get("password") or "")
+        ref = ""
+        if password:
+            try:
+                ref = secrets_store.store_password(password)
+            except Exception as exc:  # noqa: BLE001 - текст без пароля
+                text = secrets_store.sanitize(str(exc), [password])
+                logger.warning("Не удалось сохранить пароль СУБД: %s", text)
+                return RedirectResponse(
+                    "/settings?error=" + quote(f"Пароль не сохранён: {text}"),
+                    status_code=303,
+                )
+        old_dsn = str(cfg.value("database", "dsn", "") or "")
+        raw_dsn = str(form.get("dsn") or "").strip()
+        if raw_dsn:
+            dsn_value = raw_dsn
+        elif old_dsn and secrets_store.dsn_has_password(old_dsn, engine):
+            dsn_value = old_dsn
+        else:
+            dsn_value = ""
+        values = (
+            ("engine", engine),
+            ("host", str(form.get("host") or "").strip() or "localhost"),
+            ("port", port),
+            ("name", str(form.get("name") or "").strip() or "cmdb"),
+            ("user", str(form.get("user") or "").strip()),
+            ("driver", str(form.get("driver") or "").strip()),
+            ("dsn", dsn_value),
+            ("sslmode", str(form.get("sslmode") or "").strip()),
+            ("options", str(form.get("options") or "").strip()),
+        )
+        changed = [key for key, _value in values]
+        for key, value in values:
+            cfg.set("database", key, value)
+        if ref:
+            cfg.set("database", "password_ref", ref)
+            cfg.set("database", "password", "")
+            changed.append("password")
+        try:
+            cfg.save()
+        except OSError as exc:
+            text = secrets_store.sanitize(str(exc), [password])
+            logger.warning("Не удалось сохранить настройки БД: %s", text)
+            return RedirectResponse(
+                "/settings?error=" + quote(f"Не удалось сохранить: {text}"),
+                status_code=303,
+            )
+        record_settings_change(
+            application.state.database, str(account.get("login")), changed
+        )
+        logger.info(
+            "Настройки базы данных сохранены: поля %s", ", ".join(changed)
+        )
+        return RedirectResponse("/settings?saved=1", status_code=303)
+
+    @application.post("/settings/database/migrate-password")
+    async def settings_migrate_password(request: Request):
+        account = _login_or_none(request)
+        if account is None:
+            return _login_redirect()
+        if access.denied(account, "admin"):
+            return _denied(account)
+        cfg = application.state.config
+        section = cfg.section("database")
+        if not secrets_store.has_plaintext(section):
+            return RedirectResponse("/settings?saved=1", status_code=303)
+        password = str(section.get("password") or "")
+        try:
+            secrets_store.move_plaintext_password(cfg)
+        except Exception as exc:  # noqa: BLE001 - текст без пароля
+            text = secrets_store.sanitize(str(exc), [password])
+            logger.warning("Не удалось перенести пароль СУБД: %s", text)
+            return RedirectResponse(
+                "/settings?error=" + quote(f"Пароль не перенесён: {text}"),
+                status_code=303,
+            )
+        record_settings_change(
+            application.state.database, str(account.get("login")),
+            ["password_ref", "password"],
+        )
+        logger.info("Пароль СУБД перенесён в защищённое хранилище")
         return RedirectResponse("/settings?saved=1", status_code=303)
 
     # ------------------------------------------------------------------ #
@@ -4220,8 +4466,47 @@ def create_app(path: str | None = None,
             esc(to_local_text(str(last_export.get("exported_at") or "")))
             if last_export.get("exported_at") else "выгрузки ещё нет"
         )
+        from utils.qr import qr_data_uri, qr_available, web_url
+
+        section: dict = {}
+        try:
+            section = dict(application.state.config.section("web") or {})
+        except Exception:  # noqa: BLE001 - конфиг без раздела web
+            section = {}
+        phone_url = web_url(section)
+        qr_uri = qr_data_uri(phone_url, scale=5)
+        if qr_uri:
+            qr_html = (
+                f"<p><img src='{qr_uri}' alt='QR-код ссылки на веб-версию' "
+                "width='180' height='180'></p>"
+            )
+        elif not qr_available():
+            qr_html = (
+                "<p class='muted'>QR-код недоступен: не установлена "
+                "библиотека segno. Откройте ссылку вручную.</p>"
+            )
+        else:
+            qr_html = ""
+        phone_card = card(
+            "С телефона",
+            f"<p>Откройте с телефона: <b>{esc(phone_url)}</b></p>"
+            + qr_html
+            + "<ol><li>Подключите телефон к той же сети, что и компьютер."
+            "</li><li>Наведите камеру на QR-код или откройте ссылку "
+            "вручную.</li><li>Войдите тем же логином и паролем, что и "
+            "в браузере.</li></ol>"
+            "<p class='muted'>Ссылка берётся из web.public_url в config.json. "
+            "Если поле пустое — из адреса компьютера в сети, порта и HTTPS. "
+            "При смене IP-адреса ссылка меняется. Камера в браузере "
+            "телефона работает только по https:// (самоподписанный "
+            "сертификат — примите предупреждение) или на localhost.</p>"
+            "<p class='muted'>Чтобы открыть страницу с телефона, "
+            "разрешите порт в брандмауэре Windows и запускайте сервер "
+            "с адресом 0.0.0.0.</p>",
+        )
         body = (
-            card("Сервер работает",
+            phone_card
+            + card("Сервер работает",
                  f"<p>Адрес: <b>{esc(request.base_url)}</b></p>"
                  f"<p>База: <code>{esc(application.state.db_path)}</code></p>"
                  f"<p>Схема: v{esc(database.schema_version())}</p>"
@@ -4293,6 +4578,1258 @@ def create_app(path: str | None = None,
                 + " ORDER BY inventory_no", tuple(params))
         ]
         return JSONResponse({"items": rows, "count": len(rows)})
+
+    # ------------------------------------------------------------------ #
+    #  Граф связей КЕ, иерархия, ITSM и портал заявителя
+    # ------------------------------------------------------------------ #
+    from services.itsm_service import (
+        ACTIVITY_LABELS, ALLOWED_TRANSITIONS, PRIORITY_LABELS,
+        STATUS_LABELS, TICKET_TYPES,
+    )
+
+    async def _payload(request: Request) -> dict:
+        """Тело запроса: JSON или поля формы."""
+        content_type = str(request.headers.get("content-type") or "").lower()
+        if "application/json" in content_type:
+            try:
+                data = await request.json()
+            except Exception:  # noqa: BLE001
+                return {}
+            return dict(data or {}) if isinstance(data, dict) else {}
+        return dict(await request.form())
+
+    def _api_error(exc: CmdbError) -> JSONResponse:
+        status = 400
+        if exc.__class__.__name__ == "NotFoundError":
+            status = 404
+        elif exc.__class__.__name__ == "ConflictError":
+            status = 409
+        return JSONResponse({"detail": str(exc)}, status_code=status)
+
+    def _portal_ready(request: Request):
+        account = _login_or_none(request)
+        if account is None:
+            return None, JSONResponse({"detail": "Вход не выполнен"},
+                                      status_code=401)
+        if access.role_of(account) not in ("requester", "admin", "editor"):
+            return None, JSONResponse({"detail": "Нет прав"}, status_code=403)
+        return account, None
+
+    @application.get("/api/ci/{device}/relationships")
+    def api_ci_list(request: Request, device: str):
+        account = _login_or_none(request)
+        if account is None:
+            return JSONResponse({"detail": "Вход не выполнен"}, status_code=401)
+        items = services_for(request, account).ci_relationships.list_for_device(device)
+        return JSONResponse({"items": items, "count": len(items)})
+
+    @application.post("/api/ci/relationships")
+    async def api_ci_create(request: Request):
+        account = _login_or_none(request)
+        if account is None:
+            return JSONResponse({"detail": "Вход не выполнен"}, status_code=401)
+        if not access.can_write(account):
+            return JSONResponse({"detail": "Нет прав"}, status_code=403)
+        data = await _payload(request)
+        try:
+            created = services_for(request, account).ci_relationships.add(
+                data.get("parent") or data.get("parent_device_id") or "",
+                data.get("child") or data.get("child_device_id") or "",
+                str(data.get("relation_type") or "connected_to"),
+                str(data.get("comment") or ""),
+            )
+        except CmdbError as exc:
+            return _api_error(exc)
+        return JSONResponse(created, status_code=201)
+
+    @application.delete("/api/ci/relationships/{relation_id}")
+    async def api_ci_close(request: Request, relation_id: int):
+        account = _login_or_none(request)
+        if account is None:
+            return JSONResponse({"detail": "Вход не выполнен"}, status_code=401)
+        if not access.can_write(account):
+            return JSONResponse({"detail": "Нет прав"}, status_code=403)
+        try:
+            services_for(request, account).ci_relationships.close(int(relation_id))
+        except CmdbError as exc:
+            return _api_error(exc)
+        return JSONResponse({"ok": True})
+
+    @application.get("/api/org/departments/tree")
+    def api_departments_tree(request: Request):
+        account = _login_or_none(request)
+        if account is None:
+            return JSONResponse({"detail": "Вход не выполнен"}, status_code=401)
+        tree = services_for(request, account).organization.department_tree()
+        return JSONResponse({"items": tree})
+
+    @application.get("/api/org/locations/tree")
+    def api_locations_tree(request: Request):
+        account = _login_or_none(request)
+        if account is None:
+            return JSONResponse({"detail": "Вход не выполнен"}, status_code=401)
+        tree = services_for(request, account).organization.location_tree()
+        return JSONResponse({"items": tree})
+
+    @application.get("/api/tickets")
+    def api_tickets(request: Request, type: str = "", status: str = "",
+                    mine: int = 0, mygroups: int = 0, overdue: int = 0,
+                    device: str = "", group: int = 0, q: str = ""):
+        account = _login_or_none(request)
+        if account is None:
+            return JSONResponse({"detail": "Вход не выполнен"}, status_code=401)
+        login = str(account["login"])
+        items = services_for(request, account).itsm.list_tickets(
+            ticket_type=type, status=status,
+            group_id=int(group) if group else None,
+            mine_login=login if mine else "",
+            my_groups_unassigned_login=login if mygroups else "",
+            overdue=bool(overdue), device=device, search=q,
+        )
+        for item in items:
+            item["overdue"] = services_for(request, account).itsm.is_overdue(item)
+        return JSONResponse({"items": items, "count": len(items)})
+
+    @application.post("/api/tickets")
+    async def api_ticket_create(request: Request):
+        account = _login_or_none(request)
+        if account is None:
+            return JSONResponse({"detail": "Вход не выполнен"}, status_code=401)
+        if not access.can_write(account):
+            return JSONResponse({"detail": "Нет прав"}, status_code=403)
+        data = await _payload(request)
+        devices = data.get("devices") or []
+        if isinstance(devices, str):
+            devices = [item.strip() for item in devices.split(",") if item.strip()]
+        try:
+            created = services_for(request, account).itsm.create_ticket(
+                str(data.get("ticket_type") or "interaction"),
+                str(data.get("title") or ""),
+                str(data.get("description") or ""),
+                requester=data.get("requester") or None,
+                assignment_group_id=int(data["assignment_group_id"])
+                if data.get("assignment_group_id") else None,
+                priority=str(data.get("priority") or "medium"),
+                assignee_login=str(data.get("assignee_login") or ""),
+                parent_ticket_id=int(data["parent_ticket_id"])
+                if str(data.get("parent_ticket_id") or "").isdigit() else None,
+                change_risk=str(data.get("change_risk") or ""),
+                rollback_plan=str(data.get("rollback_plan") or ""),
+                devices=devices,
+            )
+        except CmdbError as exc:
+            return _api_error(exc)
+        return JSONResponse(created, status_code=201)
+
+    @application.get("/api/tickets/{number}")
+    def api_ticket_get(request: Request, number: str):
+        account = _login_or_none(request)
+        if account is None:
+            return JSONResponse({"detail": "Вход не выполнен"}, status_code=401)
+        itsm = services_for(request, account).itsm
+        ticket = itsm.get_ticket(number)
+        if ticket is None:
+            return JSONResponse({"detail": "Тикет не найден"}, status_code=404)
+        ticket["overdue"] = itsm.is_overdue(ticket)
+        ticket["devices"] = itsm.list_devices(number)
+        ticket["activities"] = itsm.list_activities(number)
+        ticket["chain"] = itsm.chain(number)
+        return JSONResponse(ticket)
+
+    @application.post("/api/tickets/{number}/status")
+    async def api_ticket_status(request: Request, number: str):
+        account = _login_or_none(request)
+        if account is None:
+            return JSONResponse({"detail": "Вход не выполнен"}, status_code=401)
+        if not access.can_write(account):
+            return JSONResponse({"detail": "Нет прав"}, status_code=403)
+        data = await _payload(request)
+        try:
+            ticket = services_for(request, account).itsm.change_status(
+                number, str(data.get("status") or ""),
+                message=str(data.get("message") or ""),
+            )
+        except CmdbError as exc:
+            return _api_error(exc)
+        return JSONResponse(ticket)
+
+    @application.post("/api/tickets/{number}/take")
+    async def api_ticket_take(request: Request, number: str):
+        account = _login_or_none(request)
+        if account is None:
+            return JSONResponse({"detail": "Вход не выполнен"}, status_code=401)
+        if not access.can_write(account):
+            return JSONResponse({"detail": "Нет прав"}, status_code=403)
+        try:
+            ticket = services_for(request, account).itsm.take(
+                number, str(account["login"])
+            )
+        except CmdbError as exc:
+            return _api_error(exc)
+        return JSONResponse(ticket)
+
+    @application.post("/api/tickets/{number}/escalate")
+    async def api_ticket_escalate(request: Request, number: str):
+        account = _login_or_none(request)
+        if account is None:
+            return JSONResponse({"detail": "Вход не выполнен"}, status_code=401)
+        if not access.can_write(account):
+            return JSONResponse({"detail": "Нет прав"}, status_code=403)
+        data = await _payload(request)
+        try:
+            created = services_for(request, account).itsm.escalate_to_incident(
+                number, title=str(data.get("title") or ""),
+                description=str(data.get("description") or ""),
+                priority=str(data.get("priority") or ""),
+            )
+        except CmdbError as exc:
+            return _api_error(exc)
+        return JSONResponse(created, status_code=201)
+
+    @application.post("/api/tickets/{number}/change")
+    async def api_ticket_change(request: Request, number: str):
+        account = _login_or_none(request)
+        if account is None:
+            return JSONResponse({"detail": "Вход не выполнен"}, status_code=401)
+        if not access.can_write(account):
+            return JSONResponse({"detail": "Нет прав"}, status_code=403)
+        data = await _payload(request)
+        try:
+            created = services_for(request, account).itsm.create_change(
+                number, title=str(data.get("title") or ""),
+                description=str(data.get("description") or ""),
+                rollback_plan=str(data.get("rollback_plan") or ""),
+                change_risk=str(data.get("change_risk") or ""),
+                priority=str(data.get("priority") or ""),
+            )
+        except CmdbError as exc:
+            return _api_error(exc)
+        return JSONResponse(created, status_code=201)
+
+    @application.post("/api/tickets/{number}/comments")
+    async def api_ticket_comment(request: Request, number: str):
+        account = _login_or_none(request)
+        if account is None:
+            return JSONResponse({"detail": "Вход не выполнен"}, status_code=401)
+        if not access.can_write(account):
+            return JSONResponse({"detail": "Нет прав"}, status_code=403)
+        data = await _payload(request)
+        try:
+            ident = services_for(request, account).itsm.add_activity(
+                number, str(data.get("message") or ""),
+                activity_type=str(data.get("activity_type") or "comment"),
+                is_public=bool(data.get("is_public")),
+            )
+        except CmdbError as exc:
+            return _api_error(exc)
+        return JSONResponse({"activity_id": ident}, status_code=201)
+
+    # --- Страницы ITSM --------------------------------------------------
+    @application.get("/tickets", response_class=HTMLResponse)
+    def tickets_page(request: Request, type: str = "", status: str = "",
+                     mine: int = 0, mygroups: int = 0, overdue: int = 0,
+                     device: str = "", group: int = 0, q: str = ""):
+        account = _login_or_none(request)
+        if account is None:
+            return _login_redirect()
+        login = str(account["login"])
+        itsm = services_for(request, account).itsm
+        items = itsm.list_tickets(
+            ticket_type=type, status=status,
+            group_id=int(group) if group else None,
+            mine_login=login if mine else "",
+            my_groups_unassigned_login=login if mygroups else "",
+            overdue=bool(overdue), device=device, search=q,
+        )
+        rows = []
+        for item in items:
+            number = str(item["ticket_number"])
+            overdue_mark = "просрочен" if itsm.is_overdue(item) else ""
+            rows.append([
+                f"<a href='/tickets/{esc(number)}'>{esc(number)}</a>",
+                esc(TICKET_TYPES.get(str(item["ticket_type"]), ("", "", ""))[0]),
+                f"<a href='/tickets/{esc(number)}'>{esc(item.get('title'))}</a>",
+                esc(STATUS_LABELS.get(str(item.get("status")), item.get("status"))),
+                esc(PRIORITY_LABELS.get(str(item.get("priority")), item.get("priority"))),
+                esc(item.get("assignment_group_name") or ""),
+                esc(item.get("assignee_login") or ""),
+                esc(item.get("sla_due_at") or ""),
+                esc(overdue_mark),
+            ])
+        filters = (
+            "<p class='actions'>"
+            f"<a class='btn btn-ghost' href='/tickets?mine=1'>Мои тикеты</a>"
+            f"<a class='btn btn-ghost' href='/tickets?mygroups=1'>"
+            "Тикеты моих групп (неназначенные)</a>"
+            f"<a class='btn btn-ghost' href='/tickets?overdue=1'>Просроченные SLA</a>"
+            f"<a class='btn btn-ghost' href='/tickets?type=incident'>Инциденты</a>"
+            f"<a class='btn btn-ghost' href='/tickets?type=change'>Изменения</a>"
+            "</p>"
+            + "<form method='get' action='/tickets' class='actions'>"
+            f"<input name='device' placeholder='КЕ: инв. номер' value='{esc(device)}'>"
+            f"<input name='q' placeholder='Поиск' value='{esc(q)}'>"
+            "<button class='btn btn-secondary'>Найти</button></form>"
+        )
+        groups = itsm.list_groups()
+        options = "".join(
+            f"<option value='{int(g['group_id'])}'>{esc(g['name'])}</option>"
+            for g in groups
+        )
+        create = card(
+            "Новый тикет",
+            "<form method='post' action='/tickets/create' class='grid'>"
+            "<div><label>Тип</label><select name='ticket_type'>"
+            + "".join(
+                f"<option value='{code}'>{esc(info[0])}</option>"
+                for code, info in TICKET_TYPES.items()
+            )
+            + "</select></div><div><label>Краткое описание</label>"
+            "<input name='title' required></div>"
+            "<div><label>Приоритет</label><select name='priority'>"
+            + "".join(
+                f"<option value='{code}'>{esc(label)}</option>"
+                for code, label in PRIORITY_LABELS.items()
+            )
+            + "</select></div><div><label>Группа</label><select name='assignment_group_id'>"
+            "<option value=''>—</option>" + options + "</select></div>"
+            "<div style='grid-column:1/-1'><label>Описание</label>"
+            "<textarea name='description' rows='3'></textarea></div>"
+            "<div><label>КЕ (инв. номера через запятую)</label>"
+            "<input name='devices'></div>"
+            "<div><label>Риск изменения (CHG)</label>"
+            "<input name='change_risk'></div>"
+            "<div><label>План отката (CHG)</label>"
+            "<input name='rollback_plan'></div>"
+            "<div style='grid-column:1/-1'><button class='btn btn-primary'>"
+            "Создать</button></div></form>",
+        )
+        body = (
+            create + filters
+            + render_table(Table(
+                ["Номер", "Тип", "Название", "Статус", "Приоритет",
+                 "Группа", "Исполнитель", "SLA до", ""],
+                rows, empty="Тикетов пока нет.",
+            ))
+        )
+        return _page(request, account, "Заявки и изменения", body, "/tickets")
+
+    @application.post("/tickets/create")
+    async def tickets_create(request: Request):
+        account = _login_or_none(request)
+        if account is None:
+            return _login_redirect()
+        if not access.can_write(account):
+            return _denied(account)
+        form = await request.form()
+        devices = [item.strip() for item in str(form.get("devices") or "").split(",") if item.strip()]
+        try:
+            created = services_for(request, account).itsm.create_ticket(
+                str(form.get("ticket_type") or "interaction"),
+                str(form.get("title") or ""),
+                str(form.get("description") or ""),
+                assignment_group_id=int(form["assignment_group_id"])
+                if str(form.get("assignment_group_id") or "").isdigit() else None,
+                priority=str(form.get("priority") or "medium"),
+                change_risk=str(form.get("change_risk") or ""),
+                rollback_plan=str(form.get("rollback_plan") or ""),
+                devices=devices,
+            )
+        except CmdbError as exc:
+            return RedirectResponse("/tickets?error=" + quote(str(exc)), status_code=303)
+        return RedirectResponse(f"/tickets/{created['ticket_number']}", status_code=303)
+
+    @application.get("/tickets/{number}", response_class=HTMLResponse)
+    def ticket_page(request: Request, number: str):
+        account = _login_or_none(request)
+        if account is None:
+            return _login_redirect()
+        itsm = services_for(request, account).itsm
+        ticket = itsm.get_ticket(number)
+        if ticket is None:
+            return HTMLResponse("Тикет не найден", status_code=404)
+        can_write = access.can_write(account)
+        chain = itsm.chain(number)
+        crumbs = " → ".join(
+            f"<a href='/tickets/{esc(item['ticket_number'])}'>"
+            f"{esc(item['ticket_number'])}</a> ({esc(STATUS_LABELS.get(str(item['status']), str(item['status']))) })"
+            for item in chain["path"]
+        )
+        for child in chain["children"]:
+            crumbs += ("<br>→ " + f"<a href='/tickets/{esc(child['ticket_number'])}'>"
+                       f"{esc(child['ticket_number'])}</a> "
+                       f"({esc(STATUS_LABELS.get(str(child['status']), str(child['status']))) })")
+        devices = itsm.list_devices(number)
+        dev_rows = [
+            [esc(item.get("device_type") or ""), esc(item.get("inventory_no") or ""),
+             esc(item.get("name") or ""),
+             (f"<form method='post' action='/tickets/{esc(number)}/device-remove'>"
+              f"<input type='hidden' name='device' value='{esc(item.get('inventory_no') or '')}'>"
+              "<button class='btn btn-ghost'>Убрать</button></form>" if can_write else "")]
+            for item in devices
+        ]
+        acts = itsm.list_activities(number)
+        act_html = "".join(
+            f"<p><b>{esc(item['created_at'])}</b> — {esc(item['author_login'])} "
+            f"({esc(ACTIVITY_LABELS.get(str(item['activity_type']), str(item['activity_type']))) })"
+            f"{'' if not int(item.get('is_public') or 0) else ' [публично]'}<br>"
+            f"{esc(item.get('message') or '')}</p>"
+            for item in acts
+        ) or "<p class='muted'>Записей нет.</p>"
+        attachments = services_for(request, account).attachments.list("tickets", number)
+        att_html = "".join(
+            f"<p><a href='/attachment/{int(item['attachment_id'])}'>{esc(item['file_name'])}</a> "
+            f"{esc(item.get('caption') or '')}</p>"
+            for item in attachments
+        ) or "<p class='muted'>Вложений нет.</p>"
+        actions = ""
+        if can_write:
+            actions += (
+                f"<form method='post' action='/tickets/{esc(number)}/take' style='display:inline'>"
+                "<button class='btn btn-primary'>Взять в работу</button></form> "
+            )
+            for target in ALLOWED_TRANSITIONS.get(str(ticket["status"]), ()):
+                actions += (
+                    f"<form method='post' action='/tickets/{esc(number)}/status' style='display:inline'>"
+                    f"<input type='hidden' name='status' value='{esc(target)}'>"
+                    f"<button class='btn btn-secondary'>→ {esc(STATUS_LABELS.get(target, target))}</button>"
+                    "</form> "
+                )
+            if ticket["ticket_type"] == "interaction" and ticket["status"] != "escalated":
+                actions += (
+                    f"<form method='post' action='/tickets/{esc(number)}/escalate' style='display:inline'>"
+                    "<button class='btn btn-danger'>Эскалировать в инцидент</button></form> "
+                )
+            if ticket["ticket_type"] == "incident":
+                actions += (
+                    f"<form method='post' action='/tickets/{esc(number)}/change' style='display:inline'>"
+                    "<button class='btn btn-secondary'>Создать изменение</button></form> "
+                )
+        groups = itsm.list_groups()
+        group_options = "".join(
+            f"<option value='{int(g['group_id'])}'"
+            f"{' selected' if int(ticket.get('assignment_group_id') or 0) == int(g['group_id']) else ''}>"
+            f"{esc(g['name'])}</option>"
+            for g in groups
+        )
+        detail = card(
+            f"{ticket['ticket_number']} — {ticket.get('title') or ''}",
+            f"<p>Тип: <b>{esc(TICKET_TYPES.get(str(ticket['ticket_type']), ('', '', ''))[0])}</b> · "
+            f"Статус: <b>{esc(STATUS_LABELS.get(str(ticket['status']), str(ticket['status'])))}</b> · "
+            f"Приоритет: <b>{esc(PRIORITY_LABELS.get(str(ticket['priority']), str(ticket['priority'])))}</b></p>"
+            f"<p>Группа: {esc(ticket.get('assignment_group_name') or '—')} · "
+            f"Исполнитель: {esc(ticket.get('assignee_login') or '—')} · "
+            f"Заявитель: {esc(ticket.get('requester_fio') or ticket.get('requester_login') or '—')}</p>"
+            f"<p>SLA до: {esc(ticket.get('sla_due_at') or '—')}"
+            + (" · <b>просрочен</b>" if itsm.is_overdue(ticket) else "")
+            + (f"<br>Риск: {esc(ticket.get('change_risk') or '—')} · "
+               f"План отката: {esc(ticket.get('rollback_plan') or '—')}"
+               if ticket["ticket_type"] == "change" else "")
+            + f"<p>{esc(ticket.get('description') or '')}</p>"
+            + (f"<p>Решение: {esc(ticket.get('resolution_summary') or '')}</p>"
+               if ticket.get("resolution_summary") else "")
+            + (f"<p class='actions'>{actions}</p>" if actions else "")
+            + (f"<form method='post' action='/tickets/{esc(number)}/assign' class='actions'>"
+               f"<select name='assignment_group_id'><option value=''>— группа —</option>"
+               f"{group_options}</select>"
+               f"<input name='assignee_login' placeholder='логин исполнителя' "
+               f"value='{esc(ticket.get('assignee_login') or '')}'>"
+               "<button class='btn btn-secondary'>Назначить</button></form>"
+               if can_write else "")
+            + f"<p>Цепочка: {crumbs}</p>",
+        )
+        body = (
+            detail
+            + card("Связанные КЕ", render_table(Table(
+                ["Тип", "Инв. №", "Название", ""], dev_rows,
+                empty="КЕ не связаны.",
+            )) + (f"<form method='post' action='/tickets/{esc(number)}/device-add' class='actions'>"
+                  "<input name='device' placeholder='инвентарный номер'>"
+                  "<button class='btn btn-secondary'>Добавить КЕ</button></form>"
+                  if can_write else ""),)
+            + card("Ход работ", act_html
+                   + (f"<form method='post' action='/tickets/{esc(number)}/comment'>"
+                      "<textarea name='message' rows='2' style='width:100%'></textarea>"
+                      "<label><input type='checkbox' name='is_public' value='1'> Видно заявителю</label> "
+                      "<button class='btn btn-primary'>Добавить запись</button></form>"
+                      if can_write else ""))
+            + card("Вложения", att_html
+                   + "<form method='post' action='/tickets/" + esc(number)
+                   + "/attach' enctype='multipart/form-data' class='actions'>"
+                   "<input type='file' name='file'><input name='caption' placeholder='подпись'>"
+                   "<button class='btn btn-secondary'>Приложить</button></form>")
+        )
+        return _page(request, account, f"Тикет {number}", body, "/tickets")
+
+    @application.post("/tickets/{number}/status")
+    async def ticket_status_save(request: Request, number: str):
+        account = _login_or_none(request)
+        if account is None:
+            return _login_redirect()
+        if not access.can_write(account):
+            return _denied(account)
+        form = await request.form()
+        try:
+            services_for(request, account).itsm.change_status(
+                number, str(form.get("status") or ""),
+                message=str(form.get("message") or ""),
+            )
+        except CmdbError as exc:
+            return RedirectResponse(f"/tickets/{number}?error=" + quote(str(exc)), status_code=303)
+        return RedirectResponse(f"/tickets/{number}", status_code=303)
+
+    @application.post("/tickets/{number}/take")
+    async def ticket_take_save(request: Request, number: str):
+        account = _login_or_none(request)
+        if account is None:
+            return _login_redirect()
+        if not access.can_write(account):
+            return _denied(account)
+        try:
+            services_for(request, account).itsm.take(number, str(account["login"]))
+        except CmdbError as exc:
+            return RedirectResponse(f"/tickets/{number}?error=" + quote(str(exc)), status_code=303)
+        return RedirectResponse(f"/tickets/{number}", status_code=303)
+
+    @application.post("/tickets/{number}/assign")
+    async def ticket_assign_save(request: Request, number: str):
+        account = _login_or_none(request)
+        if account is None:
+            return _login_redirect()
+        if not access.can_write(account):
+            return _denied(account)
+        form = await request.form()
+        try:
+            group_text = str(form.get("assignment_group_id") or "").strip()
+            services_for(request, account).itsm.assign(
+                number,
+                group_id=int(group_text) if group_text.isdigit() else None,
+                assignee_login=str(form.get("assignee_login") or "").strip(),
+            )
+        except CmdbError as exc:
+            return RedirectResponse(f"/tickets/{number}?error=" + quote(str(exc)), status_code=303)
+        return RedirectResponse(f"/tickets/{number}", status_code=303)
+
+    @application.post("/tickets/{number}/comment")
+    async def ticket_comment_save(request: Request, number: str):
+        account = _login_or_none(request)
+        if account is None:
+            return _login_redirect()
+        if not access.can_write(account):
+            return _denied(account)
+        form = await request.form()
+        try:
+            services_for(request, account).itsm.add_activity(
+                number, str(form.get("message") or ""),
+                is_public=bool(form.get("is_public")),
+            )
+        except CmdbError as exc:
+            return RedirectResponse(f"/tickets/{number}?error=" + quote(str(exc)), status_code=303)
+        return RedirectResponse(f"/tickets/{number}", status_code=303)
+
+    @application.post("/tickets/{number}/escalate")
+    async def ticket_escalate_save(request: Request, number: str):
+        account = _login_or_none(request)
+        if account is None:
+            return _login_redirect()
+        if not access.can_write(account):
+            return _denied(account)
+        try:
+            created = services_for(request, account).itsm.escalate_to_incident(number)
+        except CmdbError as exc:
+            return RedirectResponse(f"/tickets/{number}?error=" + quote(str(exc)), status_code=303)
+        return RedirectResponse(f"/tickets/{created['ticket_number']}", status_code=303)
+
+    @application.post("/tickets/{number}/change")
+    async def ticket_change_save(request: Request, number: str):
+        account = _login_or_none(request)
+        if account is None:
+            return _login_redirect()
+        if not access.can_write(account):
+            return _denied(account)
+        form = await request.form()
+        try:
+            created = services_for(request, account).itsm.create_change(
+                number,
+                rollback_plan=str(form.get("rollback_plan") or ""),
+                change_risk=str(form.get("change_risk") or ""),
+            )
+        except CmdbError as exc:
+            return RedirectResponse(f"/tickets/{number}?error=" + quote(str(exc)), status_code=303)
+        return RedirectResponse(f"/tickets/{created['ticket_number']}", status_code=303)
+
+    @application.post("/tickets/{number}/device-add")
+    async def ticket_device_add(request: Request, number: str):
+        account = _login_or_none(request)
+        if account is None:
+            return _login_redirect()
+        if not access.can_write(account):
+            return _denied(account)
+        form = await request.form()
+        try:
+            services_for(request, account).itsm.add_device(
+                number, str(form.get("device") or "")
+            )
+        except CmdbError as exc:
+            return RedirectResponse(f"/tickets/{number}?error=" + quote(str(exc)), status_code=303)
+        return RedirectResponse(f"/tickets/{number}", status_code=303)
+
+    @application.post("/tickets/{number}/device-remove")
+    async def ticket_device_remove(request: Request, number: str):
+        account = _login_or_none(request)
+        if account is None:
+            return _login_redirect()
+        if not access.can_write(account):
+            return _denied(account)
+        form = await request.form()
+        services_for(request, account).itsm.remove_device(
+            number, str(form.get("device") or "")
+        )
+        return RedirectResponse(f"/tickets/{number}", status_code=303)
+
+    async def _ticket_upload(request: Request, account: dict, number: str,
+                             entity_key: str) -> None:
+        form = await request.form()
+        upload = form.get("file")
+        caption = str(form.get("caption") or "")
+        if upload is None or not getattr(upload, "filename", ""):
+            return
+        suffix = Path(str(upload.filename)).suffix
+        handle, temp_name = tempfile.mkstemp(suffix=suffix)
+        os.close(handle)
+        try:
+            written = 0
+            with open(temp_name, "wb") as target:
+                while True:
+                    chunk = upload.file.read(64 * 1024)
+                    if not chunk:
+                        break
+                    written += len(chunk)
+                    if written > MAX_FILE_BYTES:
+                        raise ValueError("Файл больше предела")
+                    target.write(chunk)
+            services_for(request, account).attachments.add(
+                "tickets", entity_key, temp_name, caption,
+                str(account["login"]), file_name=str(upload.filename),
+            )
+        except (CmdbError, ValueError, OSError):
+            pass
+        finally:
+            try:
+                os.unlink(temp_name)
+            except OSError:
+                pass
+
+    @application.post("/tickets/{number}/attach")
+    async def ticket_attach(request: Request, number: str):
+        account = _login_or_none(request)
+        if account is None:
+            return _login_redirect()
+        if not access.can_write(account):
+            return _denied(account)
+        await _ticket_upload(request, account, number, number)
+        return RedirectResponse(f"/tickets/{number}", status_code=303)
+
+    # --- Иерархия подразделений и локаций (страница) -------------------
+    @application.get("/org", response_class=HTMLResponse)
+    def org_page(request: Request):
+        account = _login_or_none(request)
+        if account is None:
+            return _login_redirect()
+        org = services_for(request, account).organization
+        is_admin = access.is_admin(account)
+
+        def render_nodes(nodes: list[dict], ident: str) -> str:
+            items = []
+            for node in nodes:
+                form = ""
+                if is_admin:
+                    form = (
+                        f"<form method='post' action='/org/{ident}/{int(node[ident])}/delete' "
+                        "style='display:inline'><button class='btn btn-ghost'>Удалить</button></form>"
+                    )
+                items.append(
+                    f"<li>{esc(node['name'])} ({esc(node.get('code') or node.get('location_type') or '')}) {form}"
+                    + (f"<ul>{render_nodes(node.get('children') or [], ident)}</ul>"
+                       if node.get("children") else "")
+                    + "</li>"
+                )
+            return "".join(items)
+
+        deps = org.department_tree()
+        locs = org.location_tree()
+        dep_options = "".join(
+            f"<option value='{int(item['department_id'])}'>{esc(item['name'])}</option>"
+            for item in org.list_departments()
+        )
+        loc_options = "".join(
+            f"<option value='{int(item['location_id'])}'>{esc(item['name'])}</option>"
+            for item in org.list_locations()
+        )
+        forms = ""
+        if is_admin:
+            forms = (
+                card("Новое подразделение",
+                     "<form method='post' action='/org/departments/create' class='grid'>"
+                     "<div><label>Название</label><input name='name' required></div>"
+                     "<div><label>Код</label><input name='code'></div>"
+                     "<div><label>Родитель</label><select name='parent_id'><option value=''>—</option>"
+                     + dep_options + "</select></div>"
+                     "<div><button class='btn btn-primary'>Добавить</button></div></form>")+
+                card("Новая локация",
+                     "<form method='post' action='/org/locations/create' class='grid'>"
+                     "<div><label>Название</label><input name='name' required></div>"
+                     "<div><label>Тип</label><input name='location_type' value='room'></div>"
+                     "<div><label>Родитель</label><select name='parent_id'><option value=''>—</option>"
+                     + loc_options + "</select></div>"
+                     "<div><button class='btn btn-primary'>Добавить</button></div></form>")
+            )
+        body = (
+            card("Подразделения", f"<ul>{render_nodes(deps, 'department_id')}</ul>")
+            + card("Локации", f"<ul>{render_nodes(locs, 'location_id')}</ul>")
+            + forms
+        )
+        return _page(request, account, "Подразделения и локации", body, "/org")
+
+    @application.post("/org/{kind}/create")
+    async def org_create(request: Request, kind: str):
+        account = _login_or_none(request)
+        if account is None:
+            return _login_redirect()
+        if not access.is_admin(account):
+            return _denied(account)
+        form = await request.form()
+        org = services_for(request, account).organization
+        parent = str(form.get("parent_id") or "").strip()
+        try:
+            if kind == "departments":
+                org.create_department(str(form.get("name") or ""),
+                                      str(form.get("code") or ""),
+                                      int(parent) if parent.isdigit() else None)
+            elif kind == "locations":
+                org.create_location(str(form.get("name") or ""),
+                                    str(form.get("location_type") or "room"),
+                                    int(parent) if parent.isdigit() else None)
+        except CmdbError as exc:
+            return RedirectResponse("/org?error=" + quote(str(exc)), status_code=303)
+        return RedirectResponse("/org", status_code=303)
+
+    @application.post("/org/departments/{ident}/delete")
+    async def org_dep_delete(request: Request, ident: int):
+        account = _login_or_none(request)
+        if account is None:
+            return _login_redirect()
+        if not access.is_admin(account):
+            return _denied(account)
+        try:
+            services_for(request, account).organization.delete_department(ident)
+        except CmdbError as exc:
+            return RedirectResponse("/org?error=" + quote(str(exc)), status_code=303)
+        return RedirectResponse("/org", status_code=303)
+
+    @application.post("/org/locations/{ident}/delete")
+    async def org_loc_delete(request: Request, ident: int):
+        account = _login_or_none(request)
+        if account is None:
+            return _login_redirect()
+        if not access.is_admin(account):
+            return _denied(account)
+        try:
+            services_for(request, account).organization.delete_location(ident)
+        except CmdbError as exc:
+            return RedirectResponse("/org?error=" + quote(str(exc)), status_code=303)
+        return RedirectResponse("/org", status_code=303)
+
+    # --- Рабочие группы и SLA (страница) -------------------------------
+    @application.get("/itsm/groups", response_class=HTMLResponse)
+    def itsm_groups_page(request: Request):
+        account = _login_or_none(request)
+        if account is None:
+            return _login_redirect()
+        if not access.is_admin(account):
+            return _denied(account)
+        itsm = services_for(request, account).itsm
+        users = itsm.available_users()
+        blocks = []
+        for group in itsm.list_groups():
+            members = itsm.group_members(int(group["group_id"]))
+            member_rows = [
+                [esc(item["login"]), esc(item.get("full_name") or ""),
+                 "руководитель" if int(item.get("is_lead") or 0) else "",
+                 f"<form method='post' action='/itsm/groups/{int(group['group_id'])}/members/{int(item['app_user_id'])}/remove'>"
+                 "<button class='btn btn-ghost'>Убрать</button></form>"]
+                for item in members
+            ]
+            options = "".join(
+                f"<option value='{int(item['app_user_id'])}'>{esc(item['login'])}"
+                f"{(' — ' + esc(item['full_name'])) if item.get('full_name') else ''}</option>"
+                for item in users
+            )
+            blocks.append(card(
+                f"{group['name']} ({group['code']})",
+                render_table(Table(["Логин", "ФИО", "Роль", ""], member_rows,
+                                   empty="Участников нет."))
+                + f"<form method='post' action='/itsm/groups/{int(group['group_id'])}/members' class='actions'>"
+                f"<select name='app_user_id'>{options}</select>"
+                "<label><input type='checkbox' name='is_lead' value='1'> руководитель</label>"
+                "<button class='btn btn-primary'>Добавить участника</button></form>"
+                + f"<form method='post' action='/itsm/groups/{int(group['group_id'])}/delete'>"
+                "<button class='btn btn-danger'>Удалить группу</button></form>",
+            ))
+        group_options = "".join(
+            f"<option value='{int(item['group_id'])}'>{esc(item['name'])}</option>"
+            for item in itsm.list_groups()
+        )
+        create_group = card(
+            "Новая рабочая группа",
+            "<form method='post' action='/itsm/groups' class='grid'>"
+            "<div><label>Код</label><input name='code' required></div>"
+            "<div><label>Название</label><input name='name' required></div>"
+            "<div style='grid-column:1/-1'><label>Описание</label>"
+            "<input name='description'></div>"
+            "<div><button class='btn btn-primary'>Создать</button></div></form>",
+        )
+        rules = itsm.list_sla_rules()
+        rule_rows = [
+            [esc(item["ticket_type"]), esc(item["priority"]),
+             esc(item["response_minutes"]), esc(item["resolution_minutes"]),
+             "да" if int(item.get("active") or 0) else "нет"]
+            for item in rules
+        ]
+        sla_card = card(
+            "Правила SLA",
+            render_table(Table(
+                ["Тип", "Приоритет", "Реакция, мин", "Решение, мин", "Действует"],
+                rule_rows,
+            ))
+            + "<form method='post' action='/itsm/sla' class='grid'>"
+            "<div><label>Тип</label><select name='ticket_type'>"
+            + "".join(f"<option value='{code}'>{code}</option>" for code in TICKET_TYPES)
+            + "</select></div><div><label>Приоритет</label><select name='priority'>"
+            + "".join(f"<option value='{code}'>{code}</option>"
+                      for code in PRIORITY_LABELS)
+            + "</select></div><div><label>Реакция, мин</label>"
+            "<input name='response_minutes' type='number' value='240'></div>"
+            "<div><label>Решение, мин</label>"
+            "<input name='resolution_minutes' type='number' value='1440'></div>"
+            "<div><button class='btn btn-primary'>Сохранить правило</button></div></form>",
+        )
+        body = create_group + "".join(blocks) + sla_card
+        return _page(request, account, "Рабочие группы и SLA", body, "/itsm/groups")
+
+    @application.post("/itsm/groups")
+    async def itsm_group_create(request: Request):
+        account = _login_or_none(request)
+        if account is None:
+            return _login_redirect()
+        if not access.is_admin(account):
+            return _denied(account)
+        form = await request.form()
+        try:
+            services_for(request, account).itsm.create_group(
+                str(form.get("code") or ""), str(form.get("name") or ""),
+                str(form.get("description") or ""),
+            )
+        except CmdbError as exc:
+            return RedirectResponse("/itsm/groups?error=" + quote(str(exc)), status_code=303)
+        return RedirectResponse("/itsm/groups", status_code=303)
+
+    @application.post("/itsm/groups/{group_id}/delete")
+    async def itsm_group_delete(request: Request, group_id: int):
+        account = _login_or_none(request)
+        if account is None:
+            return _login_redirect()
+        if not access.is_admin(account):
+            return _denied(account)
+        try:
+            services_for(request, account).itsm.delete_group(group_id)
+        except CmdbError as exc:
+            return RedirectResponse("/itsm/groups?error=" + quote(str(exc)), status_code=303)
+        return RedirectResponse("/itsm/groups", status_code=303)
+
+    @application.post("/itsm/groups/{group_id}/members")
+    async def itsm_member_add(request: Request, group_id: int):
+        account = _login_or_none(request)
+        if account is None:
+            return _login_redirect()
+        if not access.is_admin(account):
+            return _denied(account)
+        form = await request.form()
+        try:
+            services_for(request, account).itsm.add_member(
+                group_id, int(form.get("app_user_id") or 0),
+                bool(form.get("is_lead")),
+            )
+        except (CmdbError, ValueError) as exc:
+            return RedirectResponse("/itsm/groups?error=" + quote(str(exc)), status_code=303)
+        return RedirectResponse("/itsm/groups", status_code=303)
+
+    @application.post("/itsm/groups/{group_id}/members/{account_id}/remove")
+    async def itsm_member_remove(request: Request, group_id: int, account_id: int):
+        account = _login_or_none(request)
+        if account is None:
+            return _login_redirect()
+        if not access.is_admin(account):
+            return _denied(account)
+        services_for(request, account).itsm.remove_member(group_id, account_id)
+        return RedirectResponse("/itsm/groups", status_code=303)
+
+    @application.post("/itsm/sla")
+    async def itsm_sla_save(request: Request):
+        account = _login_or_none(request)
+        if account is None:
+            return _login_redirect()
+        if not access.is_admin(account):
+            return _denied(account)
+        form = await request.form()
+        try:
+            services_for(request, account).itsm.save_sla_rule(
+                str(form.get("ticket_type") or ""),
+                str(form.get("priority") or ""),
+                int(form.get("response_minutes") or 0),
+                int(form.get("resolution_minutes") or 0),
+                bool(form.get("active", "1")),
+            )
+        except (CmdbError, ValueError) as exc:
+            return RedirectResponse("/itsm/groups?error=" + quote(str(exc)), status_code=303)
+        return RedirectResponse("/itsm/groups", status_code=303)
+
+    # --- Портал заявителя ----------------------------------------------
+    @application.get("/portal", response_class=HTMLResponse)
+    def portal_home(request: Request):
+        account = _login_or_none(request)
+        if account is None:
+            return _login_redirect()
+        itsm = services_for(request, account).itsm
+        items = itsm.catalog_items()
+        tiles = "".join(
+            f"<a class='card' href='/portal/new?item={int(item['item_id'])}'>"
+            f"<b>{esc(item['name'])}</b><br><span class='muted'>"
+            f"{esc(item.get('category') or '')} — {esc(item.get('description') or '')}</span></a>"
+            for item in items
+        ) or "<p class='muted'>Активных шаблонов нет.</p>"
+        body = (
+            card("Подать заявку", tiles)
+            + card("Мои заявки",
+                   "<p><a class='btn btn-primary' href='/portal/tickets'>"
+                   "Открыть мои заявки</a></p>")
+        )
+        return _page(request, account, "Портал заявителя", body, "/portal")
+
+    @application.get("/portal/new", response_class=HTMLResponse)
+    def portal_new(request: Request, item: int = 0):
+        account = _login_or_none(request)
+        if account is None:
+            return _login_redirect()
+        itsm = services_for(request, account).itsm
+        templates = itsm.catalog_items()
+        if not templates:
+            return _page(request, account, "Подать заявку",
+                         card("Подать заявку", "<p class='muted'>Шаблонов нет.</p>"),
+                         "/portal")
+        current = next((t for t in templates if int(t["item_id"]) == int(item or 0)),
+                       templates[0])
+        devices = itsm.requester_devices(str(account["login"]))
+        device_options = "<option value=''>— без техники —</option>" + "".join(
+            f"<option value='{int(dev['device_id'])}'>"
+            f"{esc(dev['inventory_no'] or '')} {esc(dev.get('name') or '')} "
+            f"({esc(dev.get('source') or '')})</option>"
+            for dev in devices
+        )
+        template_options = "".join(
+            f"<option value='{int(t['item_id'])}'"
+            f"{' selected' if int(t['item_id']) == int(current['item_id']) else ''}>"
+            f"{esc(t['name'])}</option>"
+            for t in templates
+        )
+        body = card(
+            "Подать заявку",
+            "<form method='post' action='/portal/tickets' enctype='multipart/form-data'>"
+            f"<label>Шаблон</label><select name='item_id'>{template_options}</select>"
+            f"<label>Техника</label><select name='device'>{device_options}</select>"
+            "<label>Что случилось</label>"
+            "<textarea name='description' rows='4' required></textarea>"
+            "<label>Вложение</label><input type='file' name='file'>"
+            "<div class='actions'><button class='btn btn-primary'>Отправить</button></div>"
+            "</form>",
+        )
+        return _page(request, account, "Подать заявку", body, "/portal/new")
+
+    @application.post("/portal/tickets")
+    async def portal_create(request: Request):
+        account = _login_or_none(request)
+        if account is None:
+            return _login_redirect()
+        form = await request.form()
+        login = str(account["login"])
+        item_text = str(form.get("item_id") or "").strip()
+        device_text = str(form.get("device") or "").strip()
+        upload = form.get("file")
+        try:
+            created = services_for(request, account).itsm.create_from_catalog(
+                int(item_text) if item_text.isdigit() else item_text,
+                login,
+                description=str(form.get("description") or ""),
+                devices=[device_text] if device_text else [],
+            )
+        except CmdbError as exc:
+            return RedirectResponse("/portal/new?error=" + quote(str(exc)), status_code=303)
+        number = str(created["interaction"]["ticket_number"])
+        if upload is not None and getattr(upload, "filename", ""):
+            # Повторно создаём форму с файлом для общего загрузчика.
+            suffix = Path(str(upload.filename)).suffix
+            handle, temp_name = tempfile.mkstemp(suffix=suffix)
+            os.close(handle)
+            try:
+                written = 0
+                with open(temp_name, "wb") as target:
+                    while True:
+                        chunk = upload.file.read(64 * 1024)
+                        if not chunk:
+                            break
+                        written += len(chunk)
+                        if written > MAX_FILE_BYTES:
+                            raise ValueError("Файл больше предела")
+                        target.write(chunk)
+                services_for(request, account).attachments.add(
+                    "tickets", number, temp_name, "", login,
+                    file_name=str(upload.filename),
+                )
+            except (CmdbError, ValueError, OSError):
+                pass
+            finally:
+                try:
+                    os.unlink(temp_name)
+                except OSError:
+                    pass
+        return RedirectResponse(f"/portal/tickets/{number}", status_code=303)
+
+    @application.get("/portal/tickets", response_class=HTMLResponse)
+    def portal_tickets(request: Request):
+        account = _login_or_none(request)
+        if account is None:
+            return _login_redirect()
+        itsm = services_for(request, account).itsm
+        tickets = itsm.portal_my_tickets(str(account["login"]))
+        rows = [
+            [f"<a href='/portal/tickets/{esc(t['ticket_number'])}'>"
+             f"{esc(t['ticket_number'])}</a>",
+             f"<a href='/portal/tickets/{esc(t['ticket_number'])}'>"
+             f"{esc(t.get('title'))}</a>",
+             esc(STATUS_LABELS.get(str(t.get("status")), t.get("status"))),
+             esc(t.get("sla_due_at") or "")]
+            for t in tickets
+        ]
+        body = (
+            "<p class='actions'><a class='btn btn-primary' href='/portal/new'>"
+            "Подать заявку</a></p>"
+            + render_table(Table(
+                ["Номер", "Тема", "Статус", "SLA до"], rows,
+                empty="Заявок пока нет.",
+            ))
+        )
+        return _page(request, account, "Мои заявки", body, "/portal/tickets")
+
+    @application.get("/portal/tickets/{number}", response_class=HTMLResponse)
+    def portal_ticket_page(request: Request, number: str):
+        account = _login_or_none(request)
+        if account is None:
+            return _login_redirect()
+        ticket = services_for(request, account).itsm.portal_ticket(
+            number, str(account["login"])
+        )
+        if ticket is None:
+            return HTMLResponse("Заявка не найдена", status_code=404)
+        acts = "".join(
+            f"<p><b>{esc(item['created_at'])}</b> — "
+            f"{'Вы' if item['author_login'] == account['login'] else esc(item['author_login'])}"
+            f"<br>{esc(item.get('message') or '')}</p>"
+            for item in ticket.get("activities") or []
+        ) or "<p class='muted'>Сообщений нет.</p>"
+        attachments = services_for(request, account).attachments.list("tickets", number)
+        att_html = "".join(
+            f"<p><a href='/attachment/{int(item['attachment_id'])}'>"
+            f"{esc(item['file_name'])}</a></p>"
+            for item in attachments
+        ) or "<p class='muted'>Вложений нет.</p>"
+        status = str(ticket.get("status"))
+        decision = ""
+        if status == "resolved":
+            decision = (
+                f"<form method='post' action='/portal/tickets/{esc(number)}/confirm' style='display:inline'>"
+                "<button class='btn btn-primary'>Подтвердить решение</button></form> "
+                f"<form method='post' action='/portal/tickets/{esc(number)}/return' style='display:inline'>"
+                "<input name='message' placeholder='Что не так'>"
+                "<button class='btn btn-danger'>Вернуть в работу</button></form>"
+            )
+        body = (
+            card(
+                f"{ticket['ticket_number']} — {ticket.get('title') or ''}",
+                f"<p>Статус: <b>{esc(STATUS_LABELS.get(status, status))}</b></p>"
+                f"<p>{esc(ticket.get('description') or '')}</p>"
+                + (f"<p>Решение: {esc(ticket.get('resolution_summary') or '')}</p>"
+                   if ticket.get("resolution_summary") else "")
+                + (f"<p class='actions'>{decision}</p>" if decision else ""),
+            )
+            + card("Переписка", acts
+                   + f"<form method='post' action='/portal/tickets/{esc(number)}/comment'>"
+                   "<textarea name='message' rows='2' style='width:100%'></textarea>"
+                   "<button class='btn btn-primary'>Отправить</button></form>")
+            + card("Вложения", att_html
+                   + f"<form method='post' action='/portal/tickets/{esc(number)}/attach' "
+                   "enctype='multipart/form-data' class='actions'>"
+                   "<input type='file' name='file'>"
+                   "<button class='btn btn-secondary'>Приложить</button></form>")
+        )
+        return _page(request, account, f"Заявка {number}", body, "/portal/tickets")
+
+    @application.post("/portal/tickets/{number}/comment")
+    async def portal_comment(request: Request, number: str):
+        account = _login_or_none(request)
+        if account is None:
+            return _login_redirect()
+        form = await request.form()
+        try:
+            services_for(request, account).itsm.portal_add_comment(
+                number, str(account["login"]), str(form.get("message") or "")
+            )
+        except CmdbError as exc:
+            return RedirectResponse(f"/portal/tickets/{number}?error=" + quote(str(exc)), status_code=303)
+        return RedirectResponse(f"/portal/tickets/{number}", status_code=303)
+
+    @application.post("/portal/tickets/{number}/attach")
+    async def portal_attach(request: Request, number: str):
+        account = _login_or_none(request)
+        if account is None:
+            return _login_redirect()
+        if services_for(request, account).itsm.portal_ticket(
+            number, str(account["login"])
+        ) is None:
+            return HTMLResponse("Заявка не найдена", status_code=404)
+        await _ticket_upload(request, account, number, number)
+        return RedirectResponse(f"/portal/tickets/{number}", status_code=303)
+
+    @application.post("/portal/tickets/{number}/confirm")
+    async def portal_confirm(request: Request, number: str):
+        account = _login_or_none(request)
+        if account is None:
+            return _login_redirect()
+        try:
+            services_for(request, account).itsm.portal_confirm(
+                number, str(account["login"])
+            )
+        except CmdbError as exc:
+            return RedirectResponse(f"/portal/tickets/{number}?error=" + quote(str(exc)), status_code=303)
+        return RedirectResponse(f"/portal/tickets/{number}", status_code=303)
+
+    @application.post("/portal/tickets/{number}/return")
+    async def portal_return(request: Request, number: str):
+        account = _login_or_none(request)
+        if account is None:
+            return _login_redirect()
+        form = await request.form()
+        try:
+            services_for(request, account).itsm.portal_return_to_work(
+                number, str(account["login"]), str(form.get("message") or "")
+            )
+        except CmdbError as exc:
+            return RedirectResponse(f"/portal/tickets/{number}?error=" + quote(str(exc)), status_code=303)
+        return RedirectResponse(f"/portal/tickets/{number}", status_code=303)
+
+    # --- REST API портала ----------------------------------------------
+    @application.get("/api/portal/catalog")
+    def api_portal_catalog(request: Request):
+        account, error = _portal_ready(request)
+        if error is not None:
+            return error
+        items = services_for(request, account).itsm.catalog_items()
+        return JSONResponse({"items": items})
+
+    @application.post("/api/portal/requests")
+    async def api_portal_create(request: Request):
+        account, error = _portal_ready(request)
+        if error is not None:
+            return error
+        data = await _payload(request)
+        devices = data.get("devices") or []
+        if isinstance(devices, str):
+            devices = [item.strip() for item in devices.split(",") if item.strip()]
+        if not devices and data.get("device"):
+            devices = [str(data["device"])]
+        try:
+            created = services_for(request, account).itsm.create_from_catalog(
+                data.get("item_id") or data.get("item") or data.get("template") or "request",
+                str(account["login"]),
+                description=str(data.get("description") or ""),
+                title=str(data.get("title") or ""),
+                devices=devices,
+            )
+        except CmdbError as exc:
+            return _api_error(exc)
+        return JSONResponse(created, status_code=201)
+
+    @application.get("/api/portal/tickets")
+    def api_portal_tickets(request: Request):
+        account, error = _portal_ready(request)
+        if error is not None:
+            return error
+        items = services_for(request, account).itsm.portal_my_tickets(
+            str(account["login"])
+        )
+        return JSONResponse({"items": items, "count": len(items)})
+
+    @application.get("/api/portal/tickets/{number}")
+    def api_portal_ticket(request: Request, number: str):
+        account, error = _portal_ready(request)
+        if error is not None:
+            return error
+        ticket = services_for(request, account).itsm.portal_ticket(
+            number, str(account["login"])
+        )
+        if ticket is None:
+            return JSONResponse({"detail": "Заявка не найдена"}, status_code=404)
+        return JSONResponse(ticket)
+
+    @application.post("/api/portal/tickets/{number}/comments")
+    async def api_portal_comment(request: Request, number: str):
+        account, error = _portal_ready(request)
+        if error is not None:
+            return error
+        data = await _payload(request)
+        try:
+            ident = services_for(request, account).itsm.portal_add_comment(
+                number, str(account["login"]), str(data.get("message") or "")
+            )
+        except CmdbError as exc:
+            return _api_error(exc)
+        return JSONResponse({"activity_id": ident}, status_code=201)
+
+    @application.post("/api/portal/tickets/{number}/confirm")
+    async def api_portal_confirm(request: Request, number: str):
+        account, error = _portal_ready(request)
+        if error is not None:
+            return error
+        try:
+            ticket = services_for(request, account).itsm.portal_confirm(
+                number, str(account["login"])
+            )
+        except CmdbError as exc:
+            return _api_error(exc)
+        return JSONResponse(ticket)
+
+    @application.post("/api/portal/tickets/{number}/return")
+    async def api_portal_return(request: Request, number: str):
+        account, error = _portal_ready(request)
+        if error is not None:
+            return error
+        data = await _payload(request)
+        try:
+            ticket = services_for(request, account).itsm.portal_return_to_work(
+                number, str(account["login"]),
+                str(data.get("message") or ""),
+            )
+        except CmdbError as exc:
+            return _api_error(exc)
+        return JSONResponse(ticket)
 
     return application
 

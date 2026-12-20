@@ -6,7 +6,7 @@
     "port": 0,
     "name": "cmdb",
     "user": "",
-    "password": "",
+    "password_ref": "env:CMDB_DB_PASSWORD",
     "driver": "",
     "dsn": "",
     "sslmode": "",
@@ -61,6 +61,8 @@
     "require_readonly_app_dir": false
   },
   "web": {
+    "host": "127.0.0.1",
+    "port": 8000,
     "public_url": "",
     "secret": "",
     "idle_minutes": 20,

@@ -36,7 +36,9 @@ DEFAULTS: dict = {
         "port": 0,                 # 0 — порт по умолчанию для движка
         "name": "cmdb",           # имя базы (PostgreSQL, MSSQL) или служба (Oracle)
         "user": "",
-        "password": "",           # лучше задать CMDB_DB_PASSWORD в окружении
+        # Пароль в config.json не хранится: только ссылка на хранилище.
+        # Пример: env:CMDB_DB_PASSWORD, dpapi:..., file:...
+        "password_ref": "",
         "driver": "",             # ODBC-драйвер для MSSQL; пусто — подобрать
         "dsn": "",                # готовая строка подключения (перекрывает поля)
         "sslmode": "",            # PostgreSQL: disable, require, verify-full…
@@ -73,6 +75,8 @@ DEFAULTS: dict = {
     # сервера. public_url — адрес для QR-кодов на наклейках: пусто — писать
     # только номер, пример: https://cmdb.local:8000
     "web": {
+        "host": "127.0.0.1",
+        "port": 8000,
         "public_url": "",
         "secret": "",
         "idle_minutes": 20,
@@ -203,10 +207,9 @@ class AppConfig:
             port = int(section.get("port") or 0)
         except (TypeError, ValueError):
             port = 0
-        password = str(section.get("password") or "")
-        env_password = os.environ.get("CMDB_DB_PASSWORD")
-        if env_password:
-            password = env_password
+        from utils import secrets_store
+
+        password = secrets_store.resolve_password(section)
         return {
             "host": str(section.get("host") or "localhost").strip(),
             "port": port,

@@ -801,6 +801,8 @@ SECTIONS: tuple[tuple[str, str, bool], ...] = (
     ("/drafts", "Черновики", False),
     ("/entity/workplaces", "Рабочие места", False),
     ("/entity/users", "Пользователи", False),
+    ("/tickets", "Заявки и изменения", False),
+    ("/org", "Подразделения и локации", False),
     ("/software", "Программы и лицензии", False),
     ("/inventory", "Инвентаризация", False),
     ("/reports", "Отчёты", False),
@@ -823,6 +825,7 @@ REFERENCE_SECTIONS: tuple[tuple[str, str, bool], ...] = ()
 #: Последние разделы.
 LAST_SECTIONS: tuple[tuple[str, str, bool], ...] = (
     ("/reminders", "Напоминания", False),
+    ("/itsm/groups", "Рабочие группы и SLA", True),
     ("/settings", "Настройки", True),
     ("/accounts", "Учётные записи", True),
     ("/server", "Веб-сервер", True),
@@ -945,7 +948,28 @@ def layout(title: str, account: dict | None, body: str, active: str = "",
     """Страница с верхней панелью и боковым меню, как в программе."""
     sidebar = ""
     topbar = ""
-    if account is not None:
+    if account is not None and str(account.get("role")) == "requester":
+        links = [
+            _menu_link("/portal", "Портал заявителя", active),
+            _menu_link("/portal/new", "Подать заявку", active),
+            _menu_link("/portal/tickets", "Мои заявки", active),
+        ]
+        sync_time = datetime.now().strftime("%H:%M")
+        sidebar = (
+            "<div class='sidebar'>"
+            f"<div class='side-brand'>{icon('boxes', 20)}<span>CMDB</span></div>"
+            f"{''.join(links)}"
+            "</div>"
+        )
+        role_label = "Заявитель"
+        topbar = (
+            "<div class='topbar'><span class='spacer'></span>"
+            f"<div class='who'><b>{esc(account.get('login'))}</b>"
+            f"<span>{esc(role_label)}</span></div>"
+            "<form method='post' action='/logout'>"
+            "<button class='btn btn-ghost'>Выйти</button></form></div>"
+        )
+    elif account is not None:
         is_admin = str(account.get("role")) == "admin"
         links = [_menu_link(href, label, active)
                  for href, label, admin_only in SECTIONS
@@ -1000,7 +1024,8 @@ def layout(title: str, account: dict | None, body: str, active: str = "",
         scope = f" · {account.get('department')}" if account.get("department") else ""
         role = str(account.get("role") or "")
         role_label = {"admin": "Администратор", "editor": "Редактор",
-                      "viewer": "Просмотр"}.get(role, role)
+                      "viewer": "Просмотр",
+                      "requester": "Заявитель"}.get(role, role)
         target = next_url or active or "/overview"
         if theme == "light":
             toggle = (

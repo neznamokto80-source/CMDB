@@ -24,7 +24,10 @@ from services.kit_service import KitService
 from services.laptop_service import LaptopService
 from services.maintenance_service import MaintenanceService
 from services.license_service import LicenseService
+from services.ci_relationships import CIRelationshipService
+from services.itsm_service import ITSMService
 from services.link_service import LinkService
+from services.organization_service import OrganizationService
 from services.monitor_service import MonitorService
 from services.phone_service import PhoneService
 from services.printer_service import PrinterService
@@ -86,6 +89,10 @@ class AppServices:
         self.phones = PhoneService(database, self.user, lenient_codes)
         self.links = LinkService(database, self.user)
         self.assignments = AssignmentService(database, self.user)
+        # Граф связей КЕ, иерархия подразделений и ITSM-контур.
+        self.ci_relationships = CIRelationshipService(database, self.user)
+        self.organization = OrganizationService(database, self.user)
+        self.itsm = ITSMService(database, self.user)
         self.search = SearchService(database)
         self.audit = AuditRepository(database)
         # Последние условия фильтра: раздел + логин, общие для программы и веба.
@@ -207,16 +214,19 @@ __all__ = [
     "AuthService",
     "BackupService",
     "BulkService",
+    "CIRelationshipService",
     "ComputerService",
     "ConsistencyService",
     "DraftService",
     "InventoryService",
+    "ITSMService",
     "MaintenanceService",
     "KitService",
     "LaptopService",
     "LicenseService",
     "LinkService",
     "MonitorService",
+    "OrganizationService",
     "PhoneService",
     "PrinterService",
     "QualityService",

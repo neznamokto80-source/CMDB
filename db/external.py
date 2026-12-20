@@ -24,6 +24,11 @@ from typing import Iterable, Sequence
 
 from db.dialect import Dialect, get_dialect, normalize_engine, split_scripts
 from utils.errors import DatabaseError
+from utils.secrets_store import (
+    apply_password_to_dsn,
+    dsn_has_password,
+    sanitize,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -44,6 +49,34 @@ MSSQL_DRIVERS = (
     "ODBC Driver 13 for SQL Server",
     "SQL Server",
 )
+
+DRIVER_MODULES = {
+    "postgresql": ("psycopg2", "psycopg"),
+    "mssql": ("pyodbc",),
+    "oracle": ("oracledb",),
+}
+
+
+def driver_available(engine: object) -> bool:
+    """Установлен ли драйвер выбранной СУБД (без импорта драйвера)."""
+    name = normalize_engine(engine)
+    if name == "sqlite":
+        return True
+    for module in DRIVER_MODULES.get(name, ()):
+        try:
+            if importlib.util.find_spec(module) is not None:
+                return True
+        except (ImportError, ValueError):
+            continue
+    return False
+
+
+def driver_hint(engine: object) -> str:
+    """Понятная подсказка, если драйвер СУБД не установлен."""
+    name = normalize_engine(engine)
+    if name == "sqlite" or driver_available(name):
+        return ""
+    return DRIVER_HINTS.get(name, "")
 
 
 def component_status(engine: object) -> dict:
@@ -388,9 +421,10 @@ class ExternalConnection:
                     raw.close()
                 except Exception as exc:  # noqa: BLE001
                     if self.dialect.is_exists_error(exc):
-                        logger.debug("DDL уже выполнен: %s", exc)
+                        logger.debug("DDL уже выполнен: %s",
+                                     sanitize(str(exc)))
                         return ExternalCursor()
-                    raise self._translate_error(exc) from exc
+                    raise self._translate_error(exc) from None
                 return ExternalCursor(rowcount=0)
 
             translation = self.dialect.translate_runtime(sql)
@@ -467,9 +501,9 @@ class ExternalConnection:
                     except Exception:  # noqa: BLE001
                         pass
                 if ignore and self.dialect.is_unique_error(exc):
-                    logger.debug("Дубликат пропущен: %s", exc)
+                    logger.debug("Дубликат пропущен: %s", sanitize(str(exc)))
                     return ExternalCursor(rowcount=0)
-                raise self._translate_error(exc) from exc
+                raise self._translate_error(exc) from None
 
     def executemany(self, sql: str, seq: Iterable[Sequence]):
         rows = list(seq)
@@ -492,7 +526,7 @@ class ExternalConnection:
                 raw.close()
                 return ExternalCursor(rowcount=rowcount)
             except Exception as exc:  # noqa: BLE001
-                raise self._translate_error(exc) from exc
+                raise self._translate_error(exc) from None
 
     def executescript(self, script: str):
         extra_indexed = self.dialect.script_index_columns(script)
@@ -744,6 +778,14 @@ def _connect_postgresql(settings: dict, timeout: float):
             ) from exc
     dsn = str(settings.get("dsn") or "").strip()
     if dsn:
+        password = str(settings.get("password") or "")
+        if password and not dsn_has_password(dsn, "postgresql"):
+            updated = apply_password_to_dsn(dsn, password, "postgresql")
+            if updated != dsn:
+                return psycopg2.connect(updated,
+                                        connect_timeout=int(timeout or 10))
+            return psycopg2.connect(dsn, password=password,
+                                    connect_timeout=int(timeout or 10))
         return psycopg2.connect(dsn, connect_timeout=int(timeout or 10))
     kwargs = {
         "host": str(settings.get("host") or "localhost"),
@@ -768,7 +810,9 @@ def _connect_mssql(settings: dict, timeout: float):
         ) from exc
     dsn = str(settings.get("dsn") or "").strip()
     if dsn:
-        return pyodbc.connect(dsn, timeout=max(1, int(timeout or 10)))
+        password = str(settings.get("password") or "")
+        updated = apply_password_to_dsn(dsn, password, "mssql")
+        return pyodbc.connect(updated, timeout=max(1, int(timeout or 10)))
     driver = str(settings.get("driver") or "").strip()
     if not driver:
         available = list(pyodbc.drivers())
@@ -836,15 +880,19 @@ def _connect_oracle(settings: dict, timeout: float):
         port = int(settings.get("port") or 1521)
         name = str(settings.get("name") or "ORCL")
         dsn = f"{host}:{port}/{name}"
+    password = "" if dsn_has_password(dsn, "oracle") else str(
+        settings.get("password") or ""
+    )
     kwargs = {
         "user": str(settings.get("user") or ""),
-        "password": str(settings.get("password") or ""),
+        "password": password,
         "dsn": dsn,
     }
     try:
         return oracledb.connect(**kwargs)
     except TypeError as exc:
-        raise DatabaseError(f"Ошибка драйвера Oracle: {exc}") from exc
+        text = sanitize(str(exc), [str(settings.get("password") or "")])
+        raise DatabaseError(f"Ошибка драйвера Oracle: {text}") from None
 
 
 def connect_external(engine: object, settings: dict | None = None,
@@ -854,6 +902,7 @@ def connect_external(engine: object, settings: dict | None = None,
     if name == "sqlite":
         raise ValueError("connect_external не используется для SQLite")
     data = dict(settings or {})
+    secret = str(data.get("password") or "")
     try:
         if name == "postgresql":
             raw = _connect_postgresql(data, timeout)
@@ -861,19 +910,25 @@ def connect_external(engine: object, settings: dict | None = None,
             raw = _connect_mssql(data, timeout)
         else:
             raw = _connect_oracle(data, timeout)
-    except DatabaseError:
-        raise
+    except DatabaseError as exc:
+        text = sanitize(str(exc), [secret])
+        if text == str(exc):
+            raise
+        raise DatabaseError(text) from None
     except Exception as exc:  # noqa: BLE001 - ошибка драйвера
-        raise DatabaseError(
-            f"Не удалось подключиться к {get_dialect(name).title}: {exc}"
-        ) from exc
+        text = sanitize(f"Не удалось подключиться к {get_dialect(name).title}: {exc}",
+                        [secret])
+        raise DatabaseError(text) from None
     return ExternalConnection(name, raw, get_dialect(name))
 
 
 __all__ = [
     "DRIVER_HINTS",
+    "DRIVER_MODULES",
     "ExternalConnection",
     "ExternalCursor",
     "Row",
     "connect_external",
+    "driver_available",
+    "driver_hint",
 ]
