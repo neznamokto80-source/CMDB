@@ -355,6 +355,165 @@ def write_document(path: Path, content: str) -> Path:
     return path
 
 
+def issue_act(
+    device: dict,
+    act_no: str,
+    date_text: str,
+    equipment_label: str = "",
+    responsible: str = "",
+    status: str = "",
+    location: str = "",
+) -> str:
+    """Акт приёма-передачи оборудования: выдача."""
+    return _act(
+        device, act_no, "issue", date_text, equipment_label,
+        responsible, status, location,
+    )
+
+
+def return_act(
+    device: dict,
+    act_no: str,
+    date_text: str,
+    equipment_label: str = "",
+    responsible: str = "",
+    status: str = "",
+    location: str = "",
+) -> str:
+    """Акт приёма-передачи оборудования: возврат."""
+    return _act(
+        device, act_no, "return", date_text, equipment_label,
+        responsible, status, location,
+    )
+
+
+def _act(
+    device: dict,
+    act_no: str,
+    kind: str,
+    date_text: str,
+    equipment_label: str,
+    responsible: str,
+    status: str,
+    location: str,
+) -> str:
+    """Общий шаблон акта приёма-передачи оборудования."""
+    from utils.validators import STATUS_LABELS
+
+    is_issue = kind == "issue"
+    type_text = "на выдачу" if is_issue else "на возврат"
+    act_type_text = "Выдача" if is_issue else "Возврат"
+    name = str(device.get("name") or "")
+    model = str(device.get("model") or "")
+    serial = str(device.get("serial_no") or "")
+    inv = str(device.get("inventory_no") or "")
+    place = location or str(device.get("cabinet") or "")
+    status_text = status or STATUS_LABELS.get(
+        str(device.get("status") or ""), str(device.get("status") or "")
+    )
+    model_text = model or "—"
+    parts = [
+        f"<div class=\"sub\">{type_text}</div>",
+        _pairs(
+            [
+                ("Номер акта", act_no),
+                ("Дата составления", date_text),
+                ("Тип акта", act_type_text),
+                ("Город", "г.________"),
+            ]
+        ),
+        "<p>Город: г.________</p>",
+        "<h2>Оборудование</h2>",
+        _pairs(
+            [
+                ("Наименование", name or "—"),
+                ("Тип", equipment_label or "—"),
+                ("Модель", model_text),
+                ("Серийный номер", serial or "—"),
+                ("Инвентарный номер", inv or "—"),
+                ("Кабинет / локация", place or "—"),
+                ("Статус", status_text or "—"),
+            ]
+        ),
+        "<h2>Ответственный</h2>",
+        f"<p>{_esc(responsible)}</p>",
+        "<div class=\"sign\"><div>Сдал: ____________________</div>"
+        "<div>Принял: ____________________</div></div>",
+        '<p class="muted">Стороны претензий друг к другу не имеют.</p>',
+    ]
+    return _page(
+        "АКТ приёма-передачи оборудования",
+        f"Акт приёма-передачи оборудования {type_text}",
+        parts,
+    )
+
+
+def build_act_document(services, entity: str, key: str,
+                      act_type: str, act_no: str) -> tuple[str, str]:
+    """Имя файла и HTML акта для устройства."""
+    from utils.fields import ENTITY_LABELS
+    from utils.validators import EQUIPMENT_LABELS, STATUS_LABELS
+
+    equipment_type = EQUIPMENT_ENTITY.get(entity, "")
+    if not equipment_type:
+        raise ValueError(f"Для раздела {entity} акт не предусмотрен")
+    device = services.entity_service(entity).get_current(key) or {}
+    equipment_label = EQUIPMENT_LABELS.get(equipment_type, equipment_type)
+    responsible = ""
+    users = device.get("users") or []
+    if users:
+        login = str(users[0].get("user_login") or "")
+        if login:
+            user_card = services.users.get_current(login) or {}
+            responsible = str(user_card.get("fio") or login)
+    location = str(device.get("cabinet") or "")
+    placement = device.get("placement") or {}
+    if not location and placement.get("workplace_code"):
+        location = str(placement.get("workplace_code") or "")
+    status_text = STATUS_LABELS.get(
+        str(device.get("status") or ""), str(device.get("status") or "")
+    )
+    date_text = _today()
+    if act_type == "issue":
+        page = issue_act(
+            device, act_no, date_text, equipment_label, responsible,
+            status_text, location,
+        )
+        name = f"act_issue_{key}.html"
+    else:
+        page = return_act(
+            device, act_no, date_text, equipment_label, responsible,
+            status_text, location,
+        )
+        name = f"act_return_{key}.html"
+    return name, page
+
+
+def create_act_document(services, entity: str, key: str,
+                       act_type: str, folder) -> "Path":
+    """Создаёт файл акта и сохраняет номер через ActService.
+
+    Номер получается до записи файла; если запись файла не удалась,
+    запись акта не создаётся.
+    """
+    from pathlib import Path
+
+    if act_type not in ("issue", "return"):
+        raise ValueError(f"Неизвестный тип акта: {act_type}")
+    device = services.entity_service(entity).get_current(key) or {}
+    device_id = device.get("device_id")
+    if device_id is None:
+        raise ValueError("Устройство не найдено")
+    date_text = _today()
+    act_no = services.acts.next_act_no(date_text)
+    name, page = build_act_document(services, entity, key, act_type, act_no)
+    path = write_document(Path(folder) / name, page)
+    services.acts.save_act(
+        int(device_id), act_type, act_date=date_text, act_no=act_no
+    )
+    return path
+
+
 __all__ = [
     "build_record_document",
     "device_passport",
@@ -362,4 +521,8 @@ __all__ = [
     "transfer_act",
     "workplace_act",
     "write_document",
+    "issue_act",
+    "return_act",
+    "build_act_document",
+    "create_act_document",
 ]
