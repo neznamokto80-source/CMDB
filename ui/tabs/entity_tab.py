@@ -187,6 +187,15 @@ class EntityTab(QWidget):
         self.transfer_button.clicked.connect(self.open_transfer)
         self.transfer_button.setVisible(self.ENTITY == "users")
 
+        self.create_accounts_button = make_button(
+            "Создать учётные записи", "secondary", parent=self
+        )
+        self.create_accounts_button.setToolTip(
+            "Создать учётные записи для выбранных пользователей CMDB"
+        )
+        self.create_accounts_button.clicked.connect(self.open_create_accounts)
+        self.create_accounts_button.setVisible(self.ENTITY == "users")
+
         self.export_button = make_button("Экспорт", "secondary", parent=self)
         self.export_button.setMenu(self._build_export_menu())
 
@@ -202,6 +211,7 @@ class EntityTab(QWidget):
             self.import_button,
             self.doc_button,
             self.transfer_button,
+            self.create_accounts_button,
             self.export_button,
         ):
             actions.addWidget(button)
@@ -455,6 +465,37 @@ class EntityTab(QWidget):
                 self, "Групповые операции", f"Выполнено записей: {done}."
             )
 
+    def open_create_accounts(self) -> None:
+        """Пакетно создаёт учётные записи для пользователей CMDB."""
+        from ui.dialogs.create_accounts_dialog import CreateAccountsDialog
+
+        indexes = self.view.selectionModel().selectedRows()
+        keys = []
+        for index in indexes:
+            source_index = self.proxy.mapToSource(index)
+            row = self.model.row_dict(source_index.row())
+            if row:
+                value = row.get(self.key_field)
+                if value is not None:
+                    keys.append(str(value))
+        if keys:
+            users = []
+            for key in keys:
+                item = self.service.get_current(key)
+                if item is not None:
+                    users.append(item)
+        else:
+            users = self.service.list_current(limit=self.services.table_limit)
+        if not users:
+            from PyQt5.QtWidgets import QMessageBox
+
+            QMessageBox.information(self, "Учётные записи",
+                                   "Нет пользователей для создания учётных записей.")
+            return
+        dialog = CreateAccountsDialog(self.services, users, self)
+        dialog.exec_()
+        self.refresh()
+
     def open_transfer(self) -> None:
         """Увольнение или перевод выбранного сотрудника."""
         key = self._require_key()
@@ -476,6 +517,7 @@ class EntityTab(QWidget):
             self.bulk_button,
             self.bulk_action_button,
             self.transfer_button,
+            self.create_accounts_button,
         ):
             button.setEnabled(editable)
         if not editable:
