@@ -170,6 +170,35 @@ LIST_PRIORITY = (
 PAGE_SIZE = 500
 
 
+def portal_enabled(config=None) -> bool:
+    """Включён ли портал заявителя.
+
+    Приоритет: переменная окружения CMDB_PORTAL_ENABLED, затем config.json
+    (секция portal.enabled). По умолчанию включён.
+    """
+    import os
+    env = os.environ.get("CMDB_PORTAL_ENABLED")
+    if env is not None and str(env).strip() != "":
+        return str(env).strip().lower() not in (
+            "0", "false", "no", "off", "disabled"
+        )
+    if config is not None:
+        try:
+            section = config.section("portal") if hasattr(config, "section") else {}
+            if isinstance(section, dict) and "enabled" in section:
+                return bool(section.get("enabled"))
+        except Exception:  # noqa: BLE001
+            pass
+    try:
+        cfg = load_config()
+        section = cfg.section("portal")
+        if isinstance(section, dict) and "enabled" in section:
+            return bool(section.get("enabled"))
+    except Exception:  # noqa: BLE001
+        pass
+    return True
+
+
 # --------------------------------------------------------------------- #
 #  Сеанс
 # --------------------------------------------------------------------- #
@@ -1268,6 +1297,10 @@ def create_app(path: str | None = None,
             )
         account = current_account(request)
         if account is not None and str(account.get("role")) == "requester":
+            if not portal_enabled(config):
+                return HTMLResponse(
+                    "Портал заявителя отключён.", status_code=403,
+                )
             # Роль заявителя: только портал самообслуживания.
             path = request.url.path
             allowed_prefixes = (
@@ -1436,6 +1469,14 @@ def create_app(path: str | None = None,
         flags = auth.password_state(account)
         target = next_url if next_url.startswith("/") else "/overview"
         if str(account.get("role")) == "requester":
+            if not portal_enabled(config):
+                nonce = str(getattr(request.state, "nonce", "") or "")
+                return HTMLResponse(
+                    login_layout(
+                        _login_body("Портал заявителя отключён.", next_url),
+                        nonce, theme=_theme_of(request)),
+                    status_code=403,
+                )
             target = "/portal"
         if flags["must_change_password"] or flags["password_expired"]:
             target = "/password"
@@ -1578,13 +1619,16 @@ def create_app(path: str | None = None,
                 + card("Разработчик", developer_html(APP_VERSION)) + "</div>"
             )
         else:
+            portal_card = (
+                "<div class='help'>"
+                + card("Портал заявителя", HELP_PORTAL) + "</div>"
+            ) if portal_enabled(config) else ""
             body = (
                 "<div class='help'>"
                 + card("Программа: руководство администратора", HELP_GUIDE) + "</div>"
                 + "<div class='help'>"
                 + card("Веб-версия: руководство администратора", HELP_WEB) + "</div>"
-                + "<div class='help'>"
-                + card("Портал заявителя", HELP_PORTAL) + "</div>"
+                + portal_card
                 + "<div class='help'>"
                 + card("Разработчик", developer_html(APP_VERSION)) + "</div>"
             )
@@ -2487,6 +2531,8 @@ def create_app(path: str | None = None,
         entity = str(row["entity"])
         if entity == "tickets":
             # Вложения тикетов: заявитель видит только свои заявки.
+            if str(account.get("role")) == "requester" and not portal_enabled(config):
+                return HTMLResponse("Вложение не найдено", status_code=404)
             if str(account.get("role")) == "requester":
                 ticket = services_for(request, account).itsm.portal_ticket(
                     str(row["entity_key"]), str(account["login"])
@@ -5859,479 +5905,480 @@ def create_app(path: str | None = None,
             return RedirectResponse("/itsm/groups?error=" + quote(str(exc)), status_code=303)
         return RedirectResponse("/itsm/groups", status_code=303)
 
-    # --- Портал заявителя ----------------------------------------------
-    @application.get("/portal", response_class=HTMLResponse)
-    def portal_home(request: Request):
-        account = _login_or_none(request)
-        if account is None:
-            return _login_redirect()
-        itsm = services_for(request, account).itsm
-        items = itsm.catalog_items()
-        wanted = {"password-reset", "hardware-failure", "cartridge-replacement"}
-        cards_items = [item for item in items if str(item.get("code")) in wanted]
-        if not cards_items:
-            cards_items = items
-        tiles = (
-            "<div class='tile-grid'>"
-            + "".join(
-                f"<a class='tile' href='/portal/new?item={int(item['item_id'])}'>"
-                f"<b>{esc(item['name'])}</b><span>"
-                f"{esc(item.get('category') or '')} — "
-                f"{esc(item.get('description') or '')}</span></a>"
-                for item in cards_items
+    if portal_enabled(config):
+        # --- Портал заявителя ----------------------------------------------
+        @application.get("/portal", response_class=HTMLResponse)
+        def portal_home(request: Request):
+            account = _login_or_none(request)
+            if account is None:
+                return _login_redirect()
+            itsm = services_for(request, account).itsm
+            items = itsm.catalog_items()
+            wanted = {"password-reset", "hardware-failure", "cartridge-replacement"}
+            cards_items = [item for item in items if str(item.get("code")) in wanted]
+            if not cards_items:
+                cards_items = items
+            tiles = (
+                "<div class='tile-grid'>"
+                + "".join(
+                    f"<a class='tile' href='/portal/new?item={int(item['item_id'])}'>"
+                    f"<b>{esc(item['name'])}</b><span>"
+                    f"{esc(item.get('category') or '')} — "
+                    f"{esc(item.get('description') or '')}</span></a>"
+                    for item in cards_items
+                )
+                + "</div>"
+            ) if cards_items else "<p class='muted'>Активных шаблонов нет.</p>"
+            body = (
+                card("Подать заявку", tiles)
+                + card("Мои заявки",
+                       "<p><a class='btn btn-primary' href='/portal/tickets'>"
+                       "Открыть мои заявки</a></p>")
             )
-            + "</div>"
-        ) if cards_items else "<p class='muted'>Активных шаблонов нет.</p>"
-        body = (
-            card("Подать заявку", tiles)
-            + card("Мои заявки",
-                   "<p><a class='btn btn-primary' href='/portal/tickets'>"
-                   "Открыть мои заявки</a></p>")
-        )
-        return _page(request, account, "Портал заявителя", body, "/portal")
+            return _page(request, account, "Портал заявителя", body, "/portal")
 
-    @application.get("/portal/new", response_class=HTMLResponse)
-    def portal_new(request: Request, item: int = 0, error: str = ""):
-        account = _login_or_none(request)
-        if account is None:
-            return _login_redirect()
-        services = services_for(request, account)
-        itsm = services.itsm
-        templates = itsm.catalog_items()
-        if not templates:
-            return _page(request, account, "Подать заявку",
-                         card("Подать заявку", "<p class='muted'>Шаблонов нет.</p>"),
-                         "/portal/new")
-        wanted = {"password-reset", "hardware-failure", "cartridge-replacement"}
-        preferred = [t for t in templates if str(t.get("code")) in wanted]
-        if preferred:
-            templates = preferred
-        if not item:
-            item = int(templates[0]["item_id"])
-        current = next((t for t in templates if int(t["item_id"]) == int(item or 0)),
-                       templates[0])
-        login = str(account["login"])
-        devices = itsm.requester_devices(login)
-        all_devices = itsm.ticket_devices(login)
-        is_cartridge = (
-            str(current.get("code")) == "cartridge-replacement"
-            or "картридж" in str(current.get("name") or "").lower()
-        )
+        @application.get("/portal/new", response_class=HTMLResponse)
+        def portal_new(request: Request, item: int = 0, error: str = ""):
+            account = _login_or_none(request)
+            if account is None:
+                return _login_redirect()
+            services = services_for(request, account)
+            itsm = services.itsm
+            templates = itsm.catalog_items()
+            if not templates:
+                return _page(request, account, "Подать заявку",
+                             card("Подать заявку", "<p class='muted'>Шаблонов нет.</p>"),
+                             "/portal/new")
+            wanted = {"password-reset", "hardware-failure", "cartridge-replacement"}
+            preferred = [t for t in templates if str(t.get("code")) in wanted]
+            if preferred:
+                templates = preferred
+            if not item:
+                item = int(templates[0]["item_id"])
+            current = next((t for t in templates if int(t["item_id"]) == int(item or 0)),
+                           templates[0])
+            login = str(account["login"])
+            devices = itsm.requester_devices(login)
+            all_devices = itsm.ticket_devices(login)
+            is_cartridge = (
+                str(current.get("code")) == "cartridge-replacement"
+                or "картридж" in str(current.get("name") or "").lower()
+            )
 
-        def device_label(dev: dict) -> str:
-            """Подпись строки справочника техники."""
-            kind = EQUIPMENT_LABELS.get(
-                str(dev.get("device_type") or ""),
-                str(dev.get("device_type") or ""),
-            )
-            parts = [str(dev.get("inventory_no") or ""),
-                     str(dev.get("name") or ""), kind]
-            return " ".join(part for part in parts if part).strip()
+            def device_label(dev: dict) -> str:
+                """Подпись строки справочника техники."""
+                kind = EQUIPMENT_LABELS.get(
+                    str(dev.get("device_type") or ""),
+                    str(dev.get("device_type") or ""),
+                )
+                parts = [str(dev.get("inventory_no") or ""),
+                         str(dev.get("name") or ""), kind]
+                return " ".join(part for part in parts if part).strip()
 
-        linked_checks = "".join(
-            f"<label class='checkbox'><input type='checkbox' name='devices' "
-            f"value='{esc(dev.get('inventory_no') or '')}' checked> "
-            f"{esc(dev.get('inventory_no') or '')} {esc(dev.get('name') or '')} "
-            f"({esc(dev.get('source') or '')})</label>"
-            for dev in devices
-        ) or "<p class='muted checkbox-empty'>Закреплённой техники нет.</p>"
-        other_devices = [dev for dev in all_devices if not dev.get("linked")]
-        all_checks = "".join(
-            f"<label class='checkbox'><input type='checkbox' name='devices' "
-            f"value='{esc(dev.get('inventory_no') or '')}'> "
-            f"{esc(device_label(dev))}</label>"
-            for dev in other_devices
-        ) or "<p class='muted checkbox-empty'>Техники в базе нет.</p>"
-        template_options = "".join(
-            f"<option value='{int(t['item_id'])}'"
-            f"{' selected' if int(t['item_id']) == int(current['item_id']) else ''}>"
-            f"{esc(t['name'])}</option>"
-            for t in templates
-        )
-        # Принтеры для замены картриджа: любой принтер из справочника.
-        printer_options = "<option value=''>— выберите принтер —</option>" + "".join(
-            f"<option value='{int(dev['device_id'])}'>"
-            f"{esc(device_label(dev))}</option>"
-            for dev in all_devices
-            if str(dev.get("device_type") or "") == "printer"
-        )
-        cartridge_options = "<option value=''>— автоподстановка —</option>"
-        for cartridge in services.maintenance.cartridges():
-            cartridge_options += (
-                f"<option value='{int(cartridge['cartridge_id'])}'>"
-                f"{esc(cartridge['model'])}</option>"
+            linked_checks = "".join(
+                f"<label class='checkbox'><input type='checkbox' name='devices' "
+                f"value='{esc(dev.get('inventory_no') or '')}' checked> "
+                f"{esc(dev.get('inventory_no') or '')} {esc(dev.get('name') or '')} "
+                f"({esc(dev.get('source') or '')})</label>"
+                for dev in devices
+            ) or "<p class='muted checkbox-empty'>Закреплённой техники нет.</p>"
+            other_devices = [dev for dev in all_devices if not dev.get("linked")]
+            all_checks = "".join(
+                f"<label class='checkbox'><input type='checkbox' name='devices' "
+                f"value='{esc(dev.get('inventory_no') or '')}'> "
+                f"{esc(device_label(dev))}</label>"
+                for dev in other_devices
+            ) or "<p class='muted checkbox-empty'>Техники в базе нет.</p>"
+            template_options = "".join(
+                f"<option value='{int(t['item_id'])}'"
+                f"{' selected' if int(t['item_id']) == int(current['item_id']) else ''}>"
+                f"{esc(t['name'])}</option>"
+                for t in templates
             )
-        extra = ""
-        if is_cartridge:
-            extra = (
-                "<div><label>Принтер</label>"
-                f"<select name='printer_device'>{printer_options}</select></div>"
-                "<div><label>Картридж</label>"
-                f"<select name='cartridge_id'>{cartridge_options}</select></div>"
-                "<p class='hint-line muted' style='grid-column:1/-1'>"
-                "Если для принтера подходит один картридж, "
-                "он подставится автоматически.</p>"
+            # Принтеры для замены картриджа: любой принтер из справочника.
+            printer_options = "<option value=''>— выберите принтер —</option>" + "".join(
+                f"<option value='{int(dev['device_id'])}'>"
+                f"{esc(device_label(dev))}</option>"
+                for dev in all_devices
+                if str(dev.get("device_type") or "") == "printer"
             )
-        body = card(
-            "Подать заявку",
-            "<form method='get' action='/portal/new' class='actions'>"
-            "<label style='display:flex;align-items:center;gap:8px;margin:0'>"
-            "Шаблон "
-            f"<select name='item' data-submit style='max-width:340px'>"
-            f"{template_options}</select></label>"
-            "<noscript><button class='btn btn-secondary'>Показать</button>"
-            "</noscript></form>"
-            + error_block(error)
-            + "<form method='post' action='/portal/tickets' "
-            "enctype='multipart/form-data' class='grid'>"
-            f"<input type='hidden' name='item_id' value='{int(current['item_id'])}'>"
-            "<div style='grid-column:1/-1'><label>Тема</label>"
-            f"<input name='title' value='{esc(current.get('name') or '')}' "
-            "required></div>"
-            "<div style='grid-column:1/-1'>"
-            "<label>Техника (закреплённая за вами)</label>"
-            f"<div class='checkbox-list'>{linked_checks}</div>"
-            "<details class='other-ke'>"
-            "<summary class='btn btn-secondary'>Другие КЕ</summary>"
-            f"<div class='checkbox-list'>{all_checks}</div></details></div>"
-            + extra +
-            "<div style='grid-column:1/-1'><label>Что случилось</label>"
-            f"<textarea name='description' rows='4' required>"
-            f"{esc(current.get('description') or '')}</textarea></div>"
-            "<div><label>Вложение</label><input type='file' name='file'></div>"
-            "<div class='actions' style='grid-column:1/-1'>"
-            "<button class='btn btn-primary'>Отправить</button>"
-            "<a class='btn btn-ghost' href='/portal'>Отмена</a></div>"
-            "</form>",
-        )
-        return _page(request, account, "Подать заявку", body, "/portal/new")
+            cartridge_options = "<option value=''>— автоподстановка —</option>"
+            for cartridge in services.maintenance.cartridges():
+                cartridge_options += (
+                    f"<option value='{int(cartridge['cartridge_id'])}'>"
+                    f"{esc(cartridge['model'])}</option>"
+                )
+            extra = ""
+            if is_cartridge:
+                extra = (
+                    "<div><label>Принтер</label>"
+                    f"<select name='printer_device'>{printer_options}</select></div>"
+                    "<div><label>Картридж</label>"
+                    f"<select name='cartridge_id'>{cartridge_options}</select></div>"
+                    "<p class='hint-line muted' style='grid-column:1/-1'>"
+                    "Если для принтера подходит один картридж, "
+                    "он подставится автоматически.</p>"
+                )
+            body = card(
+                "Подать заявку",
+                "<form method='get' action='/portal/new' class='actions'>"
+                "<label style='display:flex;align-items:center;gap:8px;margin:0'>"
+                "Шаблон "
+                f"<select name='item' data-submit style='max-width:340px'>"
+                f"{template_options}</select></label>"
+                "<noscript><button class='btn btn-secondary'>Показать</button>"
+                "</noscript></form>"
+                + error_block(error)
+                + "<form method='post' action='/portal/tickets' "
+                "enctype='multipart/form-data' class='grid'>"
+                f"<input type='hidden' name='item_id' value='{int(current['item_id'])}'>"
+                "<div style='grid-column:1/-1'><label>Тема</label>"
+                f"<input name='title' value='{esc(current.get('name') or '')}' "
+                "required></div>"
+                "<div style='grid-column:1/-1'>"
+                "<label>Техника (закреплённая за вами)</label>"
+                f"<div class='checkbox-list'>{linked_checks}</div>"
+                "<details class='other-ke'>"
+                "<summary class='btn btn-secondary'>Другие КЕ</summary>"
+                f"<div class='checkbox-list'>{all_checks}</div></details></div>"
+                + extra +
+                "<div style='grid-column:1/-1'><label>Что случилось</label>"
+                f"<textarea name='description' rows='4' required>"
+                f"{esc(current.get('description') or '')}</textarea></div>"
+                "<div><label>Вложение</label><input type='file' name='file'></div>"
+                "<div class='actions' style='grid-column:1/-1'>"
+                "<button class='btn btn-primary'>Отправить</button>"
+                "<a class='btn btn-ghost' href='/portal'>Отмена</a></div>"
+                "</form>",
+            )
+            return _page(request, account, "Подать заявку", body, "/portal/new")
 
-    @application.post("/portal/tickets")
-    async def portal_create(request: Request):
-        account = _login_or_none(request)
-        if account is None:
-            return _login_redirect()
-        form = await request.form()
-        login = str(account["login"])
-        item_text = str(form.get("item_id") or "").strip()
-        devices = [str(x).strip() for x in form.getlist("devices") if str(x).strip()]
-        device_text = str(form.get("device") or "").strip()
-        if device_text and device_text not in devices:
-            devices.append(device_text)
-        printer_text = str(form.get("printer_device") or "").strip()
-        if printer_text and printer_text not in devices:
-            devices.append(printer_text)
-        cartridge_text = str(form.get("cartridge_id") or "").strip()
-        cartridge_id = int(cartridge_text) if cartridge_text.isdigit() else None
-        # Автоподстановка картриджа для принтера.
-        if cartridge_id is None and printer_text:
-            maintenance = services_for(request, account).maintenance
-            devices_map = {
-                str(d["device_id"]): d
-                for d in services_for(request, account).itsm.ticket_devices(login)
-            }
-            printer_no = str(devices_map.get(printer_text, {}).get("inventory_no") or "").strip()
-            if printer_no:
-                models = maintenance.cartridge_models("printer", printer_no)
-                if len(models) == 1:
-                    for cartridge in maintenance.cartridges():
-                        if str(cartridge.get("model")) == str(models[0]):
-                            cartridge_id = int(cartridge["cartridge_id"])
-                            break
-        upload = form.get("file")
-        try:
-            created = services_for(request, account).itsm.create_from_catalog(
-                int(item_text) if item_text.isdigit() else item_text,
-                login,
-                description=str(form.get("description") or ""),
-                title=str(form.get("title") or ""),
-                devices=devices,
-                cartridge_id=cartridge_id,
-            )
-        except CmdbError as exc:
-            back = f"/portal/new?error={quote(str(exc))}"
-            if item_text.isdigit():
-                back = f"/portal/new?item={item_text}&error={quote(str(exc))}"
-            return RedirectResponse(back, status_code=303)
-        number = str(created["interaction"]["ticket_number"])
-        if upload is not None and getattr(upload, "filename", ""):
-            # Повторно создаём форму с файлом для общего загрузчика.
-            suffix = Path(str(upload.filename)).suffix
-            handle, temp_name = tempfile.mkstemp(suffix=suffix)
-            os.close(handle)
+        @application.post("/portal/tickets")
+        async def portal_create(request: Request):
+            account = _login_or_none(request)
+            if account is None:
+                return _login_redirect()
+            form = await request.form()
+            login = str(account["login"])
+            item_text = str(form.get("item_id") or "").strip()
+            devices = [str(x).strip() for x in form.getlist("devices") if str(x).strip()]
+            device_text = str(form.get("device") or "").strip()
+            if device_text and device_text not in devices:
+                devices.append(device_text)
+            printer_text = str(form.get("printer_device") or "").strip()
+            if printer_text and printer_text not in devices:
+                devices.append(printer_text)
+            cartridge_text = str(form.get("cartridge_id") or "").strip()
+            cartridge_id = int(cartridge_text) if cartridge_text.isdigit() else None
+            # Автоподстановка картриджа для принтера.
+            if cartridge_id is None and printer_text:
+                maintenance = services_for(request, account).maintenance
+                devices_map = {
+                    str(d["device_id"]): d
+                    for d in services_for(request, account).itsm.ticket_devices(login)
+                }
+                printer_no = str(devices_map.get(printer_text, {}).get("inventory_no") or "").strip()
+                if printer_no:
+                    models = maintenance.cartridge_models("printer", printer_no)
+                    if len(models) == 1:
+                        for cartridge in maintenance.cartridges():
+                            if str(cartridge.get("model")) == str(models[0]):
+                                cartridge_id = int(cartridge["cartridge_id"])
+                                break
+            upload = form.get("file")
             try:
-                written = 0
-                with open(temp_name, "wb") as target:
-                    while True:
-                        chunk = upload.file.read(64 * 1024)
-                        if not chunk:
-                            break
-                        written += len(chunk)
-                        if written > MAX_FILE_BYTES:
-                            raise ValueError("Файл больше предела")
-                        target.write(chunk)
-                services_for(request, account).attachments.add(
-                    "tickets", number, temp_name, "", login,
-                    file_name=str(upload.filename),
+                created = services_for(request, account).itsm.create_from_catalog(
+                    int(item_text) if item_text.isdigit() else item_text,
+                    login,
+                    description=str(form.get("description") or ""),
+                    title=str(form.get("title") or ""),
+                    devices=devices,
+                    cartridge_id=cartridge_id,
                 )
-            except (CmdbError, ValueError, OSError):
-                pass
-            finally:
+            except CmdbError as exc:
+                back = f"/portal/new?error={quote(str(exc))}"
+                if item_text.isdigit():
+                    back = f"/portal/new?item={item_text}&error={quote(str(exc))}"
+                return RedirectResponse(back, status_code=303)
+            number = str(created["interaction"]["ticket_number"])
+            if upload is not None and getattr(upload, "filename", ""):
+                # Повторно создаём форму с файлом для общего загрузчика.
+                suffix = Path(str(upload.filename)).suffix
+                handle, temp_name = tempfile.mkstemp(suffix=suffix)
+                os.close(handle)
                 try:
-                    os.unlink(temp_name)
-                except OSError:
+                    written = 0
+                    with open(temp_name, "wb") as target:
+                        while True:
+                            chunk = upload.file.read(64 * 1024)
+                            if not chunk:
+                                break
+                            written += len(chunk)
+                            if written > MAX_FILE_BYTES:
+                                raise ValueError("Файл больше предела")
+                            target.write(chunk)
+                    services_for(request, account).attachments.add(
+                        "tickets", number, temp_name, "", login,
+                        file_name=str(upload.filename),
+                    )
+                except (CmdbError, ValueError, OSError):
                     pass
-        return RedirectResponse(f"/portal/tickets/{number}", status_code=303)
+                finally:
+                    try:
+                        os.unlink(temp_name)
+                    except OSError:
+                        pass
+            return RedirectResponse(f"/portal/tickets/{number}", status_code=303)
 
-    @application.get("/portal/tickets", response_class=HTMLResponse)
-    def portal_tickets(request: Request):
-        account = _login_or_none(request)
-        if account is None:
-            return _login_redirect()
-        itsm = services_for(request, account).itsm
-        tickets = itsm.portal_my_tickets(str(account["login"]))
-        rows = [
-            [f"<a href='/portal/tickets/{esc(t['ticket_number'])}'>"
-             f"{esc(t['ticket_number'])}</a>",
-             f"<a href='/portal/tickets/{esc(t['ticket_number'])}'>"
-             f"{esc(t.get('title'))}</a>",
-             esc(STATUS_LABELS.get(str(t.get("status")), t.get("status"))),
-             esc(t.get("sla_due_at") or "")]
-            for t in tickets
-        ]
-        body = (
-            "<p class='actions'><a class='btn btn-primary' href='/portal/new'>"
-            "Подать заявку</a></p>"
-            + render_table(Table(
-                ["Номер", "Тема", "Статус", "SLA до"], rows,
-                empty="Заявок пока нет.",
-            ))
-        )
-        return _page(request, account, "Мои заявки", body, "/portal/tickets")
-
-    @application.get("/portal/tickets/{number}", response_class=HTMLResponse)
-    def portal_ticket_page(request: Request, number: str):
-        account = _login_or_none(request)
-        if account is None:
-            return _login_redirect()
-        ticket = services_for(request, account).itsm.portal_ticket(
-            number, str(account["login"])
-        )
-        if ticket is None:
-            return HTMLResponse("Заявка не найдена", status_code=404)
-        acts = "".join(
-            f"<p><b>{esc(item['created_at'])}</b> — "
-            f"{'Вы' if item['author_login'] == account['login'] else esc(item['author_login'])}"
-            f"<br>{esc(item.get('message') or '')}</p>"
-            for item in ticket.get("activities") or []
-        ) or "<p class='muted'>Сообщений нет.</p>"
-        attachments = services_for(request, account).attachments.list("tickets", number)
-        att_html = "".join(
-            f"<p><a href='/attachment/{int(item['attachment_id'])}'>"
-            f"{esc(item['file_name'])}</a></p>"
-            for item in attachments
-        ) or "<p class='muted'>Вложений нет.</p>"
-        status = str(ticket.get("status"))
-        decision = ""
-        if status == "resolved":
-            decision = (
-                f"<form method='post' action='/portal/tickets/{esc(number)}/confirm' style='display:inline'>"
-                "<button class='btn btn-primary'>Подтвердить решение</button></form> "
-                f"<form method='post' action='/portal/tickets/{esc(number)}/return' style='display:inline'>"
-                "<input name='message' placeholder='Что не так'>"
-                "<button class='btn btn-danger'>Вернуть в работу</button></form>"
+        @application.get("/portal/tickets", response_class=HTMLResponse)
+        def portal_tickets(request: Request):
+            account = _login_or_none(request)
+            if account is None:
+                return _login_redirect()
+            itsm = services_for(request, account).itsm
+            tickets = itsm.portal_my_tickets(str(account["login"]))
+            rows = [
+                [f"<a href='/portal/tickets/{esc(t['ticket_number'])}'>"
+                 f"{esc(t['ticket_number'])}</a>",
+                 f"<a href='/portal/tickets/{esc(t['ticket_number'])}'>"
+                 f"{esc(t.get('title'))}</a>",
+                 esc(STATUS_LABELS.get(str(t.get("status")), t.get("status"))),
+                 esc(t.get("sla_due_at") or "")]
+                for t in tickets
+            ]
+            body = (
+                "<p class='actions'><a class='btn btn-primary' href='/portal/new'>"
+                "Подать заявку</a></p>"
+                + render_table(Table(
+                    ["Номер", "Тема", "Статус", "SLA до"], rows,
+                    empty="Заявок пока нет.",
+                ))
             )
-        body = (
-            card(
-                f"{ticket['ticket_number']} — {ticket.get('title') or ''}",
-                f"<p>Статус: <b>{esc(STATUS_LABELS.get(status, status))}</b></p>"
-                f"<p>{esc(ticket.get('description') or '')}</p>"
-                + (f"<p>Решение: {esc(ticket.get('resolution_summary') or '')}</p>"
-                   if ticket.get("resolution_summary") else "")
-                + (f"<p class='actions'>{decision}</p>" if decision else ""),
-            )
-            + card("Переписка", acts
-                   + f"<form method='post' action='/portal/tickets/{esc(number)}/comment'>"
-                   "<textarea name='message' rows='2' style='width:100%'></textarea>"
-                   "<button class='btn btn-primary'>Отправить</button></form>")
-            + card("Вложения", att_html
-                   + f"<form method='post' action='/portal/tickets/{esc(number)}/attach' "
-                   "enctype='multipart/form-data' class='actions'>"
-                   "<input type='file' name='file'>"
-                   "<button class='btn btn-secondary'>Приложить</button></form>")
-        )
-        return _page(request, account, f"Заявка {number}", body, "/portal/tickets")
+            return _page(request, account, "Мои заявки", body, "/portal/tickets")
 
-    @application.post("/portal/tickets/{number}/comment")
-    async def portal_comment(request: Request, number: str):
-        account = _login_or_none(request)
-        if account is None:
-            return _login_redirect()
-        form = await request.form()
-        try:
-            services_for(request, account).itsm.portal_add_comment(
-                number, str(account["login"]), str(form.get("message") or "")
-            )
-        except CmdbError as exc:
-            return RedirectResponse(f"/portal/tickets/{number}?error=" + quote(str(exc)), status_code=303)
-        return RedirectResponse(f"/portal/tickets/{number}", status_code=303)
-
-    @application.post("/portal/tickets/{number}/attach")
-    async def portal_attach(request: Request, number: str):
-        account = _login_or_none(request)
-        if account is None:
-            return _login_redirect()
-        if services_for(request, account).itsm.portal_ticket(
-            number, str(account["login"])
-        ) is None:
-            return HTMLResponse("Заявка не найдена", status_code=404)
-        await _ticket_upload(request, account, number, number)
-        return RedirectResponse(f"/portal/tickets/{number}", status_code=303)
-
-    @application.post("/portal/tickets/{number}/confirm")
-    async def portal_confirm(request: Request, number: str):
-        account = _login_or_none(request)
-        if account is None:
-            return _login_redirect()
-        try:
-            services_for(request, account).itsm.portal_confirm(
+        @application.get("/portal/tickets/{number}", response_class=HTMLResponse)
+        def portal_ticket_page(request: Request, number: str):
+            account = _login_or_none(request)
+            if account is None:
+                return _login_redirect()
+            ticket = services_for(request, account).itsm.portal_ticket(
                 number, str(account["login"])
             )
-        except CmdbError as exc:
-            return RedirectResponse(f"/portal/tickets/{number}?error=" + quote(str(exc)), status_code=303)
-        return RedirectResponse(f"/portal/tickets/{number}", status_code=303)
-
-    @application.post("/portal/tickets/{number}/return")
-    async def portal_return(request: Request, number: str):
-        account = _login_or_none(request)
-        if account is None:
-            return _login_redirect()
-        form = await request.form()
-        try:
-            services_for(request, account).itsm.portal_return_to_work(
-                number, str(account["login"]), str(form.get("message") or "")
-            )
-        except CmdbError as exc:
-            return RedirectResponse(f"/portal/tickets/{number}?error=" + quote(str(exc)), status_code=303)
-        return RedirectResponse(f"/portal/tickets/{number}", status_code=303)
-
-    # --- REST API портала ----------------------------------------------
-    @application.get("/api/portal/catalog")
-    def api_portal_catalog(request: Request):
-        account, error = _portal_ready(request)
-        if error is not None:
-            return error
-        items = services_for(request, account).itsm.catalog_items()
-        return JSONResponse({"items": items})
-
-    @application.post("/api/portal/requests")
-    async def api_portal_create(request: Request):
-        account, error = _portal_ready(request)
-        if error is not None:
-            return error
-        data = await _payload(request)
-        devices = data.get("devices") or []
-        if isinstance(devices, str):
-            devices = [item.strip() for item in devices.split(",") if item.strip()]
-        if not devices and data.get("device"):
-            devices = [str(data["device"])]
-        printer_text = str(data.get("printer_device") or data.get("printer") or "").strip()
-        if printer_text and printer_text not in devices:
-            devices.append(printer_text)
-        cartridge_text = str(data.get("cartridge_id") or data.get("cartridge") or "").strip()
-        cartridge_id = int(cartridge_text) if cartridge_text.isdigit() else None
-        if cartridge_id is None and printer_text:
-            maintenance = services_for(request, account).maintenance
-            dev_map = {
-                str(d["device_id"]): d
-                for d in services_for(request, account).itsm.ticket_devices(
-                    str(account["login"])
+            if ticket is None:
+                return HTMLResponse("Заявка не найдена", status_code=404)
+            acts = "".join(
+                f"<p><b>{esc(item['created_at'])}</b> — "
+                f"{'Вы' if item['author_login'] == account['login'] else esc(item['author_login'])}"
+                f"<br>{esc(item.get('message') or '')}</p>"
+                for item in ticket.get("activities") or []
+            ) or "<p class='muted'>Сообщений нет.</p>"
+            attachments = services_for(request, account).attachments.list("tickets", number)
+            att_html = "".join(
+                f"<p><a href='/attachment/{int(item['attachment_id'])}'>"
+                f"{esc(item['file_name'])}</a></p>"
+                for item in attachments
+            ) or "<p class='muted'>Вложений нет.</p>"
+            status = str(ticket.get("status"))
+            decision = ""
+            if status == "resolved":
+                decision = (
+                    f"<form method='post' action='/portal/tickets/{esc(number)}/confirm' style='display:inline'>"
+                    "<button class='btn btn-primary'>Подтвердить решение</button></form> "
+                    f"<form method='post' action='/portal/tickets/{esc(number)}/return' style='display:inline'>"
+                    "<input name='message' placeholder='Что не так'>"
+                    "<button class='btn btn-danger'>Вернуть в работу</button></form>"
                 )
-            }
-            printer_no = str(dev_map.get(printer_text, {}).get("inventory_no") or "").strip()
-            if printer_no:
-                models = maintenance.cartridge_models("printer", printer_no)
-                if len(models) == 1:
-                    for cartridge in maintenance.cartridges():
-                        if str(cartridge.get("model")) == str(models[0]):
-                            cartridge_id = int(cartridge["cartridge_id"])
-                            break
-        try:
-            created = services_for(request, account).itsm.create_from_catalog(
-                data.get("item_id") or data.get("item") or data.get("template") or "request",
-                str(account["login"]),
-                description=str(data.get("description") or ""),
-                title=str(data.get("title") or ""),
-                devices=devices,
-                cartridge_id=cartridge_id,
+            body = (
+                card(
+                    f"{ticket['ticket_number']} — {ticket.get('title') or ''}",
+                    f"<p>Статус: <b>{esc(STATUS_LABELS.get(status, status))}</b></p>"
+                    f"<p>{esc(ticket.get('description') or '')}</p>"
+                    + (f"<p>Решение: {esc(ticket.get('resolution_summary') or '')}</p>"
+                       if ticket.get("resolution_summary") else "")
+                    + (f"<p class='actions'>{decision}</p>" if decision else ""),
+                )
+                + card("Переписка", acts
+                       + f"<form method='post' action='/portal/tickets/{esc(number)}/comment'>"
+                       "<textarea name='message' rows='2' style='width:100%'></textarea>"
+                       "<button class='btn btn-primary'>Отправить</button></form>")
+                + card("Вложения", att_html
+                       + f"<form method='post' action='/portal/tickets/{esc(number)}/attach' "
+                       "enctype='multipart/form-data' class='actions'>"
+                       "<input type='file' name='file'>"
+                       "<button class='btn btn-secondary'>Приложить</button></form>")
             )
-        except CmdbError as exc:
-            return _api_error(exc)
-        return JSONResponse(created, status_code=201)
+            return _page(request, account, f"Заявка {number}", body, "/portal/tickets")
 
-    @application.get("/api/portal/tickets")
-    def api_portal_tickets(request: Request):
-        account, error = _portal_ready(request)
-        if error is not None:
-            return error
-        items = services_for(request, account).itsm.portal_my_tickets(
-            str(account["login"])
-        )
-        return JSONResponse({"items": items, "count": len(items)})
+        @application.post("/portal/tickets/{number}/comment")
+        async def portal_comment(request: Request, number: str):
+            account = _login_or_none(request)
+            if account is None:
+                return _login_redirect()
+            form = await request.form()
+            try:
+                services_for(request, account).itsm.portal_add_comment(
+                    number, str(account["login"]), str(form.get("message") or "")
+                )
+            except CmdbError as exc:
+                return RedirectResponse(f"/portal/tickets/{number}?error=" + quote(str(exc)), status_code=303)
+            return RedirectResponse(f"/portal/tickets/{number}", status_code=303)
 
-    @application.get("/api/portal/tickets/{number}")
-    def api_portal_ticket(request: Request, number: str):
-        account, error = _portal_ready(request)
-        if error is not None:
-            return error
-        ticket = services_for(request, account).itsm.portal_ticket(
-            number, str(account["login"])
-        )
-        if ticket is None:
-            return JSONResponse({"detail": "Заявка не найдена"}, status_code=404)
-        return JSONResponse(ticket)
+        @application.post("/portal/tickets/{number}/attach")
+        async def portal_attach(request: Request, number: str):
+            account = _login_or_none(request)
+            if account is None:
+                return _login_redirect()
+            if services_for(request, account).itsm.portal_ticket(
+                number, str(account["login"])
+            ) is None:
+                return HTMLResponse("Заявка не найдена", status_code=404)
+            await _ticket_upload(request, account, number, number)
+            return RedirectResponse(f"/portal/tickets/{number}", status_code=303)
 
-    @application.post("/api/portal/tickets/{number}/comments")
-    async def api_portal_comment(request: Request, number: str):
-        account, error = _portal_ready(request)
-        if error is not None:
-            return error
-        data = await _payload(request)
-        try:
-            ident = services_for(request, account).itsm.portal_add_comment(
-                number, str(account["login"]), str(data.get("message") or "")
+        @application.post("/portal/tickets/{number}/confirm")
+        async def portal_confirm(request: Request, number: str):
+            account = _login_or_none(request)
+            if account is None:
+                return _login_redirect()
+            try:
+                services_for(request, account).itsm.portal_confirm(
+                    number, str(account["login"])
+                )
+            except CmdbError as exc:
+                return RedirectResponse(f"/portal/tickets/{number}?error=" + quote(str(exc)), status_code=303)
+            return RedirectResponse(f"/portal/tickets/{number}", status_code=303)
+
+        @application.post("/portal/tickets/{number}/return")
+        async def portal_return(request: Request, number: str):
+            account = _login_or_none(request)
+            if account is None:
+                return _login_redirect()
+            form = await request.form()
+            try:
+                services_for(request, account).itsm.portal_return_to_work(
+                    number, str(account["login"]), str(form.get("message") or "")
+                )
+            except CmdbError as exc:
+                return RedirectResponse(f"/portal/tickets/{number}?error=" + quote(str(exc)), status_code=303)
+            return RedirectResponse(f"/portal/tickets/{number}", status_code=303)
+
+        # --- REST API портала ----------------------------------------------
+        @application.get("/api/portal/catalog")
+        def api_portal_catalog(request: Request):
+            account, error = _portal_ready(request)
+            if error is not None:
+                return error
+            items = services_for(request, account).itsm.catalog_items()
+            return JSONResponse({"items": items})
+
+        @application.post("/api/portal/requests")
+        async def api_portal_create(request: Request):
+            account, error = _portal_ready(request)
+            if error is not None:
+                return error
+            data = await _payload(request)
+            devices = data.get("devices") or []
+            if isinstance(devices, str):
+                devices = [item.strip() for item in devices.split(",") if item.strip()]
+            if not devices and data.get("device"):
+                devices = [str(data["device"])]
+            printer_text = str(data.get("printer_device") or data.get("printer") or "").strip()
+            if printer_text and printer_text not in devices:
+                devices.append(printer_text)
+            cartridge_text = str(data.get("cartridge_id") or data.get("cartridge") or "").strip()
+            cartridge_id = int(cartridge_text) if cartridge_text.isdigit() else None
+            if cartridge_id is None and printer_text:
+                maintenance = services_for(request, account).maintenance
+                dev_map = {
+                    str(d["device_id"]): d
+                    for d in services_for(request, account).itsm.ticket_devices(
+                        str(account["login"])
+                    )
+                }
+                printer_no = str(dev_map.get(printer_text, {}).get("inventory_no") or "").strip()
+                if printer_no:
+                    models = maintenance.cartridge_models("printer", printer_no)
+                    if len(models) == 1:
+                        for cartridge in maintenance.cartridges():
+                            if str(cartridge.get("model")) == str(models[0]):
+                                cartridge_id = int(cartridge["cartridge_id"])
+                                break
+            try:
+                created = services_for(request, account).itsm.create_from_catalog(
+                    data.get("item_id") or data.get("item") or data.get("template") or "request",
+                    str(account["login"]),
+                    description=str(data.get("description") or ""),
+                    title=str(data.get("title") or ""),
+                    devices=devices,
+                    cartridge_id=cartridge_id,
+                )
+            except CmdbError as exc:
+                return _api_error(exc)
+            return JSONResponse(created, status_code=201)
+
+        @application.get("/api/portal/tickets")
+        def api_portal_tickets(request: Request):
+            account, error = _portal_ready(request)
+            if error is not None:
+                return error
+            items = services_for(request, account).itsm.portal_my_tickets(
+                str(account["login"])
             )
-        except CmdbError as exc:
-            return _api_error(exc)
-        return JSONResponse({"activity_id": ident}, status_code=201)
+            return JSONResponse({"items": items, "count": len(items)})
 
-    @application.post("/api/portal/tickets/{number}/confirm")
-    async def api_portal_confirm(request: Request, number: str):
-        account, error = _portal_ready(request)
-        if error is not None:
-            return error
-        try:
-            ticket = services_for(request, account).itsm.portal_confirm(
+        @application.get("/api/portal/tickets/{number}")
+        def api_portal_ticket(request: Request, number: str):
+            account, error = _portal_ready(request)
+            if error is not None:
+                return error
+            ticket = services_for(request, account).itsm.portal_ticket(
                 number, str(account["login"])
             )
-        except CmdbError as exc:
-            return _api_error(exc)
-        return JSONResponse(ticket)
+            if ticket is None:
+                return JSONResponse({"detail": "Заявка не найдена"}, status_code=404)
+            return JSONResponse(ticket)
 
-    @application.post("/api/portal/tickets/{number}/return")
-    async def api_portal_return(request: Request, number: str):
-        account, error = _portal_ready(request)
-        if error is not None:
-            return error
-        data = await _payload(request)
-        try:
-            ticket = services_for(request, account).itsm.portal_return_to_work(
-                number, str(account["login"]),
-                str(data.get("message") or ""),
-            )
-        except CmdbError as exc:
-            return _api_error(exc)
-        return JSONResponse(ticket)
+        @application.post("/api/portal/tickets/{number}/comments")
+        async def api_portal_comment(request: Request, number: str):
+            account, error = _portal_ready(request)
+            if error is not None:
+                return error
+            data = await _payload(request)
+            try:
+                ident = services_for(request, account).itsm.portal_add_comment(
+                    number, str(account["login"]), str(data.get("message") or "")
+                )
+            except CmdbError as exc:
+                return _api_error(exc)
+            return JSONResponse({"activity_id": ident}, status_code=201)
+
+        @application.post("/api/portal/tickets/{number}/confirm")
+        async def api_portal_confirm(request: Request, number: str):
+            account, error = _portal_ready(request)
+            if error is not None:
+                return error
+            try:
+                ticket = services_for(request, account).itsm.portal_confirm(
+                    number, str(account["login"])
+                )
+            except CmdbError as exc:
+                return _api_error(exc)
+            return JSONResponse(ticket)
+
+        @application.post("/api/portal/tickets/{number}/return")
+        async def api_portal_return(request: Request, number: str):
+            account, error = _portal_ready(request)
+            if error is not None:
+                return error
+            data = await _payload(request)
+            try:
+                ticket = services_for(request, account).itsm.portal_return_to_work(
+                    number, str(account["login"]),
+                    str(data.get("message") or ""),
+                )
+            except CmdbError as exc:
+                return _api_error(exc)
+            return JSONResponse(ticket)
 
     return application
 

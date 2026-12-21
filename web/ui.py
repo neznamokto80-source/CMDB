@@ -14,6 +14,29 @@ from urllib.parse import quote
 
 from db.attrs import DICT_MENU_CODES, DICT_TITLES
 
+try:
+    from utils.config import load_config
+except Exception:  # noqa: BLE001
+    load_config = None
+
+
+def _portal_enabled() -> bool:
+    import os
+    env = os.environ.get("CMDB_PORTAL_ENABLED")
+    if env is not None and str(env).strip() != "":
+        return str(env).strip().lower() not in (
+            "0", "false", "no", "off", "disabled"
+        )
+    if load_config is not None:
+        try:
+            cfg = load_config()
+            section = cfg.section("portal") if hasattr(cfg, "section") else {}
+            if isinstance(section, dict) and "enabled" in section:
+                return bool(section.get("enabled"))
+        except Exception:  # noqa: BLE001
+            pass
+    return True
+
 #: Тёмная тема (Modern Enterprise Desktop UI).
 DARK = {
     "bg": "#111827",
@@ -979,12 +1002,15 @@ def layout(title: str, account: dict | None, body: str, active: str = "",
     sidebar = ""
     topbar = ""
     if account is not None and str(account.get("role")) == "requester":
-        links = [
-            _menu_link("/portal", "Портал заявителя", active),
-            _menu_link("/portal/new", "Подать заявку", active),
-            _menu_link("/portal/tickets", "Мои заявки", active),
-            _menu_link("/help", "Справка", active),
-        ]
+        if not _portal_enabled():
+            links = [_menu_link("/help", "Справка", active)]
+        else:
+            links = [
+                _menu_link("/portal", "Портал заявителя", active),
+                _menu_link("/portal/new", "Подать заявку", active),
+                _menu_link("/portal/tickets", "Мои заявки", active),
+                _menu_link("/help", "Справка", active),
+            ]
         sync_time = datetime.now().strftime("%H:%M")
         sidebar = (
             "<div class='sidebar'>"

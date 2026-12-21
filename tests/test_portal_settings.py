@@ -1,0 +1,107 @@
+"""Тесты настройки портала заявителя."""
+from __future__ import annotations
+
+import copy
+import os
+
+import pytest
+
+pytest.importorskip("fastapi")
+pytest.importorskip("httpx")
+
+from fastapi.testclient import TestClient  # noqa: E402
+
+from services.auth_service import AuthService  # noqa: E402
+from utils.config import DEFAULTS, AppConfig, load_config  # noqa: E402
+from web.main import create_app  # noqa: E402
+from web.security import WebSettings  # noqa: E402
+
+
+SECRET = "test-secret-key-0123456789"
+
+
+def _client(tmp_path, portal_enabled=True, monkeypatch=None):
+    if monkeypatch is not None:
+        if portal_enabled:
+            monkeypatch.delenv("CMDB_PORTAL_ENABLED", raising=False)
+        else:
+            monkeypatch.setenv("CMDB_PORTAL_ENABLED", "0")
+    app = create_app(
+        str(tmp_path / "cmdb.db"),
+        settings=WebSettings(secret=SECRET, password_iterations=1000),
+    )
+    return TestClient(app, base_url="https://testserver", follow_redirects=False)
+
+
+def test_portal_enabled_default_config():
+    cfg_data = copy.deepcopy(DEFAULTS)
+    assert cfg_data.get("portal", {}).get("enabled") is True
+
+
+def test_portal_config_persist(tmp_path):
+    path = tmp_path / "config.json"
+    config = AppConfig(path=path, data=copy.deepcopy(DEFAULTS))
+    config.set("portal", "enabled", False)
+    config.save()
+    reloaded = load_config(path)
+    assert reloaded.section("portal").get("enabled") is False
+    config2 = AppConfig(path=path, data=__import__("copy").deepcopy(DEFAULTS))
+    config2.data = reloaded.data
+    config2.set("portal", "enabled", True)
+    config2.save()
+    assert load_config(path).section("portal").get("enabled") is True
+
+
+def test_portal_disabled_returns_404(tmp_path, monkeypatch):
+    client = _client(tmp_path, portal_enabled=False, monkeypatch=monkeypatch)
+    auth = AuthService(client.app.state.database, iterations=1000)
+    auth.add("requester", "Chief-Pass-2026!", "requester")
+    assert client.post("/login", data={"login": "requester",
+                                     "password": "Chief-Pass-2026!"}).status_code == 403
+    # no session established; portal pages still 404
+    assert client.get("/portal").status_code == 404
+    assert client.get("/portal/new").status_code == 404
+    assert client.get("/portal/tickets").status_code == 404
+
+
+def test_portal_enabled_works(tmp_path, monkeypatch):
+    client = _client(tmp_path, portal_enabled=True, monkeypatch=monkeypatch)
+    auth = AuthService(client.app.state.database, iterations=1000)
+    auth.add("requester", "Chief-Pass-2026!", "requester")
+    assert client.post("/login", data={"login": "requester",
+                                     "password": "Chief-Pass-2026!"}).status_code == 303
+    assert client.get("/portal").status_code == 200
+
+
+
+def test_settings_tab_has_portal_controls(qapp, services, tmp_path, monkeypatch):
+    import copy
+    monkeypatch.setattr("ui.main_window.QSettings", lambda *a, **k: type("S", (), {"value": lambda self, key, default=None: default, "setValue": lambda self, key, value: None})())
+    from ui.main_window import MainWindow
+    from utils.config import DEFAULTS, AppConfig
+    config = AppConfig(path=tmp_path / "config.json", data=copy.deepcopy(DEFAULTS))
+    config.set("database", "path", str(services.database.path))
+    win = MainWindow(services, config)
+    qapp.processEvents()
+    tab = win.settings_tab
+    assert hasattr(tab, "portal_enabled_box")
+    assert hasattr(tab, "portal_settings_btn")
+    win.close()
+    win.deleteLater()
+    qapp.processEvents()
+
+
+def test_portal_settings_dialog_opens_and_saves(qapp, tmp_path):
+    pytest.importorskip("PyQt5")
+    from PyQt5.QtWidgets import QApplication
+    from ui.dialogs.portal_settings_dialog import PortalSettingsDialog
+    from utils.config import DEFAULTS, AppConfig
+    import copy
+    config = AppConfig(path=tmp_path / "config.json", data=copy.deepcopy(DEFAULTS))
+    dlg = PortalSettingsDialog(config)
+    assert dlg.windowTitle() == "Настройки портала заявителя"
+    dlg.enabled_box.setChecked(False)
+    dlg._save()
+    assert config.section("portal").get("enabled") is False
+    # reload
+    assert config.section("portal").get("enabled") is False

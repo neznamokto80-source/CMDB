@@ -32,6 +32,7 @@ from utils.access import ROLES, normalize_role
 from utils.fields import ENTITY_LABELS
 from ui.design.widgets import Card, PageHeader, SectionHeader, make_button
 from ui.dialogs.prefix_dialog import PrefixDialog
+from ui.dialogs.portal_settings_dialog import PortalSettingsDialog
 from utils.numbering import NUMBERING_ENTITIES, number_prefix
 from utils.testdb import default_test_db_path
 
@@ -85,6 +86,7 @@ class SettingsTab(QWidget):
         root.addWidget(self._build_access_group())
         root.addWidget(self._build_backup_group())
         root.addWidget(self._build_import_export_group())
+        root.addWidget(self._build_portal_group())
         root.addStretch(1)
 
     def _build_database_group(self) -> Card:
@@ -226,6 +228,50 @@ class SettingsTab(QWidget):
             self, "Активные пользователи", "\n".join(lines)
         )
 
+    def _build_portal_group(self) -> Card:
+        """Портал заявителя: включение и настройки."""
+        group = Card()
+        outer = QVBoxLayout(group)
+        outer.setContentsMargins(16, 12, 16, 12)
+        outer.setSpacing(8)
+        outer.addWidget(SectionHeader("Портал заявителя", group))
+        self.portal_enabled_box = QCheckBox("Портал заявителя включён")
+        try:
+            section = self.config.section("portal") if hasattr(self.config, "section") else {}
+            enabled = bool(section.get("enabled", True)) if isinstance(section, dict) else True
+        except Exception:  # noqa: BLE001
+            enabled = True
+        self.portal_enabled_box.setChecked(enabled)
+        self.portal_enabled_box.stateChanged.connect(self._on_portal_toggle)
+        outer.addWidget(self.portal_enabled_box)
+        row = QHBoxLayout()
+        self.portal_settings_btn = make_button("Настройки портала…", "primary", parent=group)
+        self.portal_settings_btn.clicked.connect(self._open_portal_settings)
+        row.addWidget(self.portal_settings_btn)
+        note = QLabel("Портал работает в веб-версии. Настройки портала — отдельное окно.")
+        note.setObjectName("hint")
+        note.setWordWrap(True)
+        row.addWidget(note, 1)
+        outer.addLayout(row)
+        return group
+
+    def _on_portal_toggle(self) -> None:
+        try:
+            self.config.set("portal", "enabled", bool(self.portal_enabled_box.isChecked()))
+            self.config.save()
+        except OSError:
+            pass
+
+    def _open_portal_settings(self) -> None:
+        dlg = PortalSettingsDialog(self.config, self)
+        dlg.exec_()
+        try:
+            section = self.config.section("portal") if hasattr(self.config, "section") else {}
+            enabled = bool(section.get("enabled", True)) if isinstance(section, dict) else True
+        except Exception:  # noqa: BLE001
+            enabled = True
+        self.portal_enabled_box.setChecked(enabled)
+
     def _build_backup_group(self) -> Card:
         """Резервные копии: каталог, число копий, создание сейчас."""
         group = Card()
@@ -306,6 +352,10 @@ class SettingsTab(QWidget):
         self.backup_on_start_box.setChecked(bool(self.config.backup_on_start))
         self.delimiter_edit.setText(self.config.csv_delimiter[:1] or ";")
         self.lenient_box.setChecked(bool(self.config.lenient_codes))
+        try:
+            self.portal_enabled_box.setChecked(bool(self.config.section("portal").get("enabled", True)))
+        except Exception:  # noqa: BLE001
+            self.portal_enabled_box.setChecked(True)
         self.user_edit.setText(str(self.config.value("user", "current_user", "") or ""))
         role = normalize_role(getattr(self.config, "role", "admin"))
         index = self.role_combo.findData(role)
