@@ -36,14 +36,21 @@ class SearchTab(QWidget):
     #: Запрос открыть карточку: (сущность, ключ).
     openRequested = pyqtSignal(str, str)
 
-    def __init__(self, services: AppServices, parent=None):
+    def __init__(self, services: AppServices, parent=None,
+                 embedded: bool = False):
         super().__init__(parent)
         self.services = services
         self.model = SearchModel(self)
         self.proxy = QSortFilterProxyModel(self)
         self.pool = QThreadPool.globalInstance()
         self._task: FunctionTask | None = None
+        # В главном окне поиск один — поле верхней панели с подсказками.
+        # Тогда собственное поле вкладки скрыто и получает запрос из него.
+        self.embedded = bool(embedded)
+        self._global_search = None
         self._build_ui()
+        if self.embedded:
+            self.search.hide()
 
     def _build_ui(self) -> None:
         root = QVBoxLayout(self)
@@ -55,22 +62,9 @@ class SearchTab(QWidget):
         )
         root.addWidget(self.page_header)
 
-        # Сканер штрихкодов и QR работает как клавиатура: ввёл код и Enter.
-        scan_row = QHBoxLayout()
-        scan_row.setSpacing(8)
-        scan_label = QLabel("Сканировать код:")
-        self.scan_edit = SearchLineEdit("Наклейка с QR или штрихкодом", 260)
-        self.scan_edit.setToolTip(
-            "Наведите сканер и нажмите Enter: карточка откроется сразу"
-        )
-        self.scan_edit.returnPressed.connect(self.scan_code)
-        self.scan_button = make_button("Открыть", "secondary", parent=self)
-        self.scan_button.clicked.connect(self.scan_code)
-        scan_row.addWidget(scan_label)
-        scan_row.addWidget(self.scan_edit, 1)
-        scan_row.addWidget(self.scan_button)
-        root.addLayout(scan_row)
-
+        # Одно поле поиска на вкладке: текст, инвентарный номер, ФИО или
+        # код с наклейки QR/штрихкода. Сканер работает как клавиатура:
+        # ввёл код и Enter — поиск покажет совпадение.
         row = QHBoxLayout()
         row.setSpacing(8)
         self.kind_combo = QComboBox(self)
@@ -79,8 +73,15 @@ class SearchTab(QWidget):
         self.kind_combo.currentIndexChanged.connect(lambda _index: self.run_search())
         row.addWidget(self.kind_combo)
 
-        self.search = SearchLineEdit("Код РМ, инвентарный номер, ФИО, модель, IP…", 400)
+        self.search = SearchLineEdit(
+            "Код РМ, инвентарный номер, ФИО, модель, IP… или код с QR/штрихкода",
+            400,
+        )
         self.search.setMinimumWidth(320)
+        self.search.setToolTip(
+            "Введите код или отсканируйте наклейку QR/штрихкода и нажмите "
+            "Enter: поиск идёт по всей базе"
+        )
         self.search.searchTriggered.connect(lambda _text: self.run_search())
         self.search.returnPressed.connect(self.run_search)
         row.addWidget(self.search, 1)
@@ -89,6 +90,10 @@ class SearchTab(QWidget):
         self.search_button.clicked.connect(self.run_search)
         row.addWidget(self.search_button)
         root.addLayout(row)
+
+        # Совместимость: раньше это были два поля (сканер и поиск).
+        self.scan_edit = self.search
+        self.scan_button = self.search_button
 
         table_card = Card(self)
         table_layout = QVBoxLayout(table_card)
@@ -181,11 +186,29 @@ class SearchTab(QWidget):
             return
         self.openRequested.emit(entity, key)
 
+    def set_global_search(self, widget) -> None:
+        """Связывает вкладку с единственным полем поиска главного окна."""
+        self._global_search = widget
+        if self.embedded and widget is not None:
+            self.search.hide()
+            self.search.blockSignals(True)
+            self.search.setText(widget.edit.text())
+            self.search.blockSignals(False)
+
+    def set_query(self, text: str, schedule: bool = False) -> None:
+        """Ставит запрос в поле вкладки без лишнего сигнала."""
+        self.search.blockSignals(True)
+        self.search.setText(str(text or ""))
+        self.search.blockSignals(False)
+        self.search._timer.stop()
+        if schedule:
+            self.search._timer.start()
+
     def scan_code(self) -> None:
         """Открывает карточку по коду с наклейки (сканер или ручной ввод)."""
-        code = self.scan_edit.text().strip()
+        code = self.search.text().strip()
         if not code:
-            self.scan_edit.setFocus()
+            self.search.setFocus()
             return
         try:
             rows = self.services.search.search(code, "all", 10)
@@ -202,7 +225,7 @@ class SearchTab(QWidget):
                 "Сканирование",
                 f"Код «{code}» не найден в актуальных записях.",
             )
-            self.scan_edit.selectAll()
+            self.search.selectAll()
             return
         entity = str(target.get("entity") or "")
         key = str(target.get("key") or "")
@@ -210,14 +233,16 @@ class SearchTab(QWidget):
             self.openRequested.emit("links", key)
         elif entity:
             self.openRequested.emit(entity, key)
-        self.scan_edit.clear()
+        self.search.clear()
 
     def focus_scan(self) -> None:
-        """Фокус в поле сканера (Ctrl+L)."""
-        self.scan_edit.setFocus()
-        self.scan_edit.selectAll()
+        """Фокус в поле поиска (Ctrl+L)."""
+        self.focus_search()
 
     def focus_search(self) -> None:
-        """Переводит фокус в строку поиска (Ctrl+F)."""
+        """Переводит фокус в единственное поле поиска (Ctrl+F)."""
+        if self._global_search is not None:
+            self._global_search.focus_search()
+            return
         self.search.setFocus()
         self.search.selectAll()

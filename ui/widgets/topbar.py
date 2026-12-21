@@ -58,15 +58,26 @@ class GlobalSearch(QWidget):
 
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
-        self._timer.setInterval(300)
+        self._timer.setInterval(250)
         self._timer.timeout.connect(lambda: self.run_search())
 
+        # Подсказки — отдельное окно без захвата ввода. Qt.Popup забирает
+        # клавиатуру и мышь, поэтому поле перестаёт принимать следующую
+        # букву, а список выглядит «зависшим». Окно подсказок только
+        # показывается поверх и не активируется: фокус остаётся в поле.
         self.popup = QListWidget(self)
         self.popup.setObjectName("search_popup")
-        self.popup.setWindowFlags(Qt.Popup)
+        self.popup.setWindowFlags(
+            Qt.Tool
+            | Qt.FramelessWindowHint
+            | Qt.WindowDoesNotAcceptFocus
+        )
+        self.popup.setAttribute(Qt.WA_ShowWithoutActivating, True)
         self.popup.setFocusPolicy(Qt.NoFocus)
         self.popup.setMouseTracking(True)
+        self.popup.setUniformItemSizes(False)
         self.popup.itemClicked.connect(self._on_item_clicked)
+        self.edit.installEventFilter(self)
         self.popup.hide()
 
         self.refresh_theme()
@@ -82,11 +93,23 @@ class GlobalSearch(QWidget):
             icons.get_icon("search"), QLineEdit.LeadingPosition
         )
 
-    def _on_text_changed(self, _text: str) -> None:
+    def _on_text_changed(self, text: str) -> None:
+        if not str(text or "").strip():
+            self._timer.stop()
+            self.results = []
+            self.hide_popup()
+            return
         self._timer.start()
 
     def _on_return(self) -> None:
-        """Enter: скрыть подсказку и открыть полный поиск с запросом."""
+        """Enter: выбрать подсказку или открыть полный поиск с запросом."""
+        current = self.popup.currentRow()
+        if (
+            self.popup.isVisible()
+            and 0 <= current < len(self._popup_items)
+        ):
+            self.activate_result(current)
+            return
         self._timer.stop()
         self.hide_popup()
         text = self.edit.text().strip()
@@ -114,6 +137,7 @@ class GlobalSearch(QWidget):
     def _fill_popup(self) -> None:
         self.popup.clear()
         self._popup_items = []
+        self.popup.setCurrentRow(-1)
         if not self.results:
             empty = QListWidgetItem("Ничего не найдено")
             empty.setFlags(Qt.NoItemFlags)
@@ -135,13 +159,18 @@ class GlobalSearch(QWidget):
             self._popup_items.append((str(row.get("entity") or ""), key))
 
     def _show_popup(self) -> None:
-        width = max(self.edit.width(), 360)
-        self.popup.setMinimumWidth(width)
+        width = max(self.edit.width(), 420)
         rows = min(max(self.popup.count(), 1), 8)
-        self.popup.setMaximumHeight(rows * 38 + 14)
+        row_height = 0
+        if self.popup.count():
+            row_height = self.popup.sizeHintForRow(0)
+        height = rows * max(row_height, 34) + 16
+        self.popup.resize(width, height)
         origin = self.edit.mapToGlobal(QPoint(0, self.edit.height() + 4))
         self.popup.move(origin)
-        self.popup.show()
+        if not self.popup.isVisible():
+            self.popup.show()
+        self.popup.raise_()
 
     def hide_popup(self) -> None:
         self.popup.hide()
@@ -167,12 +196,36 @@ class GlobalSearch(QWidget):
         self.edit.selectAll()
 
     def eventFilter(self, obj, event):  # noqa: N802 - имя из Qt
-        if obj is self.edit and event.type() == QEvent.KeyPress:
-            if event.key() == Qt.Key_Escape:
-                self.hide_popup()
-            elif event.key() == Qt.Key_Down and self.popup.isVisible():
-                self.popup.setCurrentRow(0)
+        if obj is self.edit:
+            if event.type() == QEvent.KeyPress:
+                if event.key() == Qt.Key_Escape:
+                    if self.popup.isVisible():
+                        self.hide_popup()
+                        return True
+                elif event.key() == Qt.Key_Down and self.popup.isVisible():
+                    row = self.popup.currentRow()
+                    last = max(0, len(self._popup_items) - 1)
+                    self.popup.setCurrentRow(min(row + 1, last))
+                    return True
+                elif event.key() == Qt.Key_Up and self.popup.isVisible():
+                    row = self.popup.currentRow()
+                    self.popup.setCurrentRow(max(row - 1, 0))
+                    return True
+                elif event.key() in (Qt.Key_Return, Qt.Key_Enter):
+                    self._on_return()
+                    return True
+                elif event.key() == Qt.Key_Tab:
+                    self.hide_popup()
+            elif event.type() == QEvent.FocusOut:
+                # Клик по подсказке не забирает фокус (окно неактивируемое),
+                # поэтому уход фокуса из поля — это клик в другое место.
+                QTimer.singleShot(0, self._hide_if_focus_lost)
         return super().eventFilter(obj, event)
+
+    def _hide_if_focus_lost(self) -> None:
+        """Скрывает подсказки, если фокус ушёл из поля поиска."""
+        if not self.edit.hasFocus():
+            self.hide_popup()
 
 
 class TopBar(QFrame):

@@ -26,19 +26,7 @@ class WorkplaceRepository(VersionedRepository):
             return rows
 
         codes = [str(row["code"]) for row in rows]
-        placeholders = ", ".join("?" for _ in codes)
-        links = self.db.query(
-            "SELECT workplace_code, equipment_type, equipment_no"
-            " FROM workplace_equipment"
-            f" WHERE valid_to IS NULL AND workplace_code IN ({placeholders})"
-            " ORDER BY equipment_type, equipment_no",
-            codes,
-        )
-        devices: dict[str, list[str]] = {}
-        for link in links:
-            devices.setdefault(str(link["workplace_code"]), []).append(
-                str(link["equipment_no"])
-            )
+        devices = self._labeled_devices(codes)
 
         logins = sorted({str(row["user_login"]) for row in rows if row.get("user_login")})
         fio_by_login: dict[str, str] = {}
@@ -53,8 +41,35 @@ class WorkplaceRepository(VersionedRepository):
         for row in rows:
             login = str(row.get("user_login") or "")
             row["user_fio"] = fio_by_login.get(login, login)
-            row["devices"] = ", ".join(devices.get(str(row["code"]), []))
+            row["devices"] = devices.get(str(row["code"]), "")
         return rows
+
+    def _labeled_devices(self, codes: list[str]) -> dict[str, str]:
+        """Техника на РМ одной строкой: вид и номер для всех типов.
+
+        Показываются ПК, ноутбуки, мониторы, телефоны и принтеры — вид
+        подписан, чтобы в колонке «Техника» было видно, что это за устройство.
+        """
+        if not codes:
+            return {}
+        placeholders = ", ".join("?" for _ in codes)
+        links = self.db.query(
+            "SELECT workplace_code, equipment_type, equipment_no"
+            " FROM workplace_equipment"
+            f" WHERE valid_to IS NULL AND workplace_code IN ({placeholders})"
+            " ORDER BY equipment_type, equipment_no",
+            codes,
+        )
+        grouped: dict[str, list[str]] = {}
+        for link in links:
+            kind = str(link["equipment_type"] or "")
+            label = validators.EQUIPMENT_LABELS.get(kind, kind)
+            number = str(link["equipment_no"] or "")
+            text = f"{label} {number}".strip()
+            grouped.setdefault(str(link["workplace_code"]), []).append(text)
+        return {
+            code: ", ".join(items) for code, items in grouped.items()
+        }
 
     # --- карточка -----------------------------------------------------
     def devices(self, code: str) -> list[dict]:
@@ -141,4 +156,8 @@ class WorkplaceRepository(VersionedRepository):
             params.extend([like] * 5)
         sql += " ORDER BY w.code LIMIT ?"
         params.append(int(limit))
-        return [dict(row) for row in self.db.query(sql, params)]
+        rows = [dict(row) for row in self.db.query(sql, params)]
+        labeled = self._labeled_devices([str(row["code"]) for row in rows])
+        for row in rows:
+            row["devices"] = labeled.get(str(row["code"]), "")
+        return rows

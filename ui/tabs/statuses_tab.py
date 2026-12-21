@@ -336,11 +336,42 @@ class StatusesTab(QWidget):
     # ------------------------------------------------------------------ #
     #  Действия
     # ------------------------------------------------------------------ #
+    def select_code(self, code: str) -> bool:
+        """Выделяет статус в таблице и прокручивает к нему список."""
+        wanted = str(code or "").strip().casefold()
+        if not wanted:
+            return False
+        if self.table.selectionModel() is not None:
+            self.table.clearSelection()
+        for row, item in enumerate(self.items):
+            if str(item.get("code") or "").strip().casefold() != wanted:
+                continue
+            self.table.selectRow(row)
+            cell = self.table.item(row, 0)
+            if cell is not None:
+                self.table.scrollToItem(cell, QAbstractItemView.PositionAtCenter)
+            return True
+        return False
+
+    def select_record(self, code: str) -> bool:
+        """Выбор после сохранения; при поиске сбрасывает фильтр."""
+        if self.select_code(code):
+            return True
+        if code and self.search.text().strip():
+            self.search.blockSignals(True)
+            self.search.setText("")
+            self.search.blockSignals(False)
+            self.refresh()
+            return self.select_code(code)
+        return False
+
     def open_create(self) -> None:
         """Добавляет статус в справочник."""
-        if StatusDialog(self.services, None, self).exec_() == QDialog.Accepted:
+        dialog = StatusDialog(self.services, None, self)
+        if dialog.exec_() == QDialog.Accepted:
             self.refresh()
             self.recordsChanged.emit()
+            self.select_record(dialog.created_code or dialog.code_edit.text().strip())
 
     def _check_system(self, item: dict) -> bool:
         """Служебный статус менять и удалять нельзя."""
@@ -359,9 +390,11 @@ class StatusesTab(QWidget):
         item = self._require_item()
         if item is None or not self._check_system(item):
             return
-        if StatusDialog(self.services, item, self).exec_() == QDialog.Accepted:
+        dialog = StatusDialog(self.services, item, self)
+        if dialog.exec_() == QDialog.Accepted:
             self.refresh()
             self.recordsChanged.emit()
+            self.select_record(str(item.get("code") or ""))
 
     def open_delete(self) -> None:
         """Удаляет статус, если он не используется."""

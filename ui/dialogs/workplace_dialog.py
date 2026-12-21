@@ -29,3 +29,4 @@ class WorkplaceDialog(EntityDialog):
         hint.setWordWrap(True)
         hint.setObjectName("hint")
         self.main_layout.insertWidget(self.main_layout.count() - 1, hint)
+        self.fit_to_content()

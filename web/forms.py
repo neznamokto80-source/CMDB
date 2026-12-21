@@ -108,6 +108,75 @@ def _user_logins(database, scope: str | None = None) -> list[str]:
     return [str(row["login"]) for row in database.query(sql, params)]
 
 
+def _unique_pairs(values: list[str]) -> list[tuple[str, str]]:
+    """Пары «значение, подпись» без повторов (регистр не важен)."""
+    result: list[tuple[str, str]] = []
+    seen: set[str] = set()
+    for value in values:
+        text = str(value or "").strip()
+        if not text or text.casefold() in seen:
+            continue
+        seen.add(text.casefold())
+        result.append((text, text))
+    return result
+
+
+def _responsible_names(database) -> list[str]:
+    """Имена ответственных: ФИО сотрудников и уже введённые значения."""
+    result: list[str] = []
+    seen: set[str] = set()
+    try:
+        rows = database.query(
+            "SELECT login, fio FROM users WHERE valid_to IS NULL"
+            " AND IFNULL(is_draft, 0) = 0 ORDER BY login"
+        )
+    except Exception:  # noqa: BLE001 - старая база без пользователей
+        rows = []
+    by_login: dict[str, str] = {}
+    for row in rows:
+        login = str(row["login"] or "").strip()
+        if not login:
+            continue
+        fio = str(row["fio"] or "").strip()
+        name = fio or login
+        by_login[login.casefold()] = name
+        if name.casefold() not in seen:
+            seen.add(name.casefold())
+            result.append(name)
+    try:
+        known = _distinct(database, "workplaces", "user_login")
+    except Exception:  # noqa: BLE001
+        known = []
+    for value in known:
+        name = by_login.get(str(value or "").strip().casefold(), str(value or "").strip())
+        if name and name.casefold() not in seen:
+            seen.add(name.casefold())
+            result.append(name)
+    return result
+
+
+def _responsible_display(database, value) -> str:
+    """ФИО ответственного вместо логина; новое имя остаётся как введено."""
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    try:
+        rows = database.query(
+            "SELECT login, fio FROM users WHERE valid_to IS NULL"
+            " AND IFNULL(is_draft, 0) = 0 ORDER BY login"
+        )
+    except Exception:  # noqa: BLE001
+        return text
+    for row in rows:
+        login = str(row["login"] or "").strip()
+        fio = str(row["fio"] or "").strip()
+        if login.casefold() == text.casefold():
+            return fio or login
+        if fio and fio.casefold() == text.casefold():
+            return fio
+    return text
+
+
 def _rooms(database) -> list[str]:
     values = set(_distinct(database, "workplaces", "location"))
     values.update(_distinct(database, "devices", "cabinet"))
@@ -127,7 +196,9 @@ def options_for(database, entity: str, item: Field,
     if item.kind == "date":
         return []
     if item.source == "users" or item.name in ("owner", "reserved_for"):
-        return [(name, name) for name in _user_names(database, scope)]
+        known = _distinct(database, view_name(entity), item.name, condition,
+                          params)
+        return _unique_pairs(_user_names(database, scope) + known)
     if item.name == "user_login" or item.reference == "users":
         return [(login, login) for login in _user_logins(database, scope)]
     if item.reference == "workplaces":
@@ -253,11 +324,18 @@ def form_fields(database, entity: str, values: dict | None = None) -> list[Choic
                 text = today.strftime("%Y-%m")
         elif item.kind == "month" and len(text) >= 7:
             text = text[:7]
+        if entity == "workplaces" and item.name == "user_login":
+            # «Ответственный»: свободный ввод имени с подсказками; в форме
+            # показываем ФИО, а не логин.
+            text = _responsible_display(database, text)
+            options = [(name, name) for name in _responsible_names(database)]
+        else:
+            options = options_for(database, entity, item)
         result.append(
             Choice(
                 name=item.name,
                 label=item.label,
-                options=options_for(database, entity, item),
+                options=options,
                 kind=item.kind,
                 required=item.required,
                 hint=item.hint,
