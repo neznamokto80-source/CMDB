@@ -234,19 +234,22 @@ input[type=checkbox] {{ width: auto; }}
   border-color: var(--error); font-weight: 600; }}
 .btn-danger:hover {{ background: var(--error); color: #FFFFFF; }}
 .btn-ghost {{ background: transparent; }}
-.table-wrap {{ width: 100%; overflow-x: auto; border-radius: 8px; }}
+.table-wrap {{ width: 100%; overflow-x: auto; overflow-y: auto;
+  border-radius: 8px; scrollbar-gutter: stable; }}
 .row-actions {{ display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }}
 .row-actions form, td form {{ margin: 0; }}
 .row-actions .btn {{ padding: 5px 10px; font-size: 12px; white-space: nowrap; }}
-table {{ border-collapse: collapse; width: 100%; min-width: 100%;
+table {{ border-collapse: collapse; width: 100%; min-width: 0;
+  table-layout: auto;
   background: var(--surface);
   border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }}
 th {{ background: var(--header); color: var(--muted); font-weight: 600;
   font-size: 11px; text-align: left; padding: 9px 12px;
-  border-bottom: 1px solid var(--border); white-space: nowrap; }}
+  border-bottom: 1px solid var(--border); white-space: normal;
+  overflow-wrap: anywhere; word-break: break-word; }}
 td {{ padding: 7px 12px; border-bottom: 1px solid var(--border);
   white-space: normal; overflow-wrap: break-word; vertical-align: top; }}
-.table-wrap td:first-child {{ white-space: nowrap; }}
+.table-wrap td:first-child {{ white-space: normal; overflow-wrap: anywhere; }}
 tbody tr:nth-child(even) td {{ background: var(--alt); }}
 tr:hover td {{ background: var(--hover); }}
 td.number, th.number {{ text-align: right; }}
