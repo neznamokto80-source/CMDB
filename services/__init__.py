@@ -82,7 +82,8 @@ class AppServices:
         self.licenses = LicenseService(database, self.user)
 
         self.workplaces = WorkplaceService(database, self.user, lenient_codes)
-        self.users = UserService(database, self.user, lenient_codes)
+        self.users = UserService(database, self.user, lenient_codes,
+                                 config=config)
         self.computers = ComputerService(database, self.user, lenient_codes)
         self.laptops = LaptopService(database, self.user, lenient_codes)
         self.printers = PrinterService(database, self.user, lenient_codes)

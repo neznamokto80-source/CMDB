@@ -687,6 +687,36 @@ class EntityTab(QWidget):
     # ------------------------------------------------------------------ #
     #  Действия
     # ------------------------------------------------------------------ #
+    def select_key(self, key: str) -> bool:
+        """Выделяет запись по ключу в таблице и прокручивает к ней список."""
+        wanted = str(key or "").strip()
+        if not wanted or not hasattr(self, "proxy"):
+            return False
+        self.view.clearSelection()
+        for row in range(self.proxy.rowCount()):
+            source = self.proxy.mapToSource(self.proxy.index(row, 0))
+            data = self.model.row_dict(source.row())
+            if data is None:
+                continue
+            if str(data.get(self.key_field) or "") == wanted:
+                index = self.proxy.index(row, 0)
+                self.view.selectRow(row)
+                self.view.scrollTo(index, QAbstractItemView.PositionAtCenter)
+                return True
+        return False
+
+    def select_record(self, key: str = "") -> bool:
+        """Выбор записи после сохранения; при поиске сбрасывает фильтр."""
+        if self.select_key(key):
+            return True
+        if key and self.search.text().strip():
+            self.search.blockSignals(True)
+            self.search.setText("")
+            self.search.blockSignals(False)
+            self.refresh()
+            return self.select_key(key)
+        return False
+
     def open_create(self) -> None:
         """Создание новой записи."""
         if self.dialog_class is None:
@@ -695,6 +725,7 @@ class EntityTab(QWidget):
         if dialog.exec_() == QDialog.Accepted:
             self.refresh()
             self.recordsChanged.emit()
+            self.select_record(str(getattr(dialog, "saved_key", "") or ""))
 
     def open_import(self) -> None:
         """Импорт записей из CSV или Excel для этого раздела."""
@@ -714,6 +745,9 @@ class EntityTab(QWidget):
         if dialog.exec_() == QDialog.Accepted:
             self.refresh()
             self.recordsChanged.emit()
+            self.select_record(
+                str(getattr(dialog, "saved_key", "") or key or "")
+            )
 
     def open_card(self, key: str | None = None) -> bool:
         """Открывает карточку записи (для кнопки, двойного клика и поиска)."""
@@ -736,6 +770,9 @@ class EntityTab(QWidget):
         if dialog.exec_() == QDialog.Accepted:
             self.refresh()
             self.recordsChanged.emit()
+            self.select_record(
+                str(getattr(dialog, "saved_key", "") or key or "")
+            )
 
     def _on_double_click(self, index) -> None:
         """Двойной клик открывает карточку выбранной строки."""

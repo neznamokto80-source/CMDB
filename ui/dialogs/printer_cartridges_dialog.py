@@ -26,7 +26,9 @@ class PrinterCartridgesDialog(QDialog):
         self.services = services
         self.printer_no = str(printer_no or "").strip().upper()
         self.setWindowTitle(f"Совместимые картриджи: {self.printer_no}")
-        self.resize(480, 400)
+        # Окно по содержимому: длинный список моделей не прячется.
+        self.setMinimumSize(520, 420)
+        self.resize(620, 500)
         self._build_ui()
         self.refresh()
 
@@ -49,7 +51,11 @@ class PrinterCartridgesDialog(QDialog):
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SingleSelection)
         self.table.verticalHeader().setVisible(False)
+        self.table.setAlternatingRowColors(True)
+        self.table.setWordWrap(True)
         self.table.horizontalHeader().setStretchLastSection(True)
+        self.table.horizontalHeader().setMinimumSectionSize(140)
+        self.table.setMinimumHeight(220)
         root.addWidget(self.table, 1)
 
         row = QHBoxLayout()
@@ -62,6 +68,7 @@ class PrinterCartridgesDialog(QDialog):
         for model in self.services.maintenance.cartridge_models():
             self.model_combo.addItem(model, model)
         self.model_combo.setEditText("")
+        self.model_combo.setMinimumWidth(240)
         row.addWidget(self.model_combo, 1)
         add_button = QPushButton("Добавить")
         add_button.setObjectName("primary")
@@ -74,7 +81,6 @@ class PrinterCartridgesDialog(QDialog):
         close_button.clicked.connect(self.accept)
         row.addWidget(add_button)
         row.addWidget(remove_button)
-        row.addStretch(1)
         row.addWidget(close_button)
         root.addLayout(row)
 
@@ -91,7 +97,27 @@ class PrinterCartridgesDialog(QDialog):
         self.table.setRowCount(len(models))
         for index, model in enumerate(models):
             self.table.setItem(index, 0, QTableWidgetItem(model))
+        self.table.resizeRowsToContents()
         fit_columns(self.table)
+
+    def _select_model(self, model: str, fallback_row: int = -1) -> None:
+        """Выделяет модель в таблице и прокручивает к ней список."""
+        if not self.table.rowCount():
+            self.table.clearSelection()
+            return
+        row = fallback_row
+        for index in range(self.table.rowCount()):
+            item = self.table.item(index, 0)
+            if item is not None and item.text() == model:
+                row = index
+                break
+        if row < 0:
+            row = self.table.rowCount() - 1
+        row = max(0, min(row, self.table.rowCount() - 1))
+        self.table.selectRow(row)
+        item = self.table.item(row, 0)
+        if item is not None:
+            self.table.scrollToItem(item, QAbstractItemView.PositionAtCenter)
 
     def _save(self, models: list[str]) -> bool:
         try:
@@ -119,6 +145,8 @@ class PrinterCartridgesDialog(QDialog):
             )
             return
         if self._save(models + [model]):
+            # Новая модель сразу видна и выделена в списке.
+            self._select_model(model)
             self.model_combo.setEditText("")
 
     def _remove(self) -> None:
@@ -128,10 +156,12 @@ class PrinterCartridgesDialog(QDialog):
                 self, "Совместимые картриджи", "Выберите модель."
             )
             return
-        item = self.table.item(rows[0].row(), 0)
+        removed_row = rows[0].row()
+        item = self.table.item(removed_row, 0)
         model = item.text() if item is not None else ""
         models = [value for value in self.models() if value != model]
-        self._save(models)
+        if self._save(models):
+            self._select_model("", fallback_row=removed_row)
 
 
 __all__ = ["PrinterCartridgesDialog"]

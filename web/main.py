@@ -2208,7 +2208,9 @@ def create_app(path: str | None = None,
         draft = str(form.get("draft") or "") in ("1", "true", "on")
         key_name = forms.key_field(entity)
         key = str(values.get(key_name) or "").strip().upper()
-        service = services_for(request, account).entity_service(entity)
+        login = str(account["login"])
+        app_services = services_for(request, account)
+        service = app_services.entity_service(entity)
         if draft and not key:
             prefix = number_prefix(request.app.state.config, entity)
             key = service.repo.next_key(prefix)
@@ -2222,7 +2224,18 @@ def create_app(path: str | None = None,
                                   submit="Сохранить", drafts=True),
                 f"/entity/{entity}", status=400,
             )
-        login = str(account["login"])
+        responsible_error = _resolve_responsible(
+            app_services, entity, values, login
+        )
+        if responsible_error:
+            return _page(
+                request, account, "Новая запись",
+                error_block(responsible_error)
+                + forms.form_html(f"/entity/{entity}",
+                                  _with_values(choices, values),
+                                  submit="Сохранить", drafts=True),
+                f"/entity/{entity}", status=400,
+            )
         try:
             service.create(values, login, draft=draft)
         except CmdbError as exc:
@@ -2279,8 +2292,20 @@ def create_app(path: str | None = None,
         draft = str(form.get("draft") or "") in ("1", "true", "on")
         expected = str(form.get("version") or "")
         action = f"/entity/{entity}/{record[forms.key_field(entity)]}"
-        service = services_for(request, account).entity_service(entity)
         login = str(account["login"])
+        app_services = services_for(request, account)
+        service = app_services.entity_service(entity)
+        responsible_error = _resolve_responsible(
+            app_services, entity, values, login
+        )
+        if responsible_error:
+            return _page(
+                request, account, "Не сохранено",
+                error_block(responsible_error)
+                + forms.form_html(action, _with_values(choices, values),
+                                  drafts=True),
+                f"/entity/{entity}", status=400,
+            )
         try:
             service.update(
                 str(record[forms.key_field(entity)]), values, login,
@@ -6507,6 +6532,68 @@ def _search(database, account: dict, text: str) -> list[dict]:
     return results
 
 
+def _resolve_responsible(services, entity: str, values: dict,
+                         login: str) -> str | None:
+    """Приводит «Ответственного» РМ к логину сотрудника.
+
+    Совпадение по логину или ФИО даёт существующий логин; новое имя
+    сохраняется в справочнике пользователей. Пустое значение снимает
+    ответственного. Возвращает текст ошибки или None.
+    """
+    if entity != "workplaces" or "user_login" not in values:
+        return None
+    raw = str(values.get("user_login") or "").strip()
+    if not raw:
+        values["user_login"] = None
+        return None
+    try:
+        values["user_login"] = services.users.ensure_by_name(raw, login)
+    except CmdbError as exc:
+        return str(exc)
+    return None
+
+
+def _attach_workplace_details(database, rows: list[dict]) -> list[dict]:
+    """Добавляет к строкам РМ ФИО ответственного и подписанную технику."""
+    codes = [str(row.get("code") or "") for row in rows if row.get("code")]
+    logins = sorted({
+        str(row.get("user_login") or "")
+        for row in rows if row.get("user_login")
+    })
+    fio_by_login: dict[str, str] = {}
+    if logins:
+        marks = ", ".join("?" for _ in logins)
+        for item in database.query(
+            f"SELECT login, fio FROM users WHERE login IN ({marks})",
+            tuple(logins),
+        ):
+            fio_by_login[str(item["login"])] = str(item["fio"] or "")
+    devices: dict[str, list[str]] = {}
+    if codes:
+        marks = ", ".join("?" for _ in codes)
+        links = database.query(
+            "SELECT workplace_code, equipment_type, equipment_no"
+            " FROM workplace_equipment"
+            f" WHERE valid_to IS NULL AND workplace_code IN ({marks})"
+            " ORDER BY equipment_type, equipment_no",
+            tuple(codes),
+        )
+        for link in links:
+            kind = str(link["equipment_type"] or "")
+            label = EQUIPMENT_LABELS.get(kind, kind)
+            number = str(link["equipment_no"] or "")
+            devices.setdefault(str(link["workplace_code"]), []).append(
+                f"{label} {number}".strip()
+            )
+    for row in rows:
+        login = str(row.get("user_login") or "")
+        row["user_fio"] = fio_by_login.get(login, login)
+        row["devices"] = ", ".join(
+            devices.get(str(row.get("code") or ""), [])
+        )
+    return rows
+
+
 def _entity_rows(database, account: dict, entity: str,
                  values: dict[str, str]) -> list[dict]:
     """Строки списка: фильтр по каждому заполненному полю."""
@@ -6533,11 +6620,24 @@ def _entity_rows(database, account: dict, entity: str,
         if number is not None:
             sql += f" AND CAST({name} AS REAL) {operator or '='} ?"
             params.append(number)
+        elif entity == "workplaces" and name == "user_login":
+            # Ответственного ищем и по логину, и по ФИО.
+            pattern = f"%{str(operand).casefold()}%"
+            sql += (
+                " AND (cf(IFNULL(CAST(user_login AS TEXT), '')) LIKE ?"
+                " OR user_login IN (SELECT login FROM users"
+                " WHERE valid_to IS NULL"
+                " AND cf(IFNULL(fio, '')) LIKE ?))"
+            )
+            params.extend([pattern, pattern])
         else:
             sql += f" AND cf(IFNULL(CAST({name} AS TEXT), '')) LIKE ?"
             params.append(f"%{str(text).casefold()}%")
     sql += f" ORDER BY {forms.key_field(entity)} LIMIT {PAGE_SIZE}"
-    return [dict(row) for row in database.query(sql, tuple(params))]
+    rows = [dict(row) for row in database.query(sql, tuple(params))]
+    if entity == "workplaces":
+        _attach_workplace_details(database, rows)
+    return rows
 
 
 def _users_transfer_page(request: Request, key: str = "", error: str = "",
@@ -6648,7 +6748,11 @@ def _list_body(database, entity: str, rows: list[dict], values: dict,
     names = [name for name in LIST_PRIORITY if name in fields]
     if not names:
         names = sorted(fields)
-    columns = ["Ключ"] + [_label(entity, name) for name in names] + ["Действия"]
+    extra_columns = ["Ответственный", "Техника"] if entity == "workplaces" else []
+    columns = (
+        ["Ключ"] + [_label(entity, name) for name in names]
+        + extra_columns + ["Действия"]
+    )
     key_name = forms.key_field(entity)
     table_rows = []
     for row in rows:
@@ -6659,6 +6763,9 @@ def _list_body(database, entity: str, rows: list[dict], values: dict,
         cells = [key_cell]
         for name in names:
             cells.append(esc(_value_text(name, row.get(name))))
+        if entity == "workplaces":
+            cells.append(esc(str(row.get("user_fio") or row.get("user_login") or "")))
+            cells.append(esc(str(row.get("devices") or "")))
         row_actions = (
             f"<a class='btn btn-ghost' href='/entity/{entity}/{esc(key)}'>"
             "Карточка</a>"
