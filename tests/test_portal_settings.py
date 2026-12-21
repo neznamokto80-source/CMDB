@@ -23,7 +23,7 @@ SECRET = "test-secret-key-0123456789"
 def _client(tmp_path, portal_enabled=True, monkeypatch=None):
     if monkeypatch is not None:
         if portal_enabled:
-            monkeypatch.delenv("CMDB_PORTAL_ENABLED", raising=False)
+            monkeypatch.setenv("CMDB_PORTAL_ENABLED", "1")
         else:
             monkeypatch.setenv("CMDB_PORTAL_ENABLED", "0")
     app = create_app(
