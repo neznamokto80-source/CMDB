@@ -497,6 +497,20 @@ class VersionedRepository:
                 field=self.key_field,
                 message=f"{self.label} «{key}» уже есть в актуальных записях",
             )
+            if "serial_no" in self.columns:
+                serial = str(cleaned.get("serial_no") or "").strip()
+                if serial:
+                    row = conn.execute(
+                        "SELECT 1 FROM devices WHERE "
+                        "LOWER(TRIM(COALESCE(serial_no, ''))) = LOWER(?) "
+                        "AND valid_to IS NULL",
+                        (serial,),
+                    ).fetchone()
+                    if row is not None:
+                        raise ValidationError(
+                            "serial_no",
+                            f"Серийный номер «{serial}» уже используется",
+                        )
             self._validate_references(conn, cleaned)
             self._validate_status(conn, cleaned)
             row_id = self._insert_version(conn, cleaned, moment, user)
@@ -557,6 +571,20 @@ class VersionedRepository:
 
             self._validate_references(conn, merged)
             self._validate_status(conn, merged)
+            if "serial_no" in self.columns and "serial_no" in cleaned:
+                serial = str(cleaned.get("serial_no") or "").strip()
+                if serial:
+                    row = conn.execute(
+                        "SELECT 1 FROM devices WHERE "
+                        "LOWER(TRIM(COALESCE(serial_no, ''))) = LOWER(?) "
+                        "AND valid_to IS NULL AND inventory_no <> ?",
+                        (serial, key),
+                    ).fetchone()
+                    if row is not None:
+                        raise ValidationError(
+                            "serial_no",
+                            f"Серийный номер «{serial}» уже используется",
+                        )
             moment = next_after(str(current["valid_from"]))
             self._close_version(conn, int(current["row_id"]), moment)
             row_id = self._insert_version(conn, merged, moment, user)

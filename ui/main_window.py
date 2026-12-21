@@ -208,7 +208,9 @@ class MainWindow(QMainWindow):
         self.tickets_tab = TicketsTab(self.services, self.config, self)
         self.groups_tab = GroupsSlaTab(self.services, self.config, self)
         self.org_tab = OrgTab(self.services, self.config, self)
-        self.search_tab = SearchTab(self.services, self)
+        self.search_tab = SearchTab(self.services, self, embedded=True)
+        self.search_tab.set_global_search(self.global_search)
+        self.global_search.edit.textChanged.connect(self._sync_global_search)
         self.statuses_tab = StatusesTab(self.services, self.config, self)
         self.audit_tab = AuditTab(self.services, self.config, self)
         self.quality_tab = QualityTab(self.services, self.config, self)
@@ -584,8 +586,14 @@ class MainWindow(QMainWindow):
         if not query:
             return
         self.show_section(self.search_tab)
-        self.search_tab.search.setText(query)
+        self.search_tab.set_query(query)
         self.search_tab.run_search()
+
+    def _sync_global_search(self, text: str) -> None:
+        """Ввод в едином поле поиска обновляет и результаты вкладки «Поиск»."""
+        if self.current_section() is not self.search_tab:
+            return
+        self.search_tab.set_query(text, schedule=True)
 
     def _run_quick_action(self, action: str) -> None:
         """Быстрые действия обзора открывают существующие формы добавления."""

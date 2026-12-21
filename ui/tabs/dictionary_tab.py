@@ -305,20 +305,53 @@ class DictionaryTab(QWidget):
             )
         return item
 
+    def select_value(self, value: str) -> bool:
+        """Выделяет значение в таблице и прокручивает к нему список."""
+        wanted = str(value or "").strip().casefold()
+        if not wanted:
+            return False
+        if self.table.selectionModel() is not None:
+            self.table.clearSelection()
+        for row, item in enumerate(self.items):
+            if str(item.get("value") or "").strip().casefold() != wanted:
+                continue
+            self.table.selectRow(row)
+            cell = self.table.item(row, 0)
+            if cell is not None:
+                self.table.scrollToItem(cell, QAbstractItemView.PositionAtCenter)
+            return True
+        return False
+
+    def select_record(self, value: str) -> bool:
+        """Выбор после сохранения; при поиске сбрасывает фильтр."""
+        if self.select_value(value):
+            return True
+        if value and self.search.text().strip():
+            self.search.blockSignals(True)
+            self.search.setText("")
+            self.search.blockSignals(False)
+            self.refresh()
+            return self.select_value(value)
+        return False
+
     def open_create(self) -> None:
         """Добавляет значение в справочник."""
-        if DictionaryValueDialog(self.services, self.code, None, self).exec_() == QDialog.Accepted:
+        dialog = DictionaryValueDialog(self.services, self.code, None, self)
+        if dialog.exec_() == QDialog.Accepted:
             self.refresh()
             self.recordsChanged.emit()
+            self.select_record(dialog.value_edit.text().strip())
 
     def open_edit(self) -> None:
         """Меняет текст и применимость значения."""
         item = self._require_item()
         if item is None:
             return
-        if DictionaryValueDialog(self.services, self.code, item, self).exec_() == QDialog.Accepted:
+        dialog = DictionaryValueDialog(self.services, self.code, item, self)
+        if dialog.exec_() == QDialog.Accepted:
             self.refresh()
             self.recordsChanged.emit()
+            self.select_record(dialog.value_edit.text().strip())
 
     def open_delete(self) -> None:
         """Мягко удаляет значение: пометка в базе, не физическое удаление."""

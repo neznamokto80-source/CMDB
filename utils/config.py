@@ -132,6 +132,11 @@ DEFAULTS: dict = {
     },
     # Сохранённые условия фильтра: раздел → [{name, values}].
     "saved_filters": {},
+    # Портал заявителя: включён по умолчанию. Можно отключить флагом
+    # portal.enabled в config.json или переменной CMDB_PORTAL_ENABLED=0.
+    "portal": {
+        "enabled": True,
+    },
     # Сопоставление колонок файла с полями: подпись заголовков → поле.
     "import_mapping": {},
 }

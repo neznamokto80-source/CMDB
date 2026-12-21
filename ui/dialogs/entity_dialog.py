@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import html
 import logging
+import math
 
 from PyQt5.QtCore import QDate, QRegExp, Qt
 from PyQt5.QtGui import QRegExpValidator
@@ -111,17 +112,14 @@ class EntityDialog(QDialog):
             self.setWindowTitle(f"Изменение: {label} {key}")
         else:
             self.setWindowTitle(f"Новая запись: {label.lower()}")
-        self.setMinimumWidth(540)
-        # Высота ограничена: длинный список реквизитов прокручивается,
-        # кнопки «Сохранить» и «Отмена» всегда видны внизу.
-        self.resize(560, 640)
-
+        self.saved_key = ""
         self._build_ui()
         if key:
             self._load(key)
         else:
             self._fill_key_prefix()
         self._initial_values = snapshot(self._review_fields())
+        self.fit_to_content()
 
     # ------------------------------------------------------------------ #
     #  Построение формы
@@ -132,15 +130,38 @@ class EntityDialog(QDialog):
         self.main_layout.setSpacing(12)
 
         self.group = QGroupBox("Реквизиты")
-        self.form = QFormLayout(self.group)
-        self.form.setContentsMargins(16, 12, 16, 12)
-        self.form.setSpacing(8)
+        self.form_columns = self._form_columns()
+        columns_layout = QHBoxLayout(self.group)
+        columns_layout.setContentsMargins(16, 10, 16, 10)
+        columns_layout.setSpacing(18)
+        self.form_layouts: list[QFormLayout] = []
+        for _index in range(self.form_columns):
+            column = QFormLayout()
+            column.setContentsMargins(0, 0, 0, 0)
+            column.setHorizontalSpacing(10)
+            column.setVerticalSpacing(6)
+            # Подпись всегда на одной строке с полем: поле не наезжает на
+            # подпись и не переносится под неё.
+            column.setRowWrapPolicy(QFormLayout.DontWrapRows)
+            column.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)
+            column.setLabelAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+            self.form_layouts.append(column)
+            columns_layout.addLayout(column, 1)
+        # Первая колонка остаётся доступной как self.form.
+        self.form = self.form_layouts[0]
 
+        total_rows = len(self.fields) + len(self.link_fields)
+        per_column = max(1, math.ceil(total_rows / self.form_columns))
+        row_number = 0
         for field in self.fields:
+            column = self.form_layouts[
+                min(row_number // per_column, self.form_columns - 1)
+            ]
             widget = self._make_widget(field)
             self.widgets[field.name] = widget
             caption = field.label + (" *" if field.required else "")
-            self.form.addRow(caption, self._with_picker(field, widget))
+            column.addRow(caption, self._with_picker(field, widget))
+            row_number += 1
             if self._has_soft_hint(field):
                 hint = QLabel()
                 hint.setObjectName("soft_hint")
@@ -151,21 +172,26 @@ class EntityDialog(QDialog):
                 )
                 hint.hide()
                 self.hints[field.name] = hint
-                self.form.addRow("", hint)
+                column.addRow("", hint)
 
         for field in self.link_fields:
+            column = self.form_layouts[
+                min(row_number // per_column, self.form_columns - 1)
+            ]
             widget = self._make_link_widget(field)
             self.link_widgets[field.name] = widget
             if field.name == "assigned_login":
                 # Поле «Пользователь» — как «Зарезервировано для»: список
                 # сотрудников и кнопка «…» с таблицей пользователей.
-                self.form.addRow(field.label, self._with_link_picker(field, widget))
+                column.addRow(field.label, self._with_link_picker(field, widget))
             else:
-                self.form.addRow(field.label, widget)
+                column.addRow(field.label, widget)
+            row_number += 1
 
         self.scroll = QScrollArea(self)
         self.scroll.setWidgetResizable(True)
         self.scroll.setFrameShape(QFrame.NoFrame)
+        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
         self.scroll.setWidget(self.group)
         self.main_layout.addWidget(self.scroll, 1)
 
@@ -203,6 +229,56 @@ class EntityDialog(QDialog):
             note.setWordWrap(True)
             self.main_layout.addWidget(note)
         self.main_layout.addWidget(self.buttons)
+
+    def _form_columns(self) -> int:
+        """Число колонок формы: короткая форма в одну, длинная — в три."""
+        total = len(self.fields) + len(self.link_fields)
+        if total <= 8:
+            return 1
+        if total <= 16:
+            return 2
+        return 3
+
+    def fit_to_content(self) -> None:
+        """Подбирает размер окна по содержимому.
+
+        На экране 1920×1080 все реквизиты видны сразу, без прокрутки.
+        Прокрутка остаётся запасным вариантом, если окно уменьшить вручную.
+        Кнопки всегда находятся вне прокручиваемой области.
+        """
+        self.ensurePolished()
+        self.group.adjustSize()
+        hint = self.group.sizeHint()
+        margins = self.main_layout.contentsMargins()
+        inner_width = max(540, hint.width() + margins.left() + margins.right() + 6)
+        if self.form_columns >= 3:
+            # Три колонки: используем ширину экрана 1920, чтобы значения
+            # в полях не обрезались.
+            inner_width = max(inner_width, 1380)
+        elif self.form_columns == 2:
+            inner_width = max(inner_width, 860)
+        width = min(inner_width, 1460)
+        extra = 0
+        visible_items = 0
+        text_width = max(320, width - margins.left() - margins.right())
+        for index in range(self.main_layout.count()):
+            item = self.main_layout.itemAt(index)
+            widget = item.widget() if item is not None else None
+            if widget is None or widget is self.scroll or widget.isHidden():
+                continue
+            visible_items += 1
+            height = widget.sizeHint().height()
+            if isinstance(widget, QLabel) and widget.wordWrap():
+                height = max(height, widget.heightForWidth(text_width))
+            extra += height
+        gaps = max(0, visible_items)
+        total_height = (
+            margins.top() + margins.bottom() + hint.height() + extra
+            + gaps * self.main_layout.spacing() + 6
+        )
+        height = int(min(max(420, total_height), 860))
+        self.setMinimumWidth(560)
+        self.resize(width, height)
 
     def _with_picker(self, field: Field, widget: QWidget) -> QWidget:
         """Поле и кнопка «…» для таблицы значений атрибута."""
@@ -255,6 +331,28 @@ class EntityDialog(QDialog):
             return combo
 
         if field.kind == "reference":
+            if field.name == "user_login":
+                # «Ответственный»: свободный ручной ввод с подсказками из
+                # справочника и уже введённых значений. После выбора текст
+                # можно очистить до пустого (ответственный снимается).
+                combo = QComboBox()
+                combo.setEditable(True)
+                combo.setInsertPolicy(QComboBox.NoInsert)
+                edit = combo.lineEdit()
+                edit.setClearButtonEnabled(True)
+                edit.setPlaceholderText(
+                    field.hint or "Фамилия, имя, отчество или выбор из списка"
+                )
+                edit.textEdited.connect(
+                    lambda text, name=field.name: self._update_soft_hint(name, text)
+                )
+                combo.activated.connect(
+                    lambda _index, name=field.name: self._clear_soft_hint(name)
+                )
+                combo.setToolTip(
+                    "Можно выбрать сотрудника, ввести новое имя или оставить пустым"
+                )
+                return combo
             # Значения справочника выбираются из выпадающего списка.
             combo = QComboBox()
             combo.addItem("— не выбрано —", "")
@@ -439,6 +537,9 @@ class EntityDialog(QDialog):
             return
         self._values_filled = True
         for field in self.fields:
+            if field.name == "user_login":
+                self._fill_responsible()
+                continue
             if field.kind in ("combo", "reference", "date"):
                 continue
             if field.name == self.key_field() and field.name != "login":
@@ -464,6 +565,72 @@ class EntityDialog(QDialog):
                 widget.insertItem(0, text, text)
             widget.setEditText(text)
             widget.blockSignals(False)
+
+    def _responsible_users(self) -> list[tuple[str, str]]:
+        """Пары (логин, отображаемое имя) сотрудников для поля «Ответственный»."""
+        try:
+            rows = self.services.users.list_current("", "", 1000)
+        except Exception:  # noqa: BLE001 - список не должен ломать форму
+            rows = []
+        pairs: list[tuple[str, str]] = []
+        for row in rows:
+            login = str(row.get("login") or "").strip()
+            if not login:
+                continue
+            fio = str(row.get("fio") or "").strip()
+            pairs.append((login, fio or login))
+        return pairs
+
+    def _responsible_display(self, value) -> str:
+        """Отображаемое имя ответственного: ФИО вместо логина, если оно есть."""
+        text = str(value or "").strip()
+        if not text:
+            return ""
+        for login, display in self._responsible_users():
+            if login.casefold() == text.casefold():
+                return display
+            if display.casefold() == text.casefold():
+                return display
+        return text
+
+    def _fill_responsible(self) -> None:
+        """Заполняет поле «Ответственный» подсказками из справочника и данных."""
+        widget = self.widgets.get("user_login")
+        if not isinstance(widget, QComboBox):
+            return
+        current = widget.currentText().strip()
+        pairs = self._responsible_users()
+        known: list[str] = []
+        try:
+            known = field_values(self.services, self.ENTITY, self._hint_fields["user_login"], limit=1000)
+        except Exception:  # noqa: BLE001 - подсказки не должны ломать форму
+            known = []
+        seen = {display.casefold() for _login, display in pairs}
+        logins = {login.casefold() for login, _display in pairs}
+        extra: list[tuple[str, str]] = []
+        for value in known:
+            text = str(value or "").strip()
+            if not text:
+                continue
+            # Уже введённое значение: логин превращаем в ФИО, новый текст
+            # оставляем как есть.
+            display = self._responsible_display(text)
+            if display.casefold() in seen or text.casefold() in logins:
+                continue
+            seen.add(display.casefold())
+            extra.append((display, display))
+        widget.blockSignals(True)
+        widget.clear()
+        for login, display in pairs:
+            widget.addItem(display, login)
+        for value, display in extra:
+            widget.addItem(display, value)
+        if current and not any(
+            widget.itemText(index) == current for index in range(widget.count())
+        ):
+            widget.insertItem(0, current, current)
+        widget.setEditText(current)
+        widget.blockSignals(False)
 
     def _value_items(self, field: Field) -> list[dict]:
         """Строки таблицы значений атрибута: значение, подпись, число записей."""
@@ -585,7 +752,7 @@ class EntityDialog(QDialog):
 
     def _apply_value(self, name: str, value: str) -> None:
         """Подставляет выбранное значение в поле формы."""
-        if not value:
+        if not value and name != "user_login":
             return
         widget = self.widgets[name]
         if isinstance(widget, QDateEdit):
@@ -599,6 +766,13 @@ class EntityDialog(QDialog):
                 widget.setCurrentIndex(index)
             return
         if isinstance(widget, QComboBox):
+            if name == "user_login":
+                # Логин из таблицы значений показываем фамилией; пустое
+                # значение очищает поле.
+                widget.setEditText(
+                    self._responsible_display(value) if value else ""
+                )
+                return
             widget.setEditText(value)
             return
         widget.setText(value)
@@ -608,6 +782,8 @@ class EntityDialog(QDialog):
     # ------------------------------------------------------------------ #
     def _has_soft_hint(self, field: Field) -> bool:
         """Есть ли у поля мягкая подсказка уже введённого значения."""
+        if field.name == "user_login":
+            return True
         if field.kind in ("date", "month", "combo", "reference"):
             return False
         if field.name == self.key_field() and field.name != "login":
@@ -630,9 +806,13 @@ class EntityDialog(QDialog):
         candidates: list[str] = []
         seen: set[str] = set()
         for index in range(widget.count()):
-            data = widget.itemData(index)
-            value = str(data if data not in (None, "") else widget.itemText(index))
-            value = value.strip()
+            if name == "user_login":
+                value = str(widget.itemText(index)).strip()
+            else:
+                data = widget.itemData(index)
+                value = str(
+                    data if data not in (None, "") else widget.itemText(index)
+                ).strip()
             if not value or value in seen:
                 continue
             seen.add(value)
@@ -705,7 +885,10 @@ class EntityDialog(QDialog):
                     index = widget.count() - 1
                 widget.setCurrentIndex(index if index >= 0 else 0)
             elif isinstance(widget, QComboBox):
-                widget.setEditText("" if value is None else str(value))
+                if field.name == "user_login":
+                    widget.setEditText(self._responsible_display(value))
+                else:
+                    widget.setEditText("" if value is None else str(value))
                 if field.name == self.key_field():
                     # Бизнес-ключ не меняется правкой: это уже другая запись.
                     edit = widget.lineEdit()
@@ -828,6 +1011,25 @@ class EntityDialog(QDialog):
             style.clear_error(widget)
 
         data = self.values()
+        if "user_login" in self.widgets:
+            raw_name = str(data.get("user_login") or "").strip()
+            try:
+                data["user_login"] = (
+                    self.services.users.ensure_by_name(
+                        raw_name, self.services.user
+                    )
+                    if raw_name else None
+                )
+            except ValidationError as exc:
+                widget = self.widgets.get("user_login")
+                if widget is not None:
+                    style.mark_error(widget)
+                    widget.setFocus()
+                QMessageBox.warning(self, "Проверьте данные", exc.message)
+                return False
+            except CmdbError as exc:
+                QMessageBox.warning(self, "Не удалось сохранить", str(exc))
+                return False
         try:
             if self.key:
                 # Версию, с которой открыта форма, сверяет сам репозиторий
@@ -839,8 +1041,16 @@ class EntityDialog(QDialog):
                     expected_valid_from=getattr(self, "_opened_valid_from", ""),
                     draft=draft,
                 )
+                self.saved_key = self.key
             else:
                 self.service.create(data, self.services.user, draft=draft)
+                self.saved_key = str(data.get(self.key_field()) or "")
+                if "user_login" in self.widgets:
+                    widget = self.widgets["user_login"]
+                    if isinstance(widget, QComboBox):
+                        widget.setEditText(
+                            self._responsible_display(data.get("user_login"))
+                        )
             self._apply_links(data)
         except ValidationError as exc:
             widget = self.widgets.get(exc.field)
