@@ -130,6 +130,14 @@ class LicenseService:
             "SELECT 1 FROM software WHERE software_id = ?", (int(software_id),)
         ) is None:
             raise NotFoundError("Программа не найдена")
+        used = int(self.db.scalar(
+            "SELECT COUNT(*) FROM licenses WHERE software_id = ? AND deleted = 0",
+            (int(software_id),), default=0,
+        ))
+        if used:
+            raise ConflictError(
+                "Сначала удалите лицензии программы: их " + str(used)
+            )
         self.db.execute(
             "DELETE FROM software WHERE software_id = ?", (int(software_id),)
         )
