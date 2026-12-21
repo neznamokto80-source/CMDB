@@ -248,7 +248,8 @@ class SettingsTab(QWidget):
         self.portal_settings_btn = make_button("Настройки портала…", "primary", parent=group)
         self.portal_settings_btn.clicked.connect(self._open_portal_settings)
         row.addWidget(self.portal_settings_btn)
-        note = QLabel("Портал работает в веб-версии. Настройки портала — отдельное окно.")
+        note = QLabel("Портал работает в веб-версии. После смены галочки "
+               "перезапустите веб-службу. Настройки портала — отдельное окно.")
         note.setObjectName("hint")
         note.setWordWrap(True)
         row.addWidget(note, 1)

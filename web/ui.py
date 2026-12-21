@@ -1031,8 +1031,12 @@ def layout(title: str, account: dict | None, body: str, active: str = "",
         )
     elif account is not None:
         is_admin = str(account.get("role")) == "admin"
+        sections = SECTIONS
+        if not _portal_enabled():
+            sections = tuple(item for item in SECTIONS
+                            if item[0] not in ("/tickets",))
         links = [_menu_link(href, label, active)
-                 for href, label, admin_only in SECTIONS
+                 for href, label, admin_only in sections
                  if is_admin or not admin_only]
         computer_links = [
             _menu_link(href, label, active)
@@ -1064,8 +1068,12 @@ def layout(title: str, account: dict | None, body: str, active: str = "",
             "<details class='nav-group'><summary>Справочники</summary>"
             + "".join(reference_links) + "</details>"
         )
+        last_sections = LAST_SECTIONS
+        if not _portal_enabled():
+            last_sections = tuple(item for item in LAST_SECTIONS
+                                 if item[0] not in ("/itsm/groups",))
         links += [_menu_link(href, label, active)
-                  for href, label, admin_only in LAST_SECTIONS
+                  for href, label, admin_only in last_sections
                   if is_admin or not admin_only]
         links.append(_menu_link("/help", "Справка", active))
         sync_time = datetime.now().strftime("%H:%M")
