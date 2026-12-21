@@ -5930,16 +5930,17 @@ def create_app(path: str | None = None,
 
         linked_checks = "".join(
             f"<label class='checkbox'><input type='checkbox' name='devices' "
-            f"value='{esc(dev.get('inventory_no') or '')}'> "
+            f"value='{esc(dev.get('inventory_no') or '')}' checked> "
             f"{esc(dev.get('inventory_no') or '')} {esc(dev.get('name') or '')} "
             f"({esc(dev.get('source') or '')})</label>"
             for dev in devices
         ) or "<p class='muted checkbox-empty'>Закреплённой техники нет.</p>"
+        other_devices = [dev for dev in all_devices if not dev.get("linked")]
         all_checks = "".join(
             f"<label class='checkbox'><input type='checkbox' name='devices' "
             f"value='{esc(dev.get('inventory_no') or '')}'> "
             f"{esc(device_label(dev))}</label>"
-            for dev in all_devices
+            for dev in other_devices
         ) or "<p class='muted checkbox-empty'>Техники в базе нет.</p>"
         template_options = "".join(
             f"<option value='{int(t['item_id'])}'"
