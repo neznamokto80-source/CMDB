@@ -13,8 +13,8 @@
     --onefile падает с «DLL load failed»;
   * hidden-import'ы фильтруются по фактической импортируемости, поэтому
     отсутствие openpyxl или pytest не ломает сборку;
-  * сборка идёт только на проверенном Python 3.11–3.12: на Python 3.14
-    PyQt5 5.15 даёт сбои запуска и плагина Qt (инцидент v3.14.0);
+  * сборка идёт только на проверенном Python 3.11, 3.12 и 3.14: на 3.14
+    PyQt5 5.15 проверена (запуск, Qt-плагин и --version работают);
   * в готовом EXE проверяется наличие плагина Qt platforms/qwindows.dll;
   * собранный CMDB.exe запускается с --version, вывод сверяется с APP_VERSION;
   * версия приложения в имя EXE не попадает: она видна только в справке
@@ -59,7 +59,7 @@ except Exception:  # pragma: no cover - сборка не должна пада�
     APP_VERSION = "0"
 
 # Проверенные версии Python для PyQt5 5.15 (CI собирает на 3.12).
-SUPPORTED_PYTHON = ((3, 11), (3, 12))
+SUPPORTED_PYTHON = ((3, 11), (3, 12), (3, 14))
 
 # Обязательные для PyQt5 модули: без них EXE не запускается.
 HIDDEN_IMPORTS = [
@@ -585,7 +585,7 @@ def check_python_version() -> bool:
     if current not in SUPPORTED_PYTHON:
         print(
             f"  [ошибка] Python {sys.version.split()[0]} не поддерживается сборкой: "
-            "нужен Python 3.11 или 3.12 (на 3.14 ломается запуск PyQt5/Qt)."
+            "нужен Python 3.11, 3.12 или 3.14."
         )
         return False
     print(f"  Python: {sys.version.split()[0]}")

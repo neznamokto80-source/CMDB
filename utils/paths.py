@@ -36,7 +36,14 @@ def app_dir() -> Path:
 
 
 def user_data_dir() -> Path:
-    """Локальный каталог приложения в профиле пользователя."""
+    """Локальный каталог приложения в профиле пользователя.
+
+    Переменная CMDB_DATA_DIR перекрывает профиль: служба Windows работает
+    под LocalSystem и получает профиль пользователя, установившего службу.
+    """
+    override = str(os.environ.get("CMDB_DATA_DIR") or "").strip()
+    if override:
+        return Path(override)
     if sys.platform.startswith("win"):
         base = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local")
         return base / "CMDB"

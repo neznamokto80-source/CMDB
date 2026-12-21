@@ -26,8 +26,8 @@ ROOT = Path(__file__).resolve().parent.parent
 def test_app_version_is_3_15_0():
     from gui.version import APP_VERSION, APP_VERSION_LABEL
 
-    assert APP_VERSION == "3.19.0"
-    assert APP_VERSION_LABEL == "v3.19.0"
+    assert APP_VERSION == "3.20.0"
+    assert APP_VERSION_LABEL == "v3.20.0"
 
 
 def test_version_flag_prints_and_exits_without_gui(monkeypatch, capsys):
@@ -49,7 +49,7 @@ def test_version_flag_prints_and_exits_without_gui(monkeypatch, capsys):
     captured = capsys.readouterr()
 
     assert code == 0
-    assert captured.out.strip() == "CMDB 3.19.0"
+    assert captured.out.strip() == "CMDB 3.20.0"
 
 
 def test_version_flag_subprocess_with_timeout():
@@ -65,7 +65,7 @@ def test_version_flag_subprocess_with_timeout():
         env=env,
     )
     assert result.returncode == 0
-    assert result.stdout.strip() == "CMDB 3.19.0"
+    assert result.stdout.strip() == "CMDB 3.20.0"
 
 
 def test_build_exe_checks_version(tmp_path, monkeypatch):
@@ -81,11 +81,11 @@ def test_build_exe_checks_version(tmp_path, monkeypatch):
             self.returncode = returncode
 
     monkeypatch.setattr(
-        build_exe.subprocess, "run", lambda *a, **k: _Done("CMDB 3.19.0\n")
+        build_exe.subprocess, "run", lambda *a, **k: _Done("CMDB 3.20.0\n")
     )
     ok, note = build_exe.check_exe_version(exe)
     assert ok, note
-    assert "3.19.0" in note
+    assert "3.20.0" in note
 
     monkeypatch.setattr(
         build_exe.subprocess, "run", lambda *a, **k: _Done("CMDB 3.14.0\n")

@@ -94,10 +94,12 @@ def create_test_database(path: Path | str, count: int = 40) -> dict[str, int]:
         # наполняется отдельно: иначе справочники остались бы пустыми.
         ensure_attribute_layer(database.connection())
         created.update(_seed_software(database))
+        created["admin_devices"] = _seed_admin_equipment(database)
         created["drafts"] = _seed_drafts(database)
         # В тестовой базе одна учётная запись — администратор admin.
         # Пароль пустой: при первом входе приложение потребует его задать.
         AuthService(database).ensure_bootstrap()
+        _link_admin_account(database)
         logger.info("Тестовая БД создана: %s, записей %s", target, created)
         return created
     finally:
@@ -132,8 +134,10 @@ def create_external_test_database(
         created = seed_demo(database, "demo", count)
         ensure_attribute_layer(database.connection())
         created.update(_seed_software(database))
+        created["admin_devices"] = _seed_admin_equipment(database)
         created["drafts"] = _seed_drafts(database)
         AuthService(database).ensure_bootstrap()
+        _link_admin_account(database)
         logger.info("Тестовая БД %s создана: записей %s", name, created)
         return created
     finally:
@@ -250,6 +254,59 @@ def _seed_software(database: Database) -> dict[str, int]:
             except Exception as exc:  # noqa: BLE001
                 logger.info("Лицензия не назначена на %s: %s", number, exc)
     return created
+
+
+def _seed_admin_equipment(database: Database) -> int:
+    """Техника для admin: пользователь в справочнике и выданные ему ПК.
+
+    Логин учётной записи admin при создании тикета находит эту запись,
+    поэтому его техника в списке инвентарных номеров отмечена заранее.
+    """
+    from services.assignment_service import AssignmentService
+    from services.license_service import LicenseService
+    from services.user_service import UserService
+
+    users = UserService(database, user="demo")
+    if users.get_current("admin") is None:
+        try:
+            users.create({
+                "login": "admin",
+                "fio": "Администратор Системы",
+                "position": "Системный администратор",
+                "department": "Отдел ИТ",
+                "status": "active",
+            }, user="demo")
+        except Exception as exc:  # noqa: BLE001 - запись могла уже быть
+            logger.info("Пользователь admin не добавлен: %s", exc)
+    numbers = LicenseService(database, user="demo").device_numbers("pc")[:2]
+    assignments = AssignmentService(database, user="demo")
+    attached = 0
+    for number in numbers:
+        if assignments.repo.get_active("admin", "pc", number) is not None:
+            continue
+        try:
+            assignments.attach(
+                "admin", "pc", number, "owner",
+                "Тестовая техника администратора", "demo",
+            )
+            attached += 1
+        except Exception as exc:  # noqa: BLE001 - тестовая БД не должна падать
+            logger.info("Техника %s не выдана admin: %s", number, exc)
+    return attached
+
+
+def _link_admin_account(database: Database) -> None:
+    """Привязывает учётную запись admin к пользователю справочника admin."""
+    row = database.query_one(
+        "SELECT user_id FROM users WHERE login = 'admin' AND valid_to IS NULL"
+    )
+    if row is None:
+        return
+    database.execute(
+        "UPDATE app_users SET user_id = ? WHERE login = 'admin'"
+        " AND (user_id IS NULL OR user_id = 0)",
+        (int(row["user_id"]),),
+    )
 
 
 def _seed_drafts(database: Database) -> int:

@@ -1305,6 +1305,27 @@ class ITSMService:
             result.setdefault(int(item["device_id"]), item)
         return list(result.values())
 
+    def ticket_devices(self, login: str) -> list[dict]:
+        """Вся техника для мультивыбора при создании тикета.
+
+        У техники, связанной с сотрудником (выдана ему или стоит на его РМ),
+        ставится linked=True: в форме она отмечена заранее.
+        """
+        linked = {int(item["device_id"]) for item in self.requester_devices(login)}
+        rows = self.db.query(
+            "SELECT DISTINCT d.device_id, d.inventory_no, d.name, d.device_type"
+            " FROM devices d WHERE d.valid_to IS NULL"
+            " ORDER BY d.inventory_no"
+        )
+        result = []
+        for row in rows:
+            item = dict(row)
+            item["device_id"] = int(item["device_id"])
+            item["inventory_no"] = str(item.get("inventory_no") or "")
+            item["linked"] = int(item["device_id"]) in linked
+            result.append(item)
+        return result
+
     def create_from_catalog(
         self, item, login: str, description: str = "",
         title: str = "", devices: list | None = None,

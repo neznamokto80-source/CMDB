@@ -237,6 +237,35 @@ td.number, th.number {{ text-align: right; }}
 .grid > div {{ display: flex; flex-direction: column; min-width: 0; }}
 .grid label {{ display: flex; align-items: flex-end; min-height: 30px;
   color: var(--muted); font-size: 11px; line-height: 14px; margin-bottom: 4px; }}
+/* Плитки шаблонов портала: ссылки-карточки в сетке, не налезают друг на друга. */
+.tile-grid {{ display: grid; gap: 10px;
+  grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); }}
+.tile {{ display: block; background: var(--surface2); border: 1px solid var(--border);
+  border-radius: 8px; padding: 12px 14px; color: var(--text);
+  text-decoration: none; }}
+.tile:hover {{ border-color: var(--accent); text-decoration: none; }}
+.tile b {{ display: block; font-size: 14px; margin-bottom: 4px; color: var(--text); }}
+.tile span {{ display: block; color: var(--muted); font-size: 12px; line-height: 1.4; }}
+/* Мультивыбор техники в формах и портале. */
+.checkbox-list {{ display: flex; flex-direction: column; gap: 4px;
+  max-height: 190px; overflow-y: auto; padding: 6px 8px;
+  border: 1px solid var(--border); border-radius: 6px; background: var(--input);
+  margin-top: 4px; }}
+.checkbox-list label.checkbox, label.checkbox {{ display: flex; align-items: center;
+  gap: 8px; flex: 0 0 auto; min-height: 24px; margin: 0; padding: 3px 2px;
+  color: var(--text); font-size: 13px; line-height: 1.3; cursor: pointer; }}
+label.checkbox input {{ margin: 0; flex: 0 0 auto; }}
+.checkbox-empty {{ margin: 4px 0 0; color: var(--muted); font-size: 12px; }}
+.other-ke {{ margin-top: 8px; }}
+.other-ke > summary {{ list-style: none; display: inline-flex; cursor: pointer; }}
+.other-ke > summary::-webkit-details-marker {{ display: none; }}
+.other-ke .checkbox-list {{ max-height: 230px; }}
+.help h1 {{ font-size: 20px; margin: 4px 0 8px; }}
+.help h2 {{ font-size: 15px; margin: 14px 0 6px; }}
+.help p, .help li {{ line-height: 1.5; }}
+.help pre {{ background: var(--input); border: 1px solid var(--border);
+  border-radius: 6px; padding: 8px 10px; overflow-x: auto; white-space: pre-wrap; }}
+.help code {{ background: var(--surface2); border-radius: 4px; padding: 1px 4px; }}
 .chip {{ display: inline-block; border-radius: 10px; padding: 2px 9px;
   font-size: 11px; font-weight: 600; background: var(--surface2);
   color: var(--muted); border: 1px solid var(--border); }}
@@ -904,6 +933,7 @@ _LINK_ICONS = {
     "/settings": "settings",
     "/accounts": "user",
     "/server": "device",
+    "/help": "report",
 }
 
 
@@ -953,6 +983,7 @@ def layout(title: str, account: dict | None, body: str, active: str = "",
             _menu_link("/portal", "Портал заявителя", active),
             _menu_link("/portal/new", "Подать заявку", active),
             _menu_link("/portal/tickets", "Мои заявки", active),
+            _menu_link("/help", "Справка", active),
         ]
         sync_time = datetime.now().strftime("%H:%M")
         sidebar = (
@@ -1007,6 +1038,7 @@ def layout(title: str, account: dict | None, body: str, active: str = "",
         links += [_menu_link(href, label, active)
                   for href, label, admin_only in LAST_SECTIONS
                   if is_admin or not admin_only]
+        links.append(_menu_link("/help", "Справка", active))
         sync_time = datetime.now().strftime("%H:%M")
         sidebar = (
             "<div class='sidebar'>"

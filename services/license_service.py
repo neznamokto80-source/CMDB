@@ -336,6 +336,134 @@ class LicenseService:
         )
 
     # ------------------------------------------------------------------ #
+    #  Три блока: программы → лицензии → устройства
+    # ------------------------------------------------------------------ #
+    def assignment(self, license_id: int, device_type: str,
+                   inventory_no: str) -> dict | None:
+        """Привязка лицензии к устройству (если уже стоит)."""
+        row = self.db.query_one(
+            "SELECT license_device_id, license_id, device_type, inventory_no,"
+            " assigned_at, created_by FROM license_devices"
+            " WHERE license_id = ? AND device_type = ? AND inventory_no = ?",
+            (int(license_id), str(device_type or ""),
+             str(inventory_no or "").strip().upper()),
+        )
+        return dict(row) if row else None
+
+    def update_assignment(self, license_device_id: int, license_id: int,
+                          device_type: str, inventory_no: str) -> bool:
+        """Меняет привязку: лицензию или устройство у существующей установки."""
+        row = self.db.query_one(
+            "SELECT license_id FROM license_devices WHERE license_device_id = ?",
+            (int(license_device_id),),
+        )
+        if row is None:
+            raise NotFoundError("Привязка не найдена")
+        license_row = self.db.query_one(
+            "SELECT seats FROM licenses WHERE license_id = ? AND deleted = 0",
+            (int(license_id),),
+        )
+        if license_row is None:
+            raise NotFoundError("Лицензия не найдена")
+        number = str(inventory_no or "").strip().upper()
+        if not number:
+            raise ValidationError("inventory_no", "Укажите инвентарный номер")
+        if device_type not in _DEVICE_VIEWS:
+            raise ValidationError("device_type", "Неизвестный вид техники")
+        duplicate = self.db.query_one(
+            "SELECT 1 FROM license_devices WHERE license_id = ?"
+            " AND device_type = ? AND inventory_no = ?"
+            " AND license_device_id <> ?",
+            (int(license_id), device_type, number, int(license_device_id)),
+        )
+        if duplicate is not None:
+            raise ConflictError(f"Лицензия уже стоит на {number}")
+        old_license = int(row["license_id"])
+        if int(license_id) != old_license:
+            used = int(self.db.scalar(
+                "SELECT COUNT(*) FROM license_devices WHERE license_id = ?",
+                (int(license_id),), default=0,
+            ))
+            seats = int(license_row["seats"] or 0)
+            if seats and used >= seats:
+                raise ConflictError(
+                    f"Свободных мест нет: оплачено {seats}, занято {used}. "
+                    "Добавьте лицензию или освободите место."
+                )
+        self.db.execute(
+            "UPDATE license_devices SET license_id = ?, device_type = ?,"
+            " inventory_no = ? WHERE license_device_id = ?",
+            (int(license_id), device_type, number, int(license_device_id)),
+        )
+        logger.info("Привязка изменена: %s", license_device_id)
+        return True
+
+    def installations(self, device_type: str, inventory_no: str) -> list[dict]:
+        """Что установлено на устройстве: программы, лицензии и ключи."""
+        number = str(inventory_no or "").strip().upper()
+        rows = self.db.query(
+            "SELECT ld.license_device_id, ld.license_id, ld.device_type,"
+            " ld.inventory_no, ld.assigned_at, l.software_id, s.name AS software,"
+            " s.vendor, l.license_key, l.seats, l.valid_until,"
+            " (SELECT COUNT(*) FROM license_devices x"
+            "   WHERE x.license_id = l.license_id) AS used"
+            " FROM license_devices ld"
+            " JOIN licenses l ON l.license_id = ld.license_id"
+            " JOIN software s ON s.software_id = l.software_id"
+            " WHERE ld.device_type = ? AND ld.inventory_no = ?"
+            "   AND l.deleted = 0"
+            " ORDER BY s.name, l.valid_until",
+            (str(device_type or ""), number),
+        )
+        result = []
+        for row in rows:
+            item = dict(row)
+            item["expired"] = _is_expired(str(item.get("valid_until") or ""))
+            result.append(item)
+        return result
+
+    def installation_list(self, software_id: int | None = None,
+                          license_id: int | None = None) -> list[dict]:
+        """Установки для третьего блока: устройство, программа и лицензия.
+
+        Фильтр по программе — все её лицензии на любых устройствах;
+        фильтр по лицензии — устройства выбранной лицензии. Без фильтра — все.
+        """
+        sql = (
+            "SELECT ld.license_device_id, ld.license_id, ld.device_type,"
+            " ld.inventory_no, ld.assigned_at, l.software_id, s.name AS software,"
+            " s.vendor, l.license_key, l.seats, l.valid_until"
+            " FROM license_devices ld"
+            " JOIN licenses l ON l.license_id = ld.license_id"
+            " JOIN software s ON s.software_id = l.software_id"
+            " WHERE l.deleted = 0"
+        )
+        params: list = []
+        if software_id is not None:
+            sql += " AND l.software_id = ?"
+            params.append(int(software_id))
+        if license_id is not None:
+            sql += " AND ld.license_id = ?"
+            params.append(int(license_id))
+        sql += " ORDER BY ld.inventory_no, ld.device_type, s.name, l.valid_until"
+        result = []
+        for row in self.db.query(sql, params):
+            item = dict(row)
+            item["expired"] = _is_expired(str(item.get("valid_until") or ""))
+            result.append(item)
+        return result
+
+    def assignment_by_id(self, license_device_id: int) -> dict | None:
+        """Установка по номеру привязки (для окна изменения)."""
+        row = self.db.query_one(
+            "SELECT license_device_id, license_id, device_type, inventory_no,"
+            " assigned_at, created_by FROM license_devices"
+            " WHERE license_device_id = ?",
+            (int(license_device_id),),
+        )
+        return dict(row) if row else None
+
+    # ------------------------------------------------------------------ #
     #  Сводка
     # ------------------------------------------------------------------ #
     def summary(self) -> dict:

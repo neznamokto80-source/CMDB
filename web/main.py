@@ -96,6 +96,12 @@ from utils.documents import inventory_protocol
 from utils.errors import CmdbError, DatabaseError, StaleVersionError
 from utils.timeutil import ISO_FORMAT, parse_iso, to_local_text
 from utils.fields import ENTITY_LABELS, ENTITY_LABELS_PLURAL, FIELDS
+from utils.help_text import (
+    GUIDE_HTML as HELP_GUIDE,
+    PORTAL_HTML as HELP_PORTAL,
+    WEB_HTML as HELP_WEB,
+    developer_html,
+)
 from utils.numbering import (
     NUMBERING_ENTITIES,
     normalize_prefix,
@@ -1267,7 +1273,7 @@ def create_app(path: str | None = None,
             allowed_prefixes = (
                 "/portal", "/api/portal", "/login", "/logout", "/password",
                 "/forgot-password", "/keyword", "/theme", "/health",
-                "/favicon.ico", "/attachment/",
+                "/help", "/favicon.ico", "/attachment/",
             )
             if not path.startswith(allowed_prefixes):
                 body = (
@@ -1557,6 +1563,32 @@ def create_app(path: str | None = None,
                 _password_body(account, error), "/password", status=400,
             )
         return RedirectResponse("/search", status_code=303)
+
+    @application.get("/help", response_class=HTMLResponse)
+    def help_page(request: Request):
+        """Справка в вебе: администратору — полная, заявителю — портал."""
+        account = _login_or_none(request)
+        if account is None:
+            return _login_redirect()
+        if str(account.get("role")) == "requester":
+            body = (
+                "<div class='help'>"
+                + card("Портал заявителя", HELP_PORTAL) + "</div>"
+                + "<div class='help'>"
+                + card("Разработчик", developer_html(APP_VERSION)) + "</div>"
+            )
+        else:
+            body = (
+                "<div class='help'>"
+                + card("Программа: руководство администратора", HELP_GUIDE) + "</div>"
+                + "<div class='help'>"
+                + card("Веб-версия: руководство администратора", HELP_WEB) + "</div>"
+                + "<div class='help'>"
+                + card("Портал заявителя", HELP_PORTAL) + "</div>"
+                + "<div class='help'>"
+                + card("Разработчик", developer_html(APP_VERSION)) + "</div>"
+            )
+        return _page(request, account, "Справка", body, "/help")
 
     @application.get("/", response_class=HTMLResponse)
     def root(request: Request):
@@ -2830,6 +2862,15 @@ def create_app(path: str | None = None,
         except ValueError:
             return text
 
+    def _web_mask_key(value) -> str:
+        """Маскирует ключ лицензии для тех, кому он не виден."""
+        text = str(value or "").strip()
+        if not text:
+            return ""
+        if len(text) <= 4:
+            return "•" * len(text)
+        return "•" * (len(text) - 4) + text[-4:]
+
     def _software_form(item: dict | None) -> str:
         """Карточка программы: как окно «Программа» в приложении."""
         values = item or {}
@@ -2957,115 +2998,404 @@ def create_app(path: str | None = None,
             "</div></form></div>"
         )
 
+    def _type_options(device_type: str) -> str:
+        """Выпадающий список видов техники."""
+        return "".join(
+            f"<option value='{code}'"
+            f"{' selected' if code == device_type else ''}>{esc(label)}</option>"
+            for code, label in EQUIPMENT_LABELS.items()
+        )
+
+    def _license_options(licenses: list[dict], current: int = 0) -> str:
+        """Выпадающий список лицензий с маской ключа и свободными местами."""
+        options = []
+        for entry in licenses:
+            license_id = int(entry["license_id"])
+            key = _web_mask_key(entry.get("license_key")) or "без ключа"
+            label = (f"{entry.get('software') or ''} — {key} "
+                     f"(свободно {entry.get('free')})")
+            options.append(
+                f"<option value='{license_id}'"
+                f"{' selected' if license_id == current else ''}>"
+                f"{esc(label)}</option>"
+            )
+        return "".join(options)
+
+    def _device_input(device_type: str, numbers: list[str]) -> str:
+        """Подсказка и список номеров для поля инвентарного номера."""
+        hints = "".join(
+            f"<option value='{esc(number)}'></option>" for number in numbers
+        )
+        if numbers:
+            hint = (f"Доступных номеров: {len(numbers)}. "
+                    "Выберите устройство из списка.")
+        else:
+            hint = ("Устройств этого вида в базе нет. "
+                    "Добавьте технику или введите номер.")
+        return (
+            "<div><label>Инвентарный номер</label>"
+            "<input name='inventory_no' list='device_numbers' "
+            "placeholder='Выберите из списка или введите' required>"
+            f"<datalist id='device_numbers'>{hints}</datalist></div>"
+            f"<p class='hint-line muted' style='grid-column:1/-1'>{esc(hint)}</p>"
+        )
+
+    def _new_assign_form(licenses: list[dict], device_type: str,
+                         numbers: list[str]) -> str:
+        """Установка лицензии, когда лицензия ещё не выбрана."""
+        return (
+            "<div class='card'><div class='title'>"
+            "Установить лицензию на устройство</div>"
+            "<form method='get' action='/software' class='grid'>"
+            "<input type='hidden' name='new_assign' value='1'>"
+            "<div><label>Вид техники</label>"
+            f"<select name='device_type' data-submit>"
+            f"{_type_options(device_type)}</select></div></form>"
+            "<form method='post' action='/license-devices/assign' class='grid'>"
+            "<div><label>Программа и лицензия *</label>"
+            f"<select name='license_id' required>"
+            f"{_license_options(licenses)}</select></div>"
+            f"<input type='hidden' name='device_type' value='{esc(device_type)}'>"
+            + _device_input(device_type, numbers)
+            + "<div class='actions' style='grid-column:1/-1'>"
+            "<button class='btn btn-primary'>Установить</button>"
+            "<a class='btn btn-ghost' href='/software'>Отмена</a>"
+            "</div></form></div>"
+        )
+
+    def _edit_assign_form(assignment: dict, licenses: list[dict],
+                          device_type: str, numbers: list[str],
+                          cancel: str) -> str:
+        """Изменение установки: лицензия и устройство."""
+        current = int(assignment.get("license_id") or 0)
+        number = str(assignment.get("inventory_no") or "")
+        hints = "".join(
+            f"<option value='{esc(item)}'></option>" for item in numbers
+        )
+        return (
+            "<div class='card'><div class='title'>"
+            "Изменить установку лицензии</div>"
+            "<form method='get' action='/software' class='grid'>"
+            f"<input type='hidden' name='edit_assign' "
+            f"value='{int(assignment['license_device_id'])}'>"
+            "<div><label>Вид техники</label>"
+            f"<select name='device_type' data-submit>"
+            f"{_type_options(device_type)}</select></div></form>"
+            "<form method='post' action='/license-devices/"
+            f"{int(assignment['license_device_id'])}" " class='grid'>"
+            "<div><label>Программа и лицензия *</label>"
+            f"<select name='license_id' required>"
+            f"{_license_options(licenses, current)}</select></div>"
+            f"<input type='hidden' name='device_type' value='{esc(device_type)}'>"
+            "<div><label>Инвентарный номер</label>"
+            "<input name='inventory_no' list='device_numbers'"
+            f" value='{esc(number)}' required>"
+            f"<datalist id='device_numbers'>{hints}</datalist></div>"
+            "<div class='actions' style='grid-column:1/-1'>"
+            "<button class='btn btn-primary'>Сохранить</button>"
+            f"<a class='btn btn-ghost' href='{cancel}'>Отмена</a>"
+            "</div></form></div>"
+        )
+
     @application.get("/software", response_class=HTMLResponse)
     def software_page(request: Request, error: str = "", new: str = "",
                       edit: int = 0, edit_license: int = 0, license: int = 0,
                       assign: int = 0, device_type: str = "",
-                      software_id: int = 0):
+                      software_id: int = 0, program: int = 0,
+                      device_no: str = "", new_assign: int = 0,
+                      edit_assign: int = 0):
         account = _login_or_none(request)
         if account is None:
             return _login_redirect()
         services = services_for(request, account)
+        service = services.licenses
         editable = can_edit(account)
-        software = services.licenses.software()
-        licenses = services.licenses.licenses()
-        stats = services.licenses.summary()
-        by_software: dict[int, list[dict]] = {}
-        for item in licenses:
-            by_software.setdefault(int(item["software_id"]), []).append(item)
+        software = service.software()
+        licenses = service.licenses()
+        stats = service.summary()
         by_license = {int(item["license_id"]): item for item in licenses}
         by_program = {int(item["software_id"]): item for item in software}
 
-        # Строки как в программе: программа без лицензии тоже видна.
-        entries: list[tuple[dict, dict | None]] = []
-        for program in software:
-            program_id = int(program["software_id"])
-            items = sorted(
-                by_software.get(program_id) or [],
-                key=lambda row: str(row.get("valid_until") or ""),
+        selected_license = by_license.get(int(license)) if license else None
+        selected_program = by_program.get(int(program)) if program else None
+        if selected_program is None and selected_license is not None:
+            selected_program = by_program.get(
+                int(selected_license["software_id"])
             )
-            if not items:
-                entries.append((program, None))
-            for item in items:
-                entries.append((program, item))
-        entries.sort(key=lambda pair: (
-            str(pair[0].get("name") or "").casefold(),
-            str((pair[1] or {}).get("valid_until") or ""),
-        ))
+        program_id = (int(selected_program["software_id"])
+                      if selected_program is not None else 0)
+        license_id = (int(selected_license["license_id"])
+                      if selected_license is not None else 0)
+        base_query: dict[str, Any] = {}
+        if program_id:
+            base_query["program"] = program_id
+        if license_id:
+            base_query["license"] = license_id
 
-        columns = ["Программа", "Изготовитель"]
-        if editable:
-            columns.append("Ключ")
-        columns += ["Мест", "Занято", "Свободно", "Действует до", "Действия"]
-        rows = []
-        seen_programs: set[int] = set()
-        for program, item in entries:
-            program_id = int(program["software_id"])
-            name = esc(program.get("name"))
-            cells = [name, esc(program.get("vendor"))]
-            if editable:
-                cells.append(esc(item.get("license_key")) if item else "")
-            if item is not None:
-                until = license_date(str(item.get("valid_until") or ""))
-                if item.get("expired"):
-                    until += " (истекла)"
-                cells += [
-                    esc(item.get("seats")), esc(item.get("used")),
-                    esc(item.get("free")), esc(until),
-                ]
-            else:
-                cells += ["", "", "", ""]
+        # --- Блок 1: программы ---------------------------------------- #
+        program_rows = []
+        ordered = sorted(
+            software, key=lambda item: str(item.get("name") or "").casefold()
+        )
+        for prog in ordered:
+            pid = int(prog["software_id"])
+            name = esc(prog.get("name"))
+            is_selected = bool(program_id) and pid == program_id
+            link = f"/software?program={pid}"
+            name_cell = (f"<strong>▶ {name}</strong>" if is_selected
+                         else f"<a href='{link}'>{name}</a>")
+            cells = [
+                name_cell,
+                esc(prog.get("vendor")),
+                esc(prog.get("kind_label") or prog.get("kind")),
+                esc(prog.get("licenses") or 0),
+            ]
             buttons = []
-            if item is not None:
-                license_id = int(item["license_id"])
+            if not is_selected:
                 buttons.append(
-                    f"<a class='btn btn-ghost' "
-                    f"href='/software?license={license_id}'>Устройства</a>"
+                    f"<a class='btn btn-ghost' href='{link}'>Выбрать</a>"
                 )
-            if editable and item is None:
+            if editable:
                 buttons.append(
-                    f"<a class='btn btn-ghost' "
-                    f"href='/software?new=license&software_id={program_id}'>"
-                    "Добавить лицензию</a>"
-                )
-            if editable and program_id not in seen_programs:
-                buttons.append(
-                    f"<a class='btn btn-ghost' href='/software?edit={program_id}'>"
-                    "Изменить программу</a>"
+                    f"<a class='btn btn-ghost' href='/software?edit={pid}'>"
+                    "Изменить</a>"
                 )
                 buttons.append(
-                    f"<form method='post' action='/software/{program_id}/delete'"
+                    f"<form method='post' action='/software/{pid}/delete'"
                     f" data-confirm='Удалить программу «{name}» и все её лицензии?'>"
-                    "<button class='btn btn-danger'>Удалить программу"
-                    "</button></form>"
+                    "<button class='btn btn-danger'>Удалить</button></form>"
                 )
-            if editable and item is not None:
-                license_id = int(item["license_id"])
-                buttons.append(
-                    f"<a class='btn btn-ghost' "
-                    f"href='/software?edit_license={license_id}'>"
-                    "Изменить лицензию</a>"
-                )
-                buttons.append(
-                    f"<form method='post' action='/licenses/{license_id}/delete'"
-                    f" data-confirm='Удалить лицензию программы «{name}» "
-                    "и её привязки к устройствам?'>"
-                    "<button class='btn btn-danger'>Удалить лицензию"
-                    "</button></form>"
-                )
-            seen_programs.add(program_id)
             cells.append(
                 f"<div class='row-actions'>{''.join(buttons)}</div>"
                 if buttons else ""
             )
-            rows.append(cells)
+            program_rows.append(cells)
+        program_hint = (
+            f"Выбрана: {esc(selected_program.get('name'))}" if selected_program
+            else f"Все программы: {len(software)}"
+        )
+        programs_html = card(
+            "Программы",
+            f"<p class='hint-line muted'>{program_hint}</p>"
+            + render_table(Table(
+                ["Программа", "Изготовитель", "Вид", "Лицензий", "Действия"],
+                program_rows,
+                numeric=(3,),
+                empty="Программ пока нет.",
+            )),
+        )
 
-        selected = by_license.get(int(license)) if license else None
+        # --- Блок 2: лицензии ----------------------------------------- #
+        block_licenses = sorted(
+            [
+                item for item in licenses
+                if not program_id or int(item["software_id"]) == program_id
+            ],
+            key=lambda item: (
+                str(item.get("software") or "").casefold(),
+                str(item.get("valid_until") or ""),
+            ),
+        )
+        license_columns = ["Программа", "Изготовитель"]
+        if editable:
+            license_columns.append("Ключ")
+        license_columns += [
+            "Мест", "Занято", "Свободно", "Действует до", "Действия",
+        ]
+        license_rows = []
+        for item in block_licenses:
+            lid = int(item["license_id"])
+            pid = int(item["software_id"])
+            name = esc(item.get("software"))
+            is_selected = bool(license_id) and lid == license_id
+            name_cell = (f"<strong>▶ {name}</strong>" if is_selected
+                         else f"<a href='/software?program={pid}'>{name}</a>")
+            cells = [name_cell, esc(item.get("vendor"))]
+            if editable:
+                cells.append(esc(item.get("license_key") or ""))
+            until = license_date(str(item.get("valid_until") or ""))
+            if item.get("expired"):
+                until = f"{until} (истекла)".strip()
+            cells += [
+                esc(item.get("seats")), esc(item.get("used")),
+                esc(item.get("free")), esc(until),
+            ]
+            buttons = []
+            if not is_selected:
+                buttons.append(
+                    f"<a class='btn btn-ghost' "
+                    f"href='/software?program={pid}&license={lid}'>Выбрать</a>"
+                )
+            if editable:
+                buttons.append(
+                    f"<a class='btn btn-ghost' "
+                    f"href='/software?edit_license={lid}'>Изменить</a>"
+                )
+                buttons.append(
+                    f"<a class='btn btn-ghost' "
+                    f"href='/software?assign={lid}'>Установить</a>"
+                )
+                buttons.append(
+                    f"<form method='post' action='/licenses/{lid}/delete'"
+                    f" data-confirm='Удалить лицензию программы «{name}»?'>"
+                    "<button class='btn btn-danger'>Удалить</button></form>"
+                )
+            cells.append(
+                f"<div class='row-actions'>{''.join(buttons)}</div>"
+                if buttons else ""
+            )
+            license_rows.append(cells)
+        first_number = 3 if editable else 2
+        if selected_license is not None:
+            license_hint = (
+                f"Лицензии программы «{esc(selected_license.get('software'))}»: "
+                f"{len(block_licenses)}"
+            )
+        elif selected_program is not None:
+            license_hint = (
+                f"Лицензии программы «{esc(selected_program.get('name'))}»: "
+                f"{len(block_licenses)}"
+            )
+        else:
+            license_hint = f"Все лицензии: {len(block_licenses)}"
+        licenses_html = card(
+            "Лицензии",
+            f"<p class='hint-line muted'>{license_hint}</p>"
+            + render_table(Table(
+                license_columns, license_rows,
+                numeric=(first_number, first_number + 1, first_number + 2),
+                empty="Лицензий пока нет.",
+            )),
+        )
+
+        # --- Блок 3: на каких устройствах установлено ----------------- #
+        if selected_license is not None:
+            installs = service.installation_list(
+                license_id=int(selected_license["license_id"])
+            )
+        elif selected_program is not None:
+            installs = service.installation_list(
+                software_id=int(selected_program["software_id"])
+            )
+        else:
+            installs = service.installation_list()
+        device_kind = device_type if device_type in EQUIPMENT_LABELS else ""
+        device_number = str(device_no or "").strip().upper()
+        device_columns = [
+            "Вид техники", "Инвентарный номер", "Программа", "Лицензия",
+            "Поставлено",
+        ]
+        if editable:
+            device_columns.append("Действия")
+        device_rows = []
+        for inst in installs:
+            kind_code = str(inst.get("device_type") or "")
+            number = str(inst.get("inventory_no") or "")
+            selected_device = bool(
+                device_kind and device_number and kind_code == device_kind
+                and number == device_number
+            )
+            link_query = dict(base_query)
+            link_query.update({"device_type": kind_code, "device_no": number})
+            link = "/software?" + urlencode(link_query)
+            number_cell = (f"<strong>▶ {esc(number)}</strong>"
+                           if selected_device
+                           else f"<a href='{esc(link)}'>{esc(number)}</a>")
+            key = str(inst.get("license_key") or "")
+            key_text = key if editable else _web_mask_key(key)
+            cells = [
+                esc(EQUIPMENT_LABELS.get(kind_code, kind_code)),
+                number_cell,
+                esc(inst.get("software")),
+                esc(key_text or "без ключа"),
+                esc(_assigned_text(inst.get("assigned_at"))),
+            ]
+            if editable:
+                edit_query = dict(base_query)
+                edit_query.update({
+                    "edit_assign": int(inst["license_device_id"]),
+                    "device_type": kind_code,
+                    "device_no": number,
+                })
+                back_query = dict(base_query)
+                back_query.update({
+                    "device_type": kind_code, "device_no": number,
+                })
+                cells.append(
+                    "<div class='row-actions'>"
+                    f"<a class='btn btn-ghost' "
+                    f"href='/software?{esc(urlencode(edit_query))}'>"
+                    "Изменить</a>"
+                    f"<form method='post' action='/license-devices/"
+                    f"{int(inst['license_device_id'])}/delete'"
+                    " data-confirm='Снять лицензию с устройства?'>"
+                    f"<input type='hidden' name='license_id' "
+                    f"value='{int(inst['license_id'])}'>"
+                    f"<input type='hidden' name='back' "
+                    f"value='/software?{esc(urlencode(back_query))}'>"
+                    "<button class='btn btn-ghost'>Снять</button></form>"
+                    "</div>"
+                )
+            device_rows.append(cells)
+        device_info = ""
+        if device_kind and device_number:
+            parts = []
+            for item in service.installations(device_kind, device_number):
+                key = str(item.get("license_key") or "")
+                key_text = key if editable else _web_mask_key(key)
+                parts.append(
+                    f"{esc(item.get('software'))} "
+                    f"({esc(key_text or 'без ключа')})"
+                )
+            info = (
+                f"{esc(EQUIPMENT_LABELS.get(device_kind, device_kind))} "
+                f"{esc(device_number)}: "
+                + ("; ".join(parts) if parts
+                   else "установленных программ нет")
+            )
+            device_info = f"<p class='hint-line'>{info}</p>"
+        device_actions = ""
+        if editable and licenses:
+            if selected_license is not None:
+                install_href = (
+                    f"/software?assign={int(selected_license['license_id'])}"
+                )
+            else:
+                install_href = "/software?new_assign=1"
+            device_actions = (
+                "<div class='actions'>"
+                f"<a class='btn btn-primary' href='{install_href}'>"
+                "Установить</a></div>"
+            )
+        if selected_license is not None:
+            device_hint = (
+                f"Устройства лицензии: {esc(selected_license.get('software'))}"
+            )
+        elif selected_program is not None:
+            device_hint = (
+                f"Устройства программы «{esc(selected_program.get('name'))}»"
+            )
+        else:
+            device_hint = f"Все установки: {len(installs)}"
+        devices_html = card(
+            "На каких устройствах установлено",
+            f"<p class='hint-line muted'>{device_hint}</p>"
+            + render_table(Table(
+                device_columns, device_rows,
+                empty="Установок пока нет.",
+            ))
+            + device_info
+            + device_actions,
+        )
+
+        # --- Формы (окна добавления и изменения) ----------------------- #
+        form = ""
         current_program = by_program.get(int(edit)) if edit else None
         current_license = (by_license.get(int(edit_license))
                           if edit_license else None)
         assigned_license = by_license.get(int(assign)) if assign else None
-        form = ""
+        assignment = (service.assignment_by_id(int(edit_assign))
+                      if edit_assign else None)
         if editable and current_program is not None:
             form = _software_form(current_program)
         elif editable and new == "software":
@@ -3073,69 +3403,28 @@ def create_app(path: str | None = None,
         elif editable and current_license is not None:
             form = _license_form(software, current_license)
         elif editable and new == "license" and software:
-            form = _license_form(software, None, int(software_id or 0))
+            form = _license_form(
+                software, None, int(software_id or program_id or 0)
+            )
+        elif editable and assignment is not None:
+            code = (device_type if device_type in EQUIPMENT_LABELS
+                    else str(assignment.get("device_type") or "pc"))
+            cancel_query = dict(base_query)
+            cancel_query.update({"license": int(assignment["license_id"])})
+            cancel = "/software?" + urlencode(cancel_query)
+            form = _edit_assign_form(
+                assignment, licenses, code,
+                service.device_numbers(code), cancel,
+            )
         elif editable and assigned_license is not None:
             code = device_type if device_type in EQUIPMENT_LABELS else "pc"
-            numbers = services.licenses.device_numbers(code)
-            form = _assign_form(assigned_license, code, numbers)
-        action_bar = ""
-        if editable and not form:
-            action_bar = (
-                "<div class='actions'>"
-                "<a class='btn btn-primary' href='/software?new=software'>"
-                "Добавить программу</a>"
-                + ("<a class='btn btn-primary' href='/software?new=license'>"
-                   "Добавить лицензию</a>" if software else "")
-                + "</div>"
+            form = _assign_form(
+                assigned_license, code, service.device_numbers(code)
             )
-
-        if selected is not None:
-            license_id = int(selected["license_id"])
-            device_items = services.licenses.devices(license_id)
-            device_columns = ["Вид техники", "Инвентарный номер", "Поставлено"]
-            if editable:
-                device_columns.append("Действия")
-            device_rows = []
-            for device in device_items:
-                cells = [
-                    esc(EQUIPMENT_LABELS.get(
-                        str(device.get("device_type") or ""),
-                        device.get("device_type"))),
-                    esc(device.get("inventory_no")),
-                    esc(_assigned_text(device.get("assigned_at"))),
-                ]
-                if editable:
-                    cells.append(
-                        "<div class='row-actions'>"
-                        "<form method='post' "
-                        "action='/license-devices/"
-                        f"{device['license_device_id']}/delete'"
-                        " data-confirm='Снять лицензию с устройства?'>"
-                        f"<input type='hidden' name='license_id' "
-                        f"value='{license_id}'>"
-                        "<button class='btn btn-ghost'>Снять с устройства"
-                        "</button></form></div>"
-                    )
-                device_rows.append(cells)
-            devices = (
-                "<h2>На каких устройствах стоит лицензия</h2>"
-                + (
-                    "<div class='actions'>"
-                    f"<a class='btn btn-primary' "
-                    f"href='/software?assign={license_id}'>"
-                    "Установить на устройство</a></div>"
-                    if editable else ""
-                )
-                + render_table(Table(
-                    device_columns, device_rows,
-                    empty="Лицензия пока не установлена ни на одно устройство.",
-                ))
-            )
-        else:
-            devices = (
-                "<h2>На каких устройствах стоит лицензия</h2>"
-                "<p class='muted'>Выберите лицензию: нажмите «Устройства» "
-                "в строке лицензии.</p>"
+        elif editable and new_assign and licenses:
+            code = device_type if device_type in EQUIPMENT_LABELS else "pc"
+            form = _new_assign_form(
+                licenses, code, service.device_numbers(code)
             )
 
         summary = (
@@ -3143,18 +3432,12 @@ def create_app(path: str | None = None,
             f"мест: {stats['seats']} · занято: {stats['used']} · "
             f"свободно: {stats['free']} · истекло: {stats['expired']}"
         ) if stats else ""
-        first_number = 3 if editable else 2
         body = (
             error_block(error)
             + form
-            + action_bar
-            + render_table(Table(
-                columns, rows,
-                numeric=(first_number, first_number + 1, first_number + 2),
-                foot=f"Программ: {len(software)} · лицензий: {len(licenses)}",
-                empty="Программ пока нет.",
-            ))
-            + devices
+            + programs_html
+            + licenses_html
+            + devices_html
         )
         return _page(request, account, "Программы и лицензии", body,
                      "/software", summary)
@@ -3303,6 +3586,62 @@ def create_app(path: str | None = None,
         return RedirectResponse(f"/software?license={license_id}",
                                 status_code=303)
 
+    @application.post("/license-devices/assign")
+    async def license_assignment_add(request: Request):
+        """Установка лицензии из третьего блока, когда лицензия не выбрана."""
+        account = _login_or_none(request)
+        if account is None:
+            return _login_redirect()
+        if not can_edit(account):
+            return _denied(account)
+        form = await request.form()
+        device_type = str(form.get("device_type") or "pc")
+        number = str(form.get("inventory_no") or "")
+        services = services_for(request, account)
+        try:
+            license_id = int(str(form.get("license_id") or 0))
+            services.licenses.assign(
+                license_id, device_type, number,
+                user=str(account["login"]),
+            )
+        except (CmdbError, ValueError) as exc:
+            return RedirectResponse(
+                f"/software?new_assign=1&device_type={device_type}"
+                f"&error={str(exc)}", status_code=303,
+            )
+        return RedirectResponse(f"/software?license={license_id}",
+                                status_code=303)
+
+    @application.post("/license-devices/{license_device_id}")
+    async def license_assignment_update(request: Request,
+                                        license_device_id: int):
+        """Изменение установки: другая лицензия или другое устройство."""
+        account = _login_or_none(request)
+        if account is None:
+            return _login_redirect()
+        if not can_edit(account):
+            return _denied(account)
+        form = await request.form()
+        device_type = str(form.get("device_type") or "pc")
+        number = str(form.get("inventory_no") or "")
+        services = services_for(request, account)
+        try:
+            license_id = int(str(form.get("license_id") or 0))
+            services.licenses.update_assignment(
+                int(license_device_id), license_id, device_type, number
+            )
+        except (CmdbError, ValueError) as exc:
+            return RedirectResponse(
+                f"/software?edit_assign={license_device_id}"
+                f"&device_type={device_type}&error={str(exc)}",
+                status_code=303,
+            )
+        return RedirectResponse(
+            f"/software?license={license_id}&device_type={device_type}"
+            f"&device_no={quote(number.strip().upper())}",
+            status_code=303,
+        )
+
     @application.post("/license-devices/{license_device_id}/delete")
     async def license_unassign(request: Request, license_device_id: int):
         account = _login_or_none(request)
@@ -3312,7 +3651,10 @@ def create_app(path: str | None = None,
             return _denied(account)
         form = await request.form()
         license_id = int(str(form.get("license_id") or 0))
-        back = f"/software?license={license_id}" if license_id else "/software"
+        back = str(form.get("back") or "").strip()
+        if not back.startswith("/software"):
+            back = (f"/software?license={license_id}" if license_id
+                    else "/software")
         try:
             services_for(request, account).licenses.unassign(
                 int(license_device_id)
@@ -4876,6 +5218,15 @@ def create_app(path: str | None = None,
             f"<option value='{int(g['group_id'])}'>{esc(g['name'])}</option>"
             for g in groups
         )
+        # Мультивыбор всей техники: связанная с создателем отмечена заранее.
+        device_checks = "".join(
+            f"<label class='checkbox'><input type='checkbox' name='devices' "
+            f"value='{esc(dev.get('inventory_no') or '')}'"
+            f"{' checked' if dev.get('linked') else ''}> "
+            f"{esc(dev.get('inventory_no') or '')} {esc(dev.get('name') or '')}"
+            "</label>"
+            for dev in itsm.ticket_devices(login)
+        ) or "<p class='muted checkbox-empty'>Техники в базе нет.</p>"
         create = card(
             "Новый тикет",
             "<form method='post' action='/tickets/create' class='grid'>"
@@ -4895,8 +5246,9 @@ def create_app(path: str | None = None,
             "<option value=''>—</option>" + options + "</select></div>"
             "<div style='grid-column:1/-1'><label>Описание</label>"
             "<textarea name='description' rows='3'></textarea></div>"
-            "<div><label>КЕ (инв. номера через запятую)</label>"
-            "<input name='devices'></div>"
+            "<div style='grid-column:1/-1'><label>"
+            "КЕ (инвентарные номера, можно выбрать несколько)</label>"
+            f"<div class='checkbox-list'>{device_checks}</div></div>"
             "<div><label>Риск изменения (CHG)</label>"
             "<input name='change_risk'></div>"
             "<div><label>План отката (CHG)</label>"
@@ -4922,7 +5274,16 @@ def create_app(path: str | None = None,
         if not access.can_write(account):
             return _denied(account)
         form = await request.form()
-        devices = [item.strip() for item in str(form.get("devices") or "").split(",") if item.strip()]
+        raw_devices = form.getlist("devices")
+        if len(raw_devices) == 1 and "," in str(raw_devices[0]):
+            devices = [
+                item.strip() for item in str(raw_devices[0]).split(",")
+                if item.strip()
+            ]
+        else:
+            devices = [
+                str(item).strip() for item in raw_devices if str(item).strip()
+            ]
         try:
             created = services_for(request, account).itsm.create_ticket(
                 str(form.get("ticket_type") or "interaction"),
@@ -5510,12 +5871,17 @@ def create_app(path: str | None = None,
         cards_items = [item for item in items if str(item.get("code")) in wanted]
         if not cards_items:
             cards_items = items
-        tiles = "".join(
-            f"<a class='card' href='/portal/new?item={int(item['item_id'])}'>"
-            f"<b>{esc(item['name'])}</b><br><span class='muted'>"
-            f"{esc(item.get('category') or '')} — {esc(item.get('description') or '')}</span></a>"
-            for item in cards_items
-        ) or "<p class='muted'>Активных шаблонов нет.</p>"
+        tiles = (
+            "<div class='tile-grid'>"
+            + "".join(
+                f"<a class='tile' href='/portal/new?item={int(item['item_id'])}'>"
+                f"<b>{esc(item['name'])}</b><span>"
+                f"{esc(item.get('category') or '')} — "
+                f"{esc(item.get('description') or '')}</span></a>"
+                for item in cards_items
+            )
+            + "</div>"
+        ) if cards_items else "<p class='muted'>Активных шаблонов нет.</p>"
         body = (
             card("Подать заявку", tiles)
             + card("Мои заявки",
@@ -5525,48 +5891,71 @@ def create_app(path: str | None = None,
         return _page(request, account, "Портал заявителя", body, "/portal")
 
     @application.get("/portal/new", response_class=HTMLResponse)
-    def portal_new(request: Request, item: int = 0):
+    def portal_new(request: Request, item: int = 0, error: str = ""):
         account = _login_or_none(request)
         if account is None:
             return _login_redirect()
-        itsm = services_for(request, account).itsm
+        services = services_for(request, account)
+        itsm = services.itsm
         templates = itsm.catalog_items()
         if not templates:
             return _page(request, account, "Подать заявку",
                          card("Подать заявку", "<p class='muted'>Шаблонов нет.</p>"),
-                         "/portal")
+                         "/portal/new")
         wanted = {"password-reset", "hardware-failure", "cartridge-replacement"}
         preferred = [t for t in templates if str(t.get("code")) in wanted]
-        if preferred and not item:
-            item = int(preferred[0]["item_id"])
+        if preferred:
+            templates = preferred
+        if not item:
+            item = int(templates[0]["item_id"])
         current = next((t for t in templates if int(t["item_id"]) == int(item or 0)),
                        templates[0])
-        devices = itsm.requester_devices(str(account["login"]))
+        login = str(account["login"])
+        devices = itsm.requester_devices(login)
+        all_devices = itsm.ticket_devices(login)
         is_cartridge = (
             str(current.get("code")) == "cartridge-replacement"
             or "картридж" in str(current.get("name") or "").lower()
         )
-        device_checks = "".join(
+
+        def device_label(dev: dict) -> str:
+            """Подпись строки справочника техники."""
+            kind = EQUIPMENT_LABELS.get(
+                str(dev.get("device_type") or ""),
+                str(dev.get("device_type") or ""),
+            )
+            parts = [str(dev.get("inventory_no") or ""),
+                     str(dev.get("name") or ""), kind]
+            return " ".join(part for part in parts if part).strip()
+
+        linked_checks = "".join(
             f"<label class='checkbox'><input type='checkbox' name='devices' "
-            f"value='{int(dev['device_id'])}'> "
+            f"value='{esc(dev.get('inventory_no') or '')}'> "
             f"{esc(dev.get('inventory_no') or '')} {esc(dev.get('name') or '')} "
             f"({esc(dev.get('source') or '')})</label>"
             for dev in devices
-        ) or "<p class='muted'>Закреплённой техники нет.</p>"
+        ) or "<p class='muted checkbox-empty'>Закреплённой техники нет.</p>"
+        all_checks = "".join(
+            f"<label class='checkbox'><input type='checkbox' name='devices' "
+            f"value='{esc(dev.get('inventory_no') or '')}'> "
+            f"{esc(device_label(dev))}</label>"
+            for dev in all_devices
+        ) or "<p class='muted checkbox-empty'>Техники в базе нет.</p>"
         template_options = "".join(
             f"<option value='{int(t['item_id'])}'"
             f"{' selected' if int(t['item_id']) == int(current['item_id']) else ''}>"
             f"{esc(t['name'])}</option>"
             for t in templates
         )
+        # Принтеры для замены картриджа: любой принтер из справочника.
         printer_options = "<option value=''>— выберите принтер —</option>" + "".join(
             f"<option value='{int(dev['device_id'])}'>"
-            f"{esc(dev.get('inventory_no') or '')} {esc(dev.get('name') or '')}</option>"
-            for dev in devices if str(dev.get("device_type") or "") == "printer"
+            f"{esc(device_label(dev))}</option>"
+            for dev in all_devices
+            if str(dev.get("device_type") or "") == "printer"
         )
-        maintenance = services_for(request, account).maintenance
         cartridge_options = "<option value=''>— автоподстановка —</option>"
-        for cartridge in maintenance.cartridges():
+        for cartridge in services.maintenance.cartridges():
             cartridge_options += (
                 f"<option value='{int(cartridge['cartridge_id'])}'>"
                 f"{esc(cartridge['model'])}</option>"
@@ -5574,25 +5963,44 @@ def create_app(path: str | None = None,
         extra = ""
         if is_cartridge:
             extra = (
-                "<label>Принтер</label>"
-                f"<select name='printer_device'>{printer_options}</select>"
-                "<label>Картридж</label>"
-                f"<select name='cartridge_id'>{cartridge_options}</select>"
-                "<p class='muted'>Если для принтера подходит один картридж, "
+                "<div><label>Принтер</label>"
+                f"<select name='printer_device'>{printer_options}</select></div>"
+                "<div><label>Картридж</label>"
+                f"<select name='cartridge_id'>{cartridge_options}</select></div>"
+                "<p class='hint-line muted' style='grid-column:1/-1'>"
+                "Если для принтера подходит один картридж, "
                 "он подставится автоматически.</p>"
             )
         body = card(
             "Подать заявку",
-            "<form method='post' action='/portal/tickets' enctype='multipart/form-data'>"
+            "<form method='get' action='/portal/new' class='actions'>"
+            "<label style='display:flex;align-items:center;gap:8px;margin:0'>"
+            "Шаблон "
+            f"<select name='item' data-submit style='max-width:340px'>"
+            f"{template_options}</select></label>"
+            "<noscript><button class='btn btn-secondary'>Показать</button>"
+            "</noscript></form>"
+            + error_block(error)
+            + "<form method='post' action='/portal/tickets' "
+            "enctype='multipart/form-data' class='grid'>"
             f"<input type='hidden' name='item_id' value='{int(current['item_id'])}'>"
-            f"<label>Шаблон</label><select name='item_id'>{template_options}</select>"
-            f"<label>Тема</label><input name='title' value='{esc(current.get('name') or '')}'>"
-            f"<label>Техника</label><div class='checkbox-list'>{device_checks}</div>"
+            "<div style='grid-column:1/-1'><label>Тема</label>"
+            f"<input name='title' value='{esc(current.get('name') or '')}' "
+            "required></div>"
+            "<div style='grid-column:1/-1'>"
+            "<label>Техника (закреплённая за вами)</label>"
+            f"<div class='checkbox-list'>{linked_checks}</div>"
+            "<details class='other-ke'>"
+            "<summary class='btn btn-secondary'>Другие КЕ</summary>"
+            f"<div class='checkbox-list'>{all_checks}</div></details></div>"
             + extra +
-            "<label>Что случилось</label>"
-            f"<textarea name='description' rows='4' required>{esc(current.get('description') or '')}</textarea>"
-            "<label>Вложение</label><input type='file' name='file'>"
-            "<div class='actions'><button class='btn btn-primary'>Отправить</button></div>"
+            "<div style='grid-column:1/-1'><label>Что случилось</label>"
+            f"<textarea name='description' rows='4' required>"
+            f"{esc(current.get('description') or '')}</textarea></div>"
+            "<div><label>Вложение</label><input type='file' name='file'></div>"
+            "<div class='actions' style='grid-column:1/-1'>"
+            "<button class='btn btn-primary'>Отправить</button>"
+            "<a class='btn btn-ghost' href='/portal'>Отмена</a></div>"
             "</form>",
         )
         return _page(request, account, "Подать заявку", body, "/portal/new")
@@ -5617,7 +6025,10 @@ def create_app(path: str | None = None,
         # Автоподстановка картриджа для принтера.
         if cartridge_id is None and printer_text:
             maintenance = services_for(request, account).maintenance
-            devices_map = {str(d["device_id"]): d for d in services_for(request, account).itsm.requester_devices(login)}
+            devices_map = {
+                str(d["device_id"]): d
+                for d in services_for(request, account).itsm.ticket_devices(login)
+            }
             printer_no = str(devices_map.get(printer_text, {}).get("inventory_no") or "").strip()
             if printer_no:
                 models = maintenance.cartridge_models("printer", printer_no)
@@ -5637,7 +6048,10 @@ def create_app(path: str | None = None,
                 cartridge_id=cartridge_id,
             )
         except CmdbError as exc:
-            return RedirectResponse("/portal/new?error=" + quote(str(exc)), status_code=303)
+            back = f"/portal/new?error={quote(str(exc))}"
+            if item_text.isdigit():
+                back = f"/portal/new?item={item_text}&error={quote(str(exc))}"
+            return RedirectResponse(back, status_code=303)
         number = str(created["interaction"]["ticket_number"])
         if upload is not None and getattr(upload, "filename", ""):
             # Повторно создаём форму с файлом для общего загрузчика.
@@ -5827,7 +6241,12 @@ def create_app(path: str | None = None,
         cartridge_id = int(cartridge_text) if cartridge_text.isdigit() else None
         if cartridge_id is None and printer_text:
             maintenance = services_for(request, account).maintenance
-            dev_map = {str(d["device_id"]): d for d in services_for(request, account).itsm.requester_devices(str(account["login"]))}
+            dev_map = {
+                str(d["device_id"]): d
+                for d in services_for(request, account).itsm.ticket_devices(
+                    str(account["login"])
+                )
+            }
             printer_no = str(dev_map.get(printer_text, {}).get("inventory_no") or "").strip()
             if printer_no:
                 models = maintenance.cartridge_models("printer", printer_no)

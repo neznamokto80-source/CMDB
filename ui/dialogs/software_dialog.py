@@ -274,30 +274,75 @@ class LicenseDialog(QDialog):
 
 
 class DeviceAssignDialog(QDialog):
-    """Установка лицензии на устройство: номер из выпадающего списка."""
+    """Установка лицензии на устройство или изменение установки.
 
-    def __init__(self, services, license_id: int, parent=None):
+    assignment — существующая привязка: окно меняет лицензию или устройство.
+    license_id — заранее выбранная лицензия; software_id — только лицензии
+    выбранной программы (для установки из блока устройств).
+    """
+
+    TYPES = (
+        ("pc", "ПК"), ("laptop", "Ноутбук"), ("printer", "Принтер"),
+        ("monitor", "Монитор"), ("phone", "Телефон"),
+    )
+
+    def __init__(self, services, license_id: int | None = None, parent=None,
+                 assignment: dict | None = None,
+                 software_id: int | None = None):
         super().__init__(parent)
         self.services = services
-        self.license_id = int(license_id)
-        self.setWindowTitle("Установить лицензию на устройство")
-        self.setMinimumWidth(460)
+        self.assignment = dict(assignment) if assignment else None
+        if license_id:
+            self.license_id = int(license_id)
+        elif self.assignment:
+            self.license_id = int(self.assignment["license_id"])
+        else:
+            self.license_id = None
+        self.setWindowTitle(
+            "Изменить установку лицензии" if self.assignment
+            else "Установить лицензию на устройство"
+        )
+        self.setMinimumWidth(500)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(16, 16, 16, 16)
         layout.setSpacing(10)
 
         form = QFormLayout()
+        self.license_combo = QComboBox(self)
+        self.license_combo.setMinimumWidth(380)
+        try:
+            licenses = services.licenses.licenses(software_id)
+        except CmdbError:
+            licenses = []
+        for item in licenses:
+            key = _mask_key(item.get("license_key")) or "без ключа"
+            self.license_combo.addItem(
+                f"{item.get('software') or ''} — {key} "
+                f"(свободно {item.get('free')})",
+                int(item["license_id"]),
+            )
+        if self.license_id is not None:
+            index = self.license_combo.findData(self.license_id)
+            if index >= 0:
+                self.license_combo.setCurrentIndex(index)
         self.type_combo = QComboBox(self)
-        for value, label in (
-            ("pc", "ПК"), ("laptop", "Ноутбук"), ("printer", "Принтер"),
-            ("monitor", "Монитор"), ("phone", "Телефон"),
-        ):
+        for value, label in self.TYPES:
             self.type_combo.addItem(label, value)
+        if self.assignment:
+            index = self.type_combo.findData(
+                str(self.assignment.get("device_type") or "pc")
+            )
+            if index >= 0:
+                self.type_combo.setCurrentIndex(index)
         self.device_combo = QComboBox(self)
         self.device_combo.setMinimumWidth(300)
         self.device_combo.setEditable(True)
         self.device_combo.setInsertPolicy(QComboBox.NoInsert)
+        self._initial_number = str(
+            (self.assignment or {}).get("inventory_no") or ""
+        )
         self.type_combo.currentIndexChanged.connect(self._reload_devices)
+        form.addRow("Лицензия", self.license_combo)
         form.addRow("Вид техники", self.type_combo)
         form.addRow("Инвентарный номер", self.device_combo)
         layout.addLayout(form)
@@ -309,8 +354,11 @@ class DeviceAssignDialog(QDialog):
         buttons = QDialogButtonBox(
             QDialogButtonBox.Ok | QDialogButtonBox.Cancel, self
         )
-        buttons.button(QDialogButtonBox.Ok).setText("Установить")
+        buttons.button(QDialogButtonBox.Ok).setText(
+            "Сохранить" if self.assignment else "Установить"
+        )
         buttons.button(QDialogButtonBox.Ok).setObjectName("primary")
+        buttons.button(QDialogButtonBox.Ok).setEnabled(bool(licenses))
         buttons.button(QDialogButtonBox.Cancel).setText("Отмена")
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
@@ -323,9 +371,17 @@ class DeviceAssignDialog(QDialog):
         self.device_combo.clear()
         for number in numbers:
             self.device_combo.addItem(number, number)
+        if self._initial_number:
+            index = self.device_combo.findText(self._initial_number)
+            if index >= 0:
+                self.device_combo.setCurrentIndex(index)
+            else:
+                self.device_combo.setEditText(self._initial_number)
+            self._initial_number = ""
         if numbers:
             self.hint.setText(
-                f"Свободных номеров: {len(numbers)}. Выберите устройство из списка."
+                f"Доступных номеров: {len(numbers)}. "
+                "Выберите устройство из списка."
             )
         else:
             self.hint.setText(
@@ -333,6 +389,10 @@ class DeviceAssignDialog(QDialog):
             )
 
     def accept(self) -> None:  # noqa: D401 - имя из Qt
+        chosen = self.license_combo.currentData()
+        if not chosen:
+            QMessageBox.information(self, "Лицензия", "Выберите лицензию.")
+            return
         device_type = str(self.type_combo.currentData() or "pc")
         number = self.device_combo.currentText().strip().upper()
         if not number:
@@ -341,12 +401,20 @@ class DeviceAssignDialog(QDialog):
             )
             return
         try:
-            self.services.licenses.assign(
-                self.license_id, device_type, number,
-                user=self.services.user,
-            )
+            if self.assignment:
+                self.services.licenses.update_assignment(
+                    int(self.assignment["license_device_id"]),
+                    int(chosen), device_type, number,
+                )
+            else:
+                self.services.licenses.assign(
+                    int(chosen), device_type, number,
+                    user=self.services.user,
+                )
         except CmdbError as exc:
-            QMessageBox.warning(self, "Лицензия не установлена", str(exc))
+            title = ("Установка не сохранена" if self.assignment
+                     else "Лицензия не установлена")
+            QMessageBox.warning(self, title, str(exc))
             return
         QDialog.accept(self)
 

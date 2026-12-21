@@ -19,6 +19,7 @@ import sys
 import tempfile
 import traceback
 import uuid
+from datetime import datetime
 from pathlib import Path
 
 # Скрипт запускается и как отдельный файл (python web/windows_service.py):
@@ -27,7 +28,7 @@ _PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(_PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(_PROJECT_ROOT))
 
-from utils.paths import app_dir  # noqa: E402 - нужен путь после правки sys.path
+from utils.paths import app_dir, data_dir  # noqa: E402 - нужен путь после правки sys.path
 
 SERVICE_NAME = "CMDBWeb"
 SERVICE_DISPLAY_NAME = "CMDB Web Server"
@@ -37,8 +38,88 @@ SERVICE_DESCRIPTION = (
 # Каталог рядом с EXE (или корень проекта): один и тот же для GUI и службы,
 # даже если GUI запущен из собранного EXE.
 ROOT = app_dir()
-STATE_FILE = ROOT / "data" / "web_service.json"
+# Настройки службы программа пишет в профиль пользователя: туда можно писать
+# всегда, даже если EXE лежит в Program Files. Перед установкой и запуском
+# копия кладётся рядом с EXE — её читает служба под учётной записью LocalSystem.
+STATE_FILE = data_dir() / "data" / "web_service.json"
+HOST_STATE_FILE = ROOT / "data" / "web_service.json"
 LOG_FILE = ROOT / "logs" / "web_service.log"
+
+
+def _log_targets() -> list[Path]:
+    """Куда писать журнал службы: рядом с EXE, затем в ProgramData."""
+    targets = [Path(LOG_FILE)]
+    program_data = os.environ.get("ProgramData") or tempfile.gettempdir()
+    fallback = Path(program_data) / "CMDB" / "logs" / "web_service.log"
+    if fallback not in targets:
+        targets.append(fallback)
+    return targets
+
+
+def write_service_log(message: str) -> None:
+    """Пишет строку в журнал службы (logs/web_service.log).
+
+    Если рядом с EXE писать нельзя (например, Program Files), журнал уходит
+    в %ProgramData%\\CMDB\\logs\\web_service.log. Причина ошибки запуска
+    службы всегда остаётся в журнале.
+    """
+    line = f"{datetime.now().isoformat(timespec='seconds')} {message}\n"
+    for target in _log_targets():
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with target.open("a", encoding="utf-8") as log:
+                log.write(line)
+            return
+        except OSError:
+            continue
+
+
+def _service_log_tail(limit: int = 8) -> str:
+    """Последние строки журнала службы для сообщения об ошибке."""
+    for target in _log_targets():
+        try:
+            lines = Path(target).read_text(
+                encoding="utf-8", errors="replace"
+            ).splitlines()
+        except OSError:
+            continue
+        if lines:
+            return "\n".join(lines[-limit:])
+    return ""
+
+
+def service_child_environment(state: dict | None = None) -> dict[str, str]:
+    """Окружение веб-сервера, запущенного службой.
+
+    Служба работает под LocalSystem, поэтому профиль пользователя передаётся
+    явно переменной CMDB_DATA_DIR: веб-сервер читает тот же config.json и ту
+    же базу, что и программа.
+    """
+    env = dict(os.environ)
+    env["PYTHONIOENCODING"] = "utf-8"
+    env["PYTHONUTF8"] = "1"
+    data_root = str((state or {}).get("data_dir") or "").strip()
+    if data_root:
+        env["CMDB_DATA_DIR"] = data_root
+    return env
+
+
+def _sync_host_state(source: Path | None = None) -> None:
+    """Копирует настройки службы рядом с EXE (их читает LocalSystem)."""
+    origin = Path(source) if source is not None else STATE_FILE
+    try:
+        payload = origin.read_text(encoding="utf-8")
+    except OSError:
+        return
+    try:
+        HOST_STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
+        if (not HOST_STATE_FILE.exists()
+                or HOST_STATE_FILE.read_text(encoding="utf-8") != payload):
+            HOST_STATE_FILE.write_text(payload, encoding="utf-8")
+    except OSError as exc:
+        write_service_log(
+            f"Не удалось сохранить настройки службы {HOST_STATE_FILE}: {exc}"
+        )
 
 
 def _service_command(host: str, port: int, cert: str = "",
@@ -86,12 +167,16 @@ def save_service_settings(host: str, port: int, cert: str = "",
     """Сохраняет команду запуска для службы Windows."""
     _ensure_web_secret()
     STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
-    LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        pass
     STATE_FILE.write_text(
         json.dumps({
             "command": _service_command(host, port, cert, key),
             "cwd": str(ROOT),
             "log": str(LOG_FILE),
+            "data_dir": str(data_dir()),
         }, ensure_ascii=False, indent=2),
         encoding="utf-8",
     )
@@ -110,6 +195,12 @@ def component_status() -> dict:
         import servicemanager  # noqa: F401
         import win32event  # noqa: F401
     except ImportError:
+        if getattr(sys, "frozen", False):
+            return {
+                "ok": False,
+                "message": "В сборке нет компонента службы Windows (pywin32).",
+                "hint": "Соберите CMDB.exe заново через build_exe.py.",
+            }
         return {
             "ok": False,
             "message": "Не установлен pywin32.",
@@ -222,11 +313,38 @@ def _result_from_output(returncode: int, text: str) -> dict:
     return {"ok": True, "message": text or "Готово."}
 
 
+def _command_parts() -> tuple[str, list[str]]:
+    """Программа и начальные аргументы служебной команды.
+
+    Из EXE это сам CMDB.exe с ключом --service-command, из исходников —
+    python и путь к windows_service.py. Программа не дублируется в
+    аргументах: ShellExecuteExW получает её через lpFile.
+    """
+    if getattr(sys, "frozen", False):
+        return sys.executable, ["--service-command"]
+    return sys.executable, [str(Path(__file__).resolve())]
+
+
 def _command_prefix() -> list[str]:
     """Как запустить служебную команду: скриптом или самим EXE."""
-    if getattr(sys, "frozen", False):
-        return [sys.executable, "--service-command"]
-    return [sys.executable, str(Path(__file__).resolve())]
+    program, prefix = _command_parts()
+    return [program, *prefix]
+
+
+def _elevated_command(arguments: tuple[str, ...],
+                      output_file: Path) -> tuple[str, str]:
+    """Программа и параметры для запуска команды службы с правами админа.
+
+    lpFile и lpParameters в ShellExecuteExW не должны повторять программу:
+    иначе EXE получает свой путь как первый аргумент и завершается без
+    результата (окно «Команда службы не вернула результат»).
+    """
+    program, prefix = _command_parts()
+    parameter_list = [
+        *prefix, "--elevated-run", str(output_file),
+        f"--state={STATE_FILE}", *arguments,
+    ]
+    return program, subprocess.list2cmdline(parameter_list)
 
 
 def _run_script_elevated(arguments: tuple[str, ...]) -> dict:
@@ -256,9 +374,7 @@ def _run_script_elevated(arguments: tuple[str, ...]) -> dict:
 
     output_file = (Path(tempfile.gettempdir())
                    / f"cmdb_service_{os.getpid()}_{uuid.uuid4().hex}.json")
-    parameters = subprocess.list2cmdline(
-        [*_command_prefix(), "--elevated-run", str(output_file), *arguments]
-    )
+    program, parameters = _elevated_command(arguments, output_file)
     shell32 = ctypes.WinDLL("shell32", use_last_error=True)
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
     shell32.ShellExecuteExW.argtypes = [ctypes.POINTER(ShellExecuteInfoW)]
@@ -271,7 +387,7 @@ def _run_script_elevated(arguments: tuple[str, ...]) -> dict:
     info.cbSize = ctypes.sizeof(ShellExecuteInfoW)
     info.fMask = 0x00000040  # SEE_MASK_NOCLOSEPROCESS
     info.lpVerb = "runas"
-    info.lpFile = sys.executable
+    info.lpFile = program
     info.lpParameters = parameters
     info.lpDirectory = str(ROOT)
     info.nShow = 0  # SW_HIDE
@@ -284,16 +400,24 @@ def _run_script_elevated(arguments: tuple[str, ...]) -> dict:
         return {"ok": False,
                 "message": f"Не удалось запросить права администратора "
                            f"для службы (код {error})."}
+    wait_result = 0
     try:
-        kernel32.WaitForSingleObject(info.hProcess, 60000)
+        wait_result = kernel32.WaitForSingleObject(info.hProcess, 120000)
     finally:
         if info.hProcess:
             kernel32.CloseHandle(info.hProcess)
     try:
         data = json.loads(output_file.read_text(encoding="utf-8"))
     except Exception:  # noqa: BLE001 - дочерний процесс мог не создать файл
-        data = {"returncode": 1,
-                "output": "Команда службы не вернула результат."}
+        if wait_result == 0x102:  # WAIT_TIMEOUT
+            reason = ("Команда службы не завершилась за 120 секунд. "
+                      "Подтвердите запрос прав администратора и повторите.")
+        else:
+            reason = ("Команда службы не вернула результат. "
+                      "Причина — в logs\\web_service.log.")
+        write_service_log("Ошибка служебной команды "
+                          + " ".join(arguments) + ": " + reason)
+        data = {"returncode": 1, "output": reason}
     finally:
         try:
             output_file.unlink()
@@ -310,7 +434,7 @@ def _run_script(*arguments: str) -> dict:
         return _run_script_elevated(arguments)
     try:
         answer = subprocess.run(
-            [*_command_prefix(), *arguments],
+            [*_command_prefix(), *arguments, f"--state={STATE_FILE}"],
             cwd=str(ROOT), capture_output=True, text=True, timeout=30,
         )
     except Exception as exc:  # noqa: BLE001 - показываем причину
@@ -421,19 +545,32 @@ def _native_start() -> dict:
                 except pywintypes.error as exc:
                     # 1056 — служба уже запущена.
                     if getattr(exc, "winerror", None) != 1056:
-                        raise
+                        tail = _service_log_tail()
+                        detail = f"\nЖурнал службы:\n{tail}" if tail else ""
+                        return {
+                            "ok": False,
+                            "message": f"Не удалось запустить службу "
+                                       f"{SERVICE_NAME}: {exc}.{detail}",
+                        }
                 deadline = time.time() + 20
                 while time.time() < deadline:
                     current = int(win32service.QueryServiceStatus(handle)[1])
                     if current == win32service.SERVICE_RUNNING:
                         break
                     time.sleep(0.3)
+            if current == win32service.SERVICE_RUNNING:
+                # Служба могла сообщить о работе и сразу остановиться из-за
+                # ошибки запуска — проверяем, что она действительно работает.
+                time.sleep(1.0)
+                current = int(win32service.QueryServiceStatus(handle)[1])
             if current != win32service.SERVICE_RUNNING:
+                tail = _service_log_tail()
+                detail = f"\nЖурнал службы:\n{tail}" if tail else ""
                 return {
                     "ok": False,
                     "message": f"Служба {SERVICE_NAME} не запустилась за 20 с "
                                f"({_status_text(current)}). "
-                               "Проверьте logs\\web_service.log.",
+                               f"Причина — в logs\\web_service.log.{detail}",
                 }
         finally:
             win32service.CloseServiceHandle(handle)
@@ -554,7 +691,17 @@ def _native_remove() -> dict:
 
 def _run_elevated_action(arguments: list[str]) -> tuple[int, str]:
     """Выполняет команду службы в процессе с правами администратора."""
-    actions = [str(item).lower() for item in arguments]
+    state_path: Path | None = None
+    actions: list[str] = []
+    for item in arguments:
+        text = str(item)
+        if text.startswith("--state="):
+            state_path = Path(text[len("--state="):])
+        else:
+            actions.append(text.lower())
+    # Настройки из профиля пользователя кладём рядом с EXE: служба
+    # работает под LocalSystem и прочитает их оттуда.
+    _sync_host_state(state_path)
     if "install" in actions:
         result = _native_install()
     elif "start" in actions:
@@ -565,7 +712,12 @@ def _run_elevated_action(arguments: list[str]) -> tuple[int, str]:
         result = _native_remove()
     else:
         result = {"ok": False,
-                  "message": "Неизвестная команда службы: " + " ".join(arguments)}
+                  "message": "Неизвестная команда службы: " + " ".join(actions)}
+    if not result.get("ok"):
+        write_service_log(
+            "Ошибка служебной команды " + (" ".join(actions) or "?")
+            + ": " + str(result.get("message") or "")
+        )
     return (0 if result.get("ok") else 1), str(result.get("message") or "")
 
 
@@ -576,7 +728,11 @@ def install_service(host: str, port: int, cert: str = "",
     if not check.get("ok"):
         return {"ok": False,
                 "message": check["message"] + "\n" + check.get("hint", "")}
-    save_service_settings(host, port, cert, key)
+    try:
+        save_service_settings(host, port, cert, key)
+    except OSError as exc:
+        return {"ok": False,
+                "message": f"Не удалось сохранить настройки службы: {exc}"}
     result = _run_script("install")
     if result.get("ok"):
         status = service_status()
@@ -652,23 +808,12 @@ try:  # pywin32 нужен только для работы самой служ�
         @staticmethod
         def _write_log(message: str) -> None:
             """Служебный журнал самой службы: помогает найти причину отказа."""
-            try:
-                LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
-                with LOG_FILE.open("a", encoding="utf-8") as log:
-                    from datetime import datetime
-
-                    log.write(f"{datetime.now().isoformat(timespec='seconds')} "
-                              f"{message}\n")
-            except OSError:
-                pass
+            write_service_log(message)
 
         @staticmethod
-        def _child_environment() -> dict:
-            """Окружение веб-сервера: журнал всегда в UTF-8."""
-            env = dict(os.environ)
-            env["PYTHONIOENCODING"] = "utf-8"
-            env["PYTHONUTF8"] = "1"
-            return env
+        def _child_environment(state: dict | None = None) -> dict:
+            """Окружение веб-сервера: UTF-8 и профиль пользователя."""
+            return service_child_environment(state)
 
         def SvcDoRun(self):
             servicemanager.LogMsg(
@@ -682,21 +827,27 @@ try:  # pywin32 нужен только для работы самой служ�
             self.ReportServiceStatus(win32service.SERVICE_RUNNING)
             self._write_log("Служба запущена")
             try:
-                if not STATE_FILE.exists():
+                state_path = STATE_FILE
+                if not state_path.exists():
+                    state_path = HOST_STATE_FILE
+                if not state_path.exists():
                     raise FileNotFoundError(
-                        f"Нет файла настроек службы: {STATE_FILE}"
+                        f"Нет файла настроек службы: {HOST_STATE_FILE}. "
+                        "Откройте программу, окно «Веб-сервер» и нажмите "
+                        "«Установить службу» или «Запустить службу»."
                     )
-                data = json.loads(STATE_FILE.read_text(encoding="utf-8"))
+                data = json.loads(state_path.read_text(encoding="utf-8"))
                 command = list(data["command"])
                 cwd = str(data.get("cwd") or ROOT)
                 log_path = Path(data.get("log") or LOG_FILE)
                 log_path.parent.mkdir(parents=True, exist_ok=True)
+                self._write_log(f"Файл настроек службы: {state_path}")
                 self._write_log(f"Запуск веб-сервера: {command} (cwd={cwd})")
                 with log_path.open("a", encoding="utf-8") as log:
                     self.process = subprocess.Popen(
                         command, cwd=cwd, stdout=log, stderr=subprocess.STDOUT,
                         creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
-                        env=self._child_environment(),
+                        env=self._child_environment(data),
                     )
                     self._write_log(
                         f"Процесс веб-сервера запущен, PID {self.process.pid}"
@@ -706,12 +857,14 @@ try:  # pywin32 нужен только для работы самой служ�
                     ) != win32event.WAIT_OBJECT_0:
                         if self.process.poll() is not None:
                             self._write_log(
-                                "Процесс веб-сервера завершился с кодом "
-                                f"{self.process.returncode}"
+                                "Ошибка запуска службы: веб-сервер завершился "
+                                f"с кодом {self.process.returncode}. "
+                                f"Причина — в {log_path}."
                             )
                             break
             except Exception as exc:
-                self._write_log(f"Ошибка запуска службы: {exc}")
+                self._write_log(f"Ошибка запуска службы: {exc!r}")
+                self._write_log(traceback.format_exc())
                 servicemanager.LogErrorMsg(f"CMDB web service: {exc}")
             finally:
                 self._stop_child()
@@ -733,6 +886,7 @@ def cli(argv: list[str] | None = None) -> int:
         elevated_args = arguments[2:]
         if CmdbWebService is None:
             code, text = 2, "Не установлен pywin32: python -m pip install pywin32"
+            write_service_log("Ошибка служебной команды: " + text)
         else:
             code, text = _run_elevated_action(elevated_args)
         try:
@@ -745,12 +899,19 @@ def cli(argv: list[str] | None = None) -> int:
             pass
         return code
     if CmdbWebService is None:
-        print("Не установлен pywin32: python -m pip install pywin32",
-              file=sys.stderr)
+        text = "Не установлен pywin32: python -m pip install pywin32"
+        write_service_log("Ошибка служебной команды: " + text)
+        try:
+            print(text, file=sys.stderr)
+        except Exception:  # noqa: BLE001 - в окне без консоли stderr нет
+            pass
         return 2
     code, text = _run_elevated_action(arguments)
     if text:
-        print(text)
+        try:
+            print(text)
+        except Exception:  # noqa: BLE001 - в окне без консоли stdout нет
+            pass
     return code
 
 
@@ -760,17 +921,20 @@ def run_service_host() -> int:
     CMDB.exe сам сообщает диспетчеру служб о запуске и остановке. Рабочий
     Python и установленный pywin32 на компьютере не нужны: всё внутри EXE.
     """
+    write_service_log("Запуск службы: режим --service-run")
     if CmdbWebService is None:
+        write_service_log(
+            "Ошибка запуска службы: не удалось загрузить pywin32 "
+            "(win32service). Установите pywin32 или переустановите CMDB.exe."
+        )
         return 2
     try:
         servicemanager.Initialize()
         servicemanager.PrepareToHostSingle(CmdbWebService)
         servicemanager.StartServiceCtrlDispatcher()
     except Exception as exc:  # noqa: BLE001 - причина важна в журнале
-        try:
-            CmdbWebService._write_log(f"Ошибка запуска службы: {exc}")
-        except Exception:  # noqa: BLE001
-            pass
+        write_service_log(f"Ошибка запуска службы: {exc!r}")
+        write_service_log(traceback.format_exc())
         return 1
     return 0
 
@@ -783,5 +947,5 @@ __all__ = [
     "SERVICE_NAME", "SERVICE_DISPLAY_NAME", "component_status",
     "service_status", "install_service", "start_service", "stop_service",
     "remove_service", "save_service_settings", "CmdbWebService", "cli",
-    "run_service_host",
+    "run_service_host", "write_service_log", "service_child_environment",
 ]
