@@ -17,12 +17,14 @@ from __future__ import annotations
 ROLE_ADMIN = "admin"
 ROLE_EDITOR = "editor"
 ROLE_VIEWER = "viewer"
+ROLE_REQUESTER = "requester"
 
 #: Пары (значение, подпись) для выпадающего списка.
 ROLES: tuple[tuple[str, str], ...] = (
     (ROLE_ADMIN, "Администратор — все действия"),
     (ROLE_EDITOR, "Редактор — записи и связи"),
     (ROLE_VIEWER, "Просмотр — только чтение"),
+    (ROLE_REQUESTER, "Заявитель — портал самообслуживания"),
 )
 
 ROLE_LABELS = dict(ROLES)
@@ -39,6 +41,11 @@ def can_edit(role: str) -> bool:
     return normalize_role(role) in (ROLE_ADMIN, ROLE_EDITOR)
 
 
+def is_requester(role: str) -> bool:
+    """Роль заявителя: доступ только к порталу самообслуживания."""
+    return normalize_role(role) == ROLE_REQUESTER
+
+
 def can_admin(role: str) -> bool:
     """Можно ли менять настройки и справочники."""
     return normalize_role(role) == ROLE_ADMIN
@@ -50,7 +57,9 @@ __all__ = [
     "ROLE_ADMIN",
     "ROLE_EDITOR",
     "ROLE_VIEWER",
+    "ROLE_REQUESTER",
     "can_admin",
     "can_edit",
+    "is_requester",
     "normalize_role",
 ]

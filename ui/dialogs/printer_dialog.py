@@ -25,6 +25,7 @@ class PrinterDialog(EntityDialog):
         layout.addStretch(1)
         # Ставим перед подсказками и кнопками «Сохранить».
         self.main_layout.insertWidget(1, row)
+        self.fit_to_content()
 
     def _open_cartridges(self) -> None:
         from ui.dialogs.printer_cartridges_dialog import PrinterCartridgesDialog

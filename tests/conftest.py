@@ -30,6 +30,19 @@ def _no_real_antivirus(monkeypatch):
     monkeypatch.setattr(antivirus, "find_scanner", lambda: None)
 
 
+@pytest.fixture(autouse=True)
+def _reset_portal_enabled():
+    """Глобальная настройка портала по умолчанию включена для тестов."""
+    try:
+        from utils.config import load_config
+
+        cfg = load_config()
+        cfg.set("portal", "enabled", True)
+        cfg.save()
+    except Exception:  # noqa: BLE001
+        pass
+
+
 @pytest.fixture()
 def database(tmp_path):
     """Новая БД в временном каталоге со полной схемой."""
@@ -78,4 +91,7 @@ def qapp():
         pytest.skip("Qt недоступен: нет графического сеанса (QApplication не стартует)")
 
     application = QApplication.instance() or QApplication([])
+    from ui.design.dialogs import install_dialog_filter
+
+    install_dialog_filter(application)
     yield application

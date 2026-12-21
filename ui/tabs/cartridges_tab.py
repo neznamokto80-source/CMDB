@@ -28,6 +28,12 @@ from PyQt5.QtWidgets import (
 )
 
 from ui.design.widgets import Card, EmptyState, PageHeader, make_button
+from ui.dialogs.changes_dialog import (
+    ReviewField,
+    diff_fields,
+    review_changes,
+    snapshot,
+)
 from ui.tablefit import fit_columns
 from ui.widgets.search_widget import SearchLineEdit
 from utils.errors import CmdbError
@@ -47,14 +53,24 @@ class CartridgeDialog(QDialog):
         self.setWindowTitle(
             f"Изменение картриджа: {item['model']}" if item else "Новый картридж"
         )
-        self.setMinimumWidth(480)
+        # Окно по содержимому: форма и список привязанных принтеров видны
+        # целиком, новая строка не прячется в маленьком окне.
+        self.setMinimumSize(560, 480)
+        self.resize(660, 580)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(16, 16, 16, 16)
         layout.setSpacing(10)
 
         form = QFormLayout()
+        form.setContentsMargins(0, 0, 0, 0)
+        form.setHorizontalSpacing(10)
+        form.setVerticalSpacing(8)
+        form.setRowWrapPolicy(QFormLayout.DontWrapRows)
+        form.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)
+        form.setLabelAlignment(Qt.AlignLeft | Qt.AlignVCenter)
         self.model_edit = QLineEdit(self)
         self.model_edit.setPlaceholderText("Например: HP 106A")
+        self.model_edit.setMinimumWidth(300)
         self.comment_edit = QLineEdit(self)
         self.comment_edit.setPlaceholderText("Свободный текст")
         if item is not None:
@@ -66,6 +82,7 @@ class CartridgeDialog(QDialog):
 
         printer_title = QLabel("Принтеры из справочника, к которым подходит картридж")
         printer_title.setObjectName("hint")
+        printer_title.setWordWrap(True)
         layout.addWidget(printer_title)
 
         pick_row = QHBoxLayout()
@@ -84,8 +101,12 @@ class CartridgeDialog(QDialog):
         self.printers_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.printers_table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.printers_table.setSelectionMode(QAbstractItemView.SingleSelection)
+        self.printers_table.setAlternatingRowColors(True)
+        self.printers_table.setWordWrap(True)
         self.printers_table.verticalHeader().setVisible(False)
         self.printers_table.horizontalHeader().setStretchLastSection(True)
+        self.printers_table.horizontalHeader().setMinimumSectionSize(120)
+        self.printers_table.setMinimumHeight(220)
         layout.addWidget(self.printers_table, 1)
 
         detach_row = QHBoxLayout()
@@ -110,15 +131,38 @@ class CartridgeDialog(QDialog):
                     self.selected_printers.append(number)
             self._refresh_printers()
 
-        buttons = QDialogButtonBox(
-            QDialogButtonBox.Ok | QDialogButtonBox.Cancel, self
+        self._initial_values = snapshot(self._review_fields())
+
+        buttons = QHBoxLayout()
+        buttons.addStretch(1)
+        cancel_button = make_button("Отмена", "ghost", parent=self)
+        cancel_button.clicked.connect(self.reject)
+        save_button = make_button("Проверить", "primary", parent=self)
+        save_button.clicked.connect(self.review)
+        buttons.addWidget(cancel_button)
+        buttons.addWidget(save_button)
+        layout.addLayout(buttons)
+
+    def _printers_text(self) -> str:
+        """Привязанные принтеры одной строкой."""
+        return ", ".join(
+            self.printer_labels.get(number, number)
+            for number in self.selected_printers
         )
-        buttons.button(QDialogButtonBox.Ok).setText("Сохранить")
-        buttons.button(QDialogButtonBox.Ok).setObjectName("primary")
-        buttons.button(QDialogButtonBox.Cancel).setText("Отмена")
-        buttons.accepted.connect(self.accept)
-        buttons.rejected.connect(self.reject)
-        layout.addWidget(buttons)
+
+    def _review_fields(self) -> list[ReviewField]:
+        """Поля картриджа для окна изменений."""
+        return [
+            ReviewField("model", "Модель картриджа", widget=self.model_edit),
+            ReviewField("comment", "Комментарий", widget=self.comment_edit),
+            ReviewField("printers", "Принтеры", getter=self._printers_text),
+        ]
+
+    def review(self) -> None:
+        """Показывает изменения и сохраняет после подтверждения."""
+        changes = diff_fields(self._review_fields(), self._initial_values)
+        if review_changes(self, changes):
+            self.accept()
 
     def _load_printers(self) -> None:
         """Заполняет выпадающий список принтеров из справочника принтеров."""
@@ -148,7 +192,21 @@ class CartridgeDialog(QDialog):
             )
             cell.setData(Qt.UserRole, number)
             self.printers_table.setItem(row, 0, cell)
+        self.printers_table.resizeRowsToContents()
         fit_columns(self.printers_table)
+
+    def _select_printer_row(self, row: int) -> None:
+        """Выделяет строку принтера и прокручивает к ней таблицу."""
+        if not self.selected_printers:
+            self.printers_table.clearSelection()
+            return
+        row = max(0, min(row, self.printers_table.rowCount() - 1))
+        self.printers_table.selectRow(row)
+        cell = self.printers_table.item(row, 0)
+        if cell is not None:
+            self.printers_table.scrollToItem(
+                cell, QAbstractItemView.PositionAtCenter
+            )
 
     def _attach_printer(self) -> None:
         number = str(self.printer_combo.currentData() or "").strip()
@@ -162,6 +220,8 @@ class CartridgeDialog(QDialog):
             return
         self.selected_printers.append(number)
         self._refresh_printers()
+        # Только что привязанный принтер сразу виден и выделен.
+        self._select_printer_row(len(self.selected_printers) - 1)
         self.printer_combo.setCurrentIndex(0)
 
     def _detach_printer(self) -> None:
@@ -171,12 +231,14 @@ class CartridgeDialog(QDialog):
                 self, "Картриджи", "Выберите принтер в списке."
             )
             return
-        cell = self.printers_table.item(rows[0].row(), 0)
+        removed_row = rows[0].row()
+        cell = self.printers_table.item(removed_row, 0)
         number = str(cell.data(Qt.UserRole) or "") if cell is not None else ""
         self.selected_printers = [
             value for value in self.selected_printers if value != number
         ]
         self._refresh_printers()
+        self._select_printer_row(min(removed_row, len(self.selected_printers) - 1))
 
     def accept(self) -> None:  # noqa: D401 - имя из Qt
         model = self.model_edit.text().strip()
@@ -260,10 +322,8 @@ class CartridgesTab(QWidget):
         self.edit_button.clicked.connect(self.open_edit)
         self.delete_button = make_button("Удалить", "danger", parent=self)
         self.delete_button.clicked.connect(self.open_delete)
-        refresh = make_button("Обновить", "secondary", parent=self)
-        refresh.clicked.connect(self.refresh)
         for button in (
-            self.add_button, self.edit_button, self.delete_button, refresh
+            self.add_button, self.edit_button, self.delete_button
         ):
             actions.addWidget(button)
         actions.addStretch(1)
@@ -281,8 +341,17 @@ class CartridgesTab(QWidget):
         self.table.setSelectionMode(QAbstractItemView.SingleSelection)
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.table.verticalHeader().setVisible(False)
-        self.table.horizontalHeader().setStretchLastSection(True)
-        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.Interactive)
+        self.table.setWordWrap(True)
+        self.table.setAlternatingRowColors(True)
+        header = self.table.horizontalHeader()
+        header.setStretchLastSection(False)
+        header.setMinimumSectionSize(90)
+        header.setSectionResizeMode(0, QHeaderView.Interactive)
+        header.setSectionResizeMode(1, QHeaderView.Interactive)
+        header.setSectionResizeMode(2, QHeaderView.ResizeToContents)
+        header.setSectionResizeMode(3, QHeaderView.Stretch)
+        self.table.setColumnWidth(0, 200)
+        self.table.setColumnWidth(1, 280)
         self.table.doubleClicked.connect(lambda _index: self.open_edit())
         table_layout.addWidget(self.table, 1)
 
@@ -332,7 +401,6 @@ class CartridgesTab(QWidget):
                 self.table.setItem(row, column, cell)
         if self.items:
             self.table.resizeRowsToContents()
-        fit_columns(self.table)
         self.hint.setText(
             f"Найдено картриджей: {len(self.items)}."
             if query else f"Картриджей в справочнике: {len(self.items)}."
@@ -367,10 +435,56 @@ class CartridgesTab(QWidget):
             )
         return item
 
+    def _select_cartridge(self, model: str = "",
+                          cartridge_id: int | None = None) -> bool:
+        """Выделяет картридж в таблице и прокручивает к нему список."""
+        self.table.clearSelection()
+        for row, item in enumerate(self.items):
+            if cartridge_id is not None:
+                match = int(item.get("cartridge_id") or 0) == int(cartridge_id)
+            else:
+                match = (
+                    str(item.get("model") or "").strip().casefold()
+                    == str(model or "").strip().casefold()
+                )
+            if not match:
+                continue
+            self.table.selectRow(row)
+            cell = self.table.item(row, 0)
+            if cell is not None:
+                self.table.scrollToItem(cell, QAbstractItemView.PositionAtCenter)
+            return True
+        return False
+
+    def select_cartridge(self, model: str = "",
+                         cartridge_id: int | None = None) -> bool:
+        """Публичный выбор картриджа: при необходимости сбрасывает поиск."""
+        if self._select_cartridge(model, cartridge_id):
+            return True
+        if self.search.text().strip():
+            self.search.blockSignals(True)
+            self.search.setText("")
+            self.search.blockSignals(False)
+            self.refresh()
+            return self._select_cartridge(model, cartridge_id)
+        return False
+
     def open_create(self) -> None:
         """Добавляет модель картриджа."""
-        if CartridgeDialog(self.services, None, self).exec_() == QDialog.Accepted:
+        known = {int(item.get("cartridge_id") or 0) for item in self.items}
+        dialog = CartridgeDialog(self.services, None, self)
+        if dialog.exec_() == QDialog.Accepted:
+            model = dialog.model_edit.text().strip()
             self.refresh()
+            added = [
+                item for item in self.items
+                if int(item.get("cartridge_id") or 0) not in known
+            ]
+            if added:
+                target = max(added, key=lambda row: int(row.get("cartridge_id") or 0))
+                self.select_cartridge(cartridge_id=int(target.get("cartridge_id") or 0))
+            else:
+                self.select_cartridge(model=model)
             self.recordsChanged.emit()
 
     def open_edit(self) -> None:
@@ -378,8 +492,12 @@ class CartridgesTab(QWidget):
         item = self._require_item()
         if item is None:
             return
-        if CartridgeDialog(self.services, item, self).exec_() == QDialog.Accepted:
+        cartridge_id = int(item.get("cartridge_id") or 0)
+        dialog = CartridgeDialog(self.services, item, self)
+        if dialog.exec_() == QDialog.Accepted:
             self.refresh()
+            self.select_cartridge(model=dialog.model_edit.text().strip(),
+                                  cartridge_id=cartridge_id)
             self.recordsChanged.emit()
 
     def open_delete(self) -> None:

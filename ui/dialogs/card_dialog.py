@@ -19,6 +19,7 @@ from PyQt5.QtGui import QDesktopServices
 from PyQt5.QtWidgets import (
     QAbstractItemView,
     QDialog,
+    QMenu,
     QHBoxLayout,
     QLabel,
     QMessageBox,
@@ -34,10 +35,15 @@ from ui.dialogs.assignment_dialog import AssignmentDialog
 from ui.dialogs.attachments_dialog import AttachmentsDialog
 from ui.dialogs.link_dialog import LinkDialog
 from ui.dialogs.maintenance_dialog import MaintenanceDialog
+from ui.dialogs.ticket_dialog import TicketDialog
 from ui.dialogs.transfer_dialog import TransferDialog
 from ui.design.theme import repolish
 from ui.widgets.tabs import ProjectTabWidget
-from utils.documents import build_record_document, write_document
+from utils.documents import (
+    build_record_document,
+    create_act_document,
+    write_document,
+)
 from utils.errors import CmdbError
 from utils.fields import ENTITY_LABELS, FIELDS
 from utils.timeutil import to_local_text
@@ -178,6 +184,49 @@ class CardDialog(QDialog):
             self.maintenance_layout.setSpacing(8)
             self.tabs.addTab(self.maintenance_page, "Обслуживание")
 
+            # Граф связей КЕ: входящие и исходящие связи.
+            self.relations_page = QWidget(self)
+            rel_layout = QVBoxLayout(self.relations_page)
+            rel_layout.setContentsMargins(0, 8, 0, 0)
+            self.relations_view = _table(
+                ("Направление", "Связь", "Устройство", "Инв. №", "Комментарий"),
+                self,
+            )
+            self.relations_view.doubleClicked.connect(
+                lambda _index: self._open_related_device()
+            )
+            rel_layout.addWidget(self.relations_view, 1)
+            rel_buttons = QHBoxLayout()
+            self.add_relation_button = QPushButton("Добавить связь")
+            self.add_relation_button.clicked.connect(self._add_relation)
+            self.close_relation_button = QPushButton("Закрыть связь")
+            self.close_relation_button.clicked.connect(self._close_relation)
+            rel_buttons.addWidget(self.add_relation_button)
+            rel_buttons.addWidget(self.close_relation_button)
+            rel_buttons.addStretch(1)
+            rel_layout.addLayout(rel_buttons)
+            self.tabs.addTab(self.relations_page, "Связанные КЕ")
+
+            # Обращения и изменения по этому устройству.
+            self.tickets_page = QWidget(self)
+            tickets_layout = QVBoxLayout(self.tickets_page)
+            tickets_layout.setContentsMargins(0, 8, 0, 0)
+            self.tickets_view = _table(
+                ("Номер", "Тип", "Название", "Статус", "Приоритет", "SLA до"),
+                self,
+            )
+            self.tickets_view.doubleClicked.connect(
+                lambda _index: self._open_ticket()
+            )
+            tickets_layout.addWidget(self.tickets_view, 1)
+            ticket_buttons = QHBoxLayout()
+            open_ticket_button = QPushButton("Открыть тикет")
+            open_ticket_button.clicked.connect(self._open_ticket)
+            ticket_buttons.addWidget(open_ticket_button)
+            ticket_buttons.addStretch(1)
+            tickets_layout.addLayout(ticket_buttons)
+            self.tabs.addTab(self.tickets_page, "Обращения и изменения")
+
         self.tabs.addTab(history_page, "История")
         root.addWidget(self.tabs, 1)
 
@@ -185,15 +234,20 @@ class CardDialog(QDialog):
         self.edit_button = QPushButton("Изменить")
         self.edit_button.setObjectName("primary")
         self.edit_button.clicked.connect(self._edit)
-        self.refresh_button = QPushButton("Обновить")
-        self.refresh_button.setObjectName("secondary")
-        self.refresh_button.clicked.connect(self.reload)
         self.document_button = QPushButton("Документ")
         self.document_button.setObjectName("secondary")
         self.document_button.setToolTip(
             "Акт приёма-передачи, лист рабочего места или паспорт техники"
         )
-        self.document_button.clicked.connect(self._print_document)
+        self.document_menu = QMenu(self.document_button)
+        passport_action = self.document_menu.addAction("Карточка устройства")
+        passport_action.triggered.connect(self._print_document)
+        if self.equipment_type:
+            issue_action = self.document_menu.addAction("Акт выдачи")
+            issue_action.triggered.connect(lambda: self._print_act("issue"))
+            return_action = self.document_menu.addAction("Акт возврата")
+            return_action.triggered.connect(lambda: self._print_act("return"))
+        self.document_button.setMenu(self.document_menu)
         self.transfer_button = QPushButton("Передать дела")
         self.transfer_button.setObjectName("secondary")
         self.transfer_button.setToolTip("Вернуть технику или передать её другому сотруднику")
@@ -223,7 +277,6 @@ class CardDialog(QDialog):
         buttons.addWidget(self.document_button)
         buttons.addWidget(self.attachments_button)
         buttons.addWidget(self.transfer_button)
-        buttons.addWidget(self.refresh_button)
         buttons.addStretch(1)
         buttons.addWidget(close_button)
         root.addLayout(buttons)
@@ -260,6 +313,9 @@ class CardDialog(QDialog):
         self._fill_place_tab(current)
         if self.maintenance_layout is not None:
             self._fill_maintenance()
+        if self.equipment_type:
+            self._fill_relations()
+            self._fill_tickets()
         self._fill_history()
         return True
 
@@ -285,6 +341,27 @@ class CardDialog(QDialog):
             to_local_text(str(current.get("valid_to", "") or "")) or "по настоящее время",
         ))
         rows.append(("Автор версии", str(current.get("created_by") or "—")))
+
+        if self.equipment_type:
+            device_id = current.get("device_id")
+            issue = (
+                self.services.acts.last_act(int(device_id), "issue")
+                if device_id is not None else None
+            )
+            ret = (
+                self.services.acts.last_act(int(device_id), "return")
+                if device_id is not None else None
+            )
+            issue_text = (
+                f"{issue['act_no']} от {issue['act_date']}"
+                if issue else "—"
+            )
+            return_text = (
+                f"{ret['act_no']} от {ret['act_date']}"
+                if ret else "—"
+            )
+            rows.append(("Последний акт выдачи", issue_text))
+            rows.append(("Последний акт возврата", return_text))
 
         self.details_view.setRowCount(len(rows))
         for row, (caption, value) in enumerate(rows):
@@ -491,6 +568,126 @@ class CardDialog(QDialog):
     # ------------------------------------------------------------------ #
     #  История
     # ------------------------------------------------------------------ #
+    def _fill_relations(self) -> None:
+        """Заполняет вкладку «Связанные КЕ» входящими и исходящими связями."""
+        if not hasattr(self, "relations_view"):
+            return
+        try:
+            items = self.services.ci_relationships.list_for_device(self.key)
+        except CmdbError:
+            items = []
+        self.relation_items = items
+        self.relations_view.setRowCount(len(items))
+        for row, item in enumerate(items):
+            values = [
+                "Исходящая" if item.get("direction") == "outgoing" else "Входящая",
+                item.get("link_label") or "",
+                item.get("linked_name") or "",
+                item.get("linked_inventory_no") or "",
+                item.get("comment") or "",
+            ]
+            for col, value in enumerate(values):
+                self.relations_view.setItem(row, col, QTableWidgetItem(str(value)))
+        editable = bool(getattr(self.services, "can_edit", True))
+        self.add_relation_button.setEnabled(editable)
+        self.close_relation_button.setEnabled(editable and bool(items))
+
+    def _fill_tickets(self) -> None:
+        """Заполняет вкладку «Обращения и изменения» по устройству."""
+        if not hasattr(self, "tickets_view"):
+            return
+        try:
+            items = self.services.itsm.tickets_for_device(self.key)
+        except CmdbError:
+            items = []
+        from services.itsm_service import PRIORITY_LABELS, STATUS_LABELS, TICKET_TYPES
+        self.ticket_items = items
+        self.tickets_view.setRowCount(len(items))
+        for row, item in enumerate(items):
+            values = [
+                item.get("ticket_number") or "",
+                TICKET_TYPES.get(str(item.get("ticket_type")), ("", "", ""))[0],
+                item.get("title") or "",
+                STATUS_LABELS.get(str(item.get("status")),
+                                  str(item.get("status") or "")),
+                PRIORITY_LABELS.get(str(item.get("priority")),
+                                    str(item.get("priority") or "")),
+                to_local_text(item.get("sla_due_at") or ""),
+            ]
+            for col, value in enumerate(values):
+                self.tickets_view.setItem(row, col, QTableWidgetItem(str(value)))
+
+    def _open_related_device(self) -> None:
+        """Двойной клик по связи: переход в карточку связанного устройства."""
+        row = self.relations_view.currentRow()
+        if row < 0 or row >= len(getattr(self, "relation_items", [])):
+            return
+        item = self.relation_items[row]
+        inventory = str(item.get("linked_inventory_no") or "").strip()
+        device_type = str(item.get("child_device_type") or "") \
+            if item.get("direction") == "outgoing" else \
+            str(item.get("parent_device_type") or "")
+        entity = {
+            "pc": "computers", "laptop": "laptops", "printer": "printers",
+            "monitor": "monitors", "phone": "phones",
+        }.get(device_type)
+        if not inventory or not entity:
+            return
+        CardDialog(self.services, entity, inventory, self).exec_()
+        self._fill_relations()
+
+    def _add_relation(self) -> None:
+        """Добавляет связь с проверкой цикла на стороне сервиса."""
+        from PyQt5.QtWidgets import QInputDialog
+        types = self.services.ci_relationships.relation_types()
+        if not types:
+            return
+        labels = [f"{item['name']} ({item['code']})" for item in types]
+        choice, ok = QInputDialog.getItem(
+            self, "Добавить связь", "Тип связи:", labels, 0, False
+        )
+        if not ok:
+            return
+        relation_type = str(types[labels.index(choice)]["code"])
+        target, ok = QInputDialog.getText(
+            self, "Добавить связь",
+            "Инвентарный номер связанного устройства:",
+        )
+        if not ok or not str(target).strip():
+            return
+        try:
+            self.services.ci_relationships.add(
+                self.key, str(target).strip(), relation_type
+            )
+        except CmdbError as exc:
+            QMessageBox.warning(self, "Связанные КЕ", str(exc))
+            return
+        self._fill_relations()
+
+    def _close_relation(self) -> None:
+        """Закрывает выбранную активную связь."""
+        row = self.relations_view.currentRow()
+        if row < 0 or row >= len(getattr(self, "relation_items", [])):
+            return
+        item = self.relation_items[row]
+        try:
+            self.services.ci_relationships.close(int(item["relation_id"]))
+        except CmdbError as exc:
+            QMessageBox.warning(self, "Связанные КЕ", str(exc))
+            return
+        self._fill_relations()
+
+    def _open_ticket(self) -> None:
+        """Открывает карточку выбранного обращения или изменения."""
+        row = self.tickets_view.currentRow()
+        items = getattr(self, "ticket_items", [])
+        if row < 0 or row >= len(items):
+            return
+        number = str(items[row].get("ticket_number") or "")
+        if number:
+            TicketDialog(self.services, number, self).exec_()
+            self._fill_tickets()
+
     def _fill_history(self) -> None:
         versions = self.service.get_history(self.key)
         self.versions_view.setRowCount(len(versions))
@@ -808,6 +1005,24 @@ class CardDialog(QDialog):
         except (OSError, ValueError, CmdbError) as exc:
             QMessageBox.warning(self, "Документ", f"Не удалось подготовить документ:\n{exc}")
             return
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
+
+    def _print_act(self, act_type: str) -> None:
+        """Формирует акт приёма-передачи и открывает его в браузере."""
+        folder = self._document_folder()
+        if folder is None:
+            QMessageBox.warning(self, "Акт", "Каталог выгрузки не задан.")
+            return
+        try:
+            path = create_act_document(
+                self.services, self.entity, self.key, act_type, folder
+            )
+        except (OSError, ValueError, RuntimeError, Exception) as exc:
+            QMessageBox.warning(
+                self, "Акт", f"Не удалось подготовить акт:\n{exc}"
+            )
+            return
+        self.reload()
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
 
     def _detach_placement(self) -> None:

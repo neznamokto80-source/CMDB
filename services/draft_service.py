@@ -12,7 +12,7 @@ from db.connection import Database
 
 #: Вид техники → (сущность, подпись раздела).
 DEVICE_DRAFTS = {
-    "pc": ("computers", "Компьютеры"),
+    "pc": ("computers", "ПК"),
     "laptop": ("laptops", "Ноутбуки"),
     "printer": ("printers", "Принтеры"),
     "monitor": ("monitors", "Мониторы"),
@@ -38,7 +38,7 @@ class DraftService:
         )
         for row in rows:
             entity, section = DEVICE_DRAFTS.get(
-                str(row["device_type"] or ""), ("computers", "Компьютеры")
+                str(row["device_type"] or ""), ("computers", "ПК")
             )
             items.append({
                 "entity": entity,

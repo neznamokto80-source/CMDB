@@ -185,19 +185,24 @@ class FilterPanel(QGroupBox):
 
         body.addLayout(grid)
 
-        bottom = QHBoxLayout()
+        self.bottom = QHBoxLayout()
         self.hint = QLabel(
             "Выберите значение в одном поле — остальные поля покажут подходящие."
         )
         self.hint.setObjectName("hint")
-        bottom.addWidget(self.hint, 1)
+        self.bottom.addWidget(self.hint, 1)
         self.reset_button = QPushButton("Сбросить")
         self.reset_button.setObjectName("secondary")
         self.reset_button.clicked.connect(self.reset)
-        bottom.addWidget(self.reset_button)
-        body.addLayout(bottom)
+        self.bottom.addWidget(self.reset_button)
+        body.addLayout(self.bottom)
 
         root.addWidget(self.body)
+
+    def add_action_button(self, button: QWidget) -> None:
+        """Добавляет кнопку в нижний ряд панели перед «Сбросить»."""
+        index = self.bottom.indexOf(self.reset_button)
+        self.bottom.insertWidget(index if index >= 0 else -1, button)
 
     # ------------------------------------------------------------------ #
     #  Сворачивание

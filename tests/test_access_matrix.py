@@ -129,3 +129,15 @@ def test_admin_sees_all_departments(tmp_path):
         "csrf_token": token,
     }).status_code == 303
     assert client.get("/entity/computers/INV-ADM-1").status_code == 200
+
+
+def test_requester_only_portal(tmp_path):
+    """Роль requester видит только портал, остальное — 403."""
+    client = _client(tmp_path)
+    auth = AuthService(client.app.state.database, iterations=1000)
+    auth.add("requester", "Chief-Pass-2026!", "requester")
+    _login(client, "requester", "Chief-Pass-2026!")
+    for url in ("/overview", "/accounts", "/server", "/entity/computers",
+                "/tickets", "/api/overview"):
+        assert client.get(url).status_code == 403, url
+    assert client.get("/portal").status_code == 200

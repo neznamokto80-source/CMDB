@@ -23,9 +23,16 @@ class AuditModel(DictTableModel):
         self.repository = repository
         self.limit = int(limit)
 
-    def load_rows(self, table_name: str = "", business_key: str = "") -> list[dict]:
+    def load_rows(
+        self,
+        table_name: str = "",
+        business_key: str = "",
+        device_id: int | None = None,
+    ) -> list[dict]:
         """Читает журнал, добавляя читаемое описание изменения."""
-        rows = self.repository.list_recent(self.limit, table_name, business_key)
+        rows = self.repository.list_recent(
+            self.limit, table_name, business_key, device_id
+        )
         for row in rows:
             row["action"] = describe_action(str(row.get("action", "")))
             diff = row.get("diff") or {}

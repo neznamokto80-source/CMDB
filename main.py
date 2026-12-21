@@ -24,7 +24,7 @@ from services.auth_service import AuthService
 from ui import style
 from ui.dialogs.login_dialog import LoginDialog, force_password_change
 from ui.main_window import MainWindow
-from utils.config import load_config
+from utils.config import load_config, validate_config
 from utils.demo import seed_demo
 from utils.folders import check_folders
 from utils.logging import (
@@ -33,8 +33,9 @@ from utils.logging import (
     log_file_path,
     setup_logging,
 )
-from utils.paths import app_dir
-from utils.startup import open_log, prepare_database
+from utils.paths import app_dir, data_dir, has_legacy_data, has_profile_data, migrate_legacy_data, user_data_dir
+from utils.db_warning import take_warning
+from utils.startup import ask_move_plaintext_password, open_log, prepare_database
 
 logger = logging.getLogger(__name__)
 
@@ -80,6 +81,16 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         default=0,
         metavar="N",
         help="создать N демонстрационных рабочих мест (например, 500)",
+    )
+    parser.add_argument(
+        "--version",
+        action="store_true",
+        help="показать версию и выйти (без окна и без базы)",
+    )
+    parser.add_argument(
+        "--check-drivers",
+        action="store_true",
+        help=argparse.SUPPRESS,
     )
     # Внутренний режим: собранный EXE запускает веб-сервер сам, без окна.
     parser.add_argument(
@@ -229,11 +240,69 @@ def show_startup_error(exc: BaseException) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     """Запуск приложения. Возвращает код выхода."""
-    args = parse_args(argv if argv is not None else sys.argv[1:])
+    raw_args = list(argv if argv is not None else sys.argv[1:])
+    # Режим самой службы Windows: SCM запускает CMDB.exe --service-run.
+    if raw_args[:1] == ["--service-run"]:
+        from web.windows_service import run_service_host
+
+        return run_service_host()
+    # Служебный режим для собранного EXE: команды службы Windows без окна.
+    if raw_args[:1] == ["--service-command"]:
+        from web.windows_service import cli as service_cli
+
+        return service_cli(raw_args[1:])
+    args = parse_args(raw_args)
+
+    # Версия: печатаем и выходим до конфига, журналов, Qt и базы.
+    if args.version:
+        print(f"{APP_NAME} {APP_VERSION}")
+        return 0
+
+    if args.check_drivers:
+        import importlib.util
+
+        for name in ("psycopg2", "psycopg", "pyodbc", "oracledb"):
+            spec = importlib.util.find_spec(name)
+            status = "доступен" if spec is not None else "не установлен"
+            print(f"{name}: {status}")
+        return 0
 
     # Внутренний режим веб-сервера: без окна, конфига приложения и Qt.
     if args.serve_web:
         return serve_web(args)
+
+    # Однократный перенос данных из папки программы в профиль пользователя.
+    try:
+        from PyQt5.QtWidgets import QApplication, QMessageBox
+        _old_root = app_dir()
+        _new_root = user_data_dir()
+        if not has_profile_data(_new_root) and has_legacy_data(_old_root):
+            _app = QApplication.instance() or QApplication(sys.argv[:1])
+            _box = QMessageBox()
+            _box.setWindowTitle("Найдены данные старой версии")
+            _box.setText(
+                "Найдены данные старой версии в папке программы.\n"
+                f"Путь: {_old_root}\n\nПеренести их в профиль пользователя?"
+            )
+            _box.setStandardButtons(QMessageBox.Yes | QMessageBox.No)
+            _yes = _box.button(QMessageBox.Yes)
+            _no = _box.button(QMessageBox.No)
+            if _yes is not None:
+                _yes.setText("Перенести в профиль")
+            if _no is not None:
+                _no.setText("Не переносить, начать с чистой базы")
+            if _box.exec_() == QMessageBox.Yes:
+                migrate_legacy_data(_old_root, _new_root)
+        elif has_profile_data(_new_root) and has_legacy_data(_old_root):
+            _app = QApplication.instance() or QApplication(sys.argv[:1])
+            QMessageBox.warning(
+                None,
+                "Старые файлы не используются",
+                "Старые файлы в папке программы не используются.\n"
+                f"Путь: {_old_root}"
+            )
+    except Exception as exc:  # noqa: BLE001 - диалог не должен ломать старт
+        print(f"Миграция данных: {exc}", file=sys.stderr)
 
     # Конфиг читаем до логирования: из него берётся каталог журналов.
     try:
@@ -249,6 +318,16 @@ def main(argv: list[str] | None = None) -> int:
             config.save()
         except OSError as exc:
             print(f"Не удалось сохранить config.json: {exc}", file=sys.stderr)
+
+    problems = validate_config(config)
+    if problems:
+        text = ("Файл config.json содержит ошибки. Исправьте его и запустите "
+                "программу снова:\n\n- " + "\n- ".join(problems) +
+                f"\n\nФайл: {config.path}")
+        print(text, file=sys.stderr)
+        app = QApplication.instance() or QApplication(sys.argv[:1])
+        QMessageBox.critical(None, "Ошибка config.json", text)
+        return 2
 
     try:
         setup_logging(
@@ -268,9 +347,13 @@ def main(argv: list[str] | None = None) -> int:
     logger.info("Файл БД по конфигу: %s", config.db_path)
 
     exit_code = 1
+    splash = None
     try:
         logger.info("Создаю QApplication")
         app = QApplication(sys.argv[:1])
+        from ui.design.dialogs import install_dialog_filter
+
+        install_dialog_filter(app)
         app.setApplicationName(APP_NAME)
         app.setApplicationVersion(APP_VERSION)
         install_excepthook()
@@ -279,6 +362,47 @@ def main(argv: list[str] | None = None) -> int:
         logger.info("Применяю тему: %s", config.theme)
         style.set_app_icon(app)
         style.apply_theme(app, config.theme)
+
+        # Внешняя СУБД: одно короткое предупреждение за сеанс, без запрета работы.
+        engine_warning = take_warning(
+            config.value("database", "engine", "sqlite"), "gui"
+        )
+        if engine_warning:
+            logger.warning("%s", engine_warning)
+            QMessageBox.information(None, "Внешняя СУБД", engine_warning)
+
+        # Открытый пароль БД в config.json: предупредить и предложить перенос.
+        ask_move_plaintext_password(config)
+
+        # Пароль внешней СУБД: если password_ref не расшифровался, спросить один раз.
+        if config.db_is_external and not str(config.db_settings.get("password") or "").strip():
+            from PyQt5.QtWidgets import QInputDialog, QLineEdit, QMessageBox
+            from db.external import connect_external
+            from utils import secrets_store
+
+            text, ok = QInputDialog.getText(
+                None, "Введите пароль СУБД", "Пароль:", QLineEdit.Password
+            )
+            if not ok or not str(text or "").strip():
+                logger.warning("Пароль СУБД не введён, запуск остановлен")
+                return 1
+            password = str(text)
+            settings = dict(config.db_settings)
+            settings["password"] = password
+            try:
+                conn = connect_external(config.db_engine, settings, config.timeout)
+                conn.close()
+            except Exception as exc:  # noqa: BLE001
+                logger.exception("Не удалось подключиться к СУБД")
+                QMessageBox.critical(None, "Ошибка подключения", str(exc))
+                return 1
+            try:
+                ref = secrets_store.store_password(password)
+                config.set("database", "password_ref", ref)
+                config.set("database", "password", "")
+                config.save()
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Не удалось сохранить пароль: %s", exc)
 
         # Права папок: база, программа, конфиг и ключ копий.
         key_setting = str(config.value("security", "backup_key_file", "") or "")
@@ -300,25 +424,33 @@ def main(argv: list[str] | None = None) -> int:
             return 1
 
         logger.info("Проверяю базу данных")
-        database = prepare_database(config)
-        if database is None:
-            logger.warning("Запуск остановлен на этапе проверки БД")
-            return 1
+        while True:
+            database = prepare_database(config)
+            if database is None:
+                logger.warning("Запуск остановлен на этапе проверки БД")
+                return 1
 
-        # Вход по логину и паролю: роль берётся из таблицы app_users.
-        # Число повторов хеша — из настроек: поднять можно без сброса паролей.
-        auth = AuthService(
-            database,
-            iterations=int(config.value("web", "password_iterations", 600000)
-                           or 600000),
-        )
-        if auth.ensure_bootstrap():
-            logger.warning("Создана первая учётная запись администратора")
-        login = LoginDialog(auth)
-        if login.exec_() != QDialog.Accepted or not login.user:
-            logger.info("Вход не выполнен, приложение закрыто")
-            database.close()
-            return 1
+            # Вход по логину и паролю: роль берётся из таблицы app_users.
+            # Число повторов хеша — из настроек: поднять можно без сброса паролей.
+            auth = AuthService(
+                database,
+                iterations=int(config.value("web", "password_iterations", 600000)
+                               or 600000),
+            )
+            if auth.ensure_bootstrap():
+                logger.warning("Создана первая учётная запись администратора")
+            login = LoginDialog(auth, config=config)
+            result = login.exec_()
+            if login.database_changed:
+                logger.info("База данных изменена на этапе входа")
+                database.close()
+                config = load_config()
+                continue
+            if result != QDialog.Accepted or not login.user:
+                logger.info("Вход не выполнен, приложение закрыто")
+                database.close()
+                return 1
+            break
         # Первый вход и сброс пароля: без своей смены пароля работа закрыта.
         if not force_password_change(auth, login.user):
             logger.info("Пароль не сменён, приложение закрыто")
@@ -327,6 +459,14 @@ def main(argv: list[str] | None = None) -> int:
         current_user = str(login.user["login"])
         role = str(login.user["role"])
         logger.info("Пользователь: %s, роль %s", current_user, role)
+
+        # Строка состояния запуска — только после входа в систему.
+        # Главное окно откроется после заполнения полосы.
+        from ui.startup_splash import StartupSplash
+
+        splash = StartupSplash(APP_NAME)
+        splash.show_centered()
+        splash.set_step(20, "Подготовка данных…")
 
         if args.seed_demo > 0:
             created = seed_demo(database, current_user, args.seed_demo)
@@ -341,9 +481,15 @@ def main(argv: list[str] | None = None) -> int:
             role=role,
         )
 
+        splash.set_step(55, "Загрузка разделов…")
         logger.info("Создаю главное окно")
+        splash.set_step(80, "Создание окна…")
         window = MainWindow(services, config)
+        # Сначала показываем готовое главное окно, затем закрываем окно
+        # запуска: между ними нет пустого промежутка и мелькания.
         window.show()
+        QApplication.processEvents()
+        splash.finish()
         logger.info("Окно открыто: %s", config.db_path)
         # Напоминания о сроках — после открытия окна: диалог не задерживает
         # запуск и не мешает, если сроков нет.
@@ -356,6 +502,11 @@ def main(argv: list[str] | None = None) -> int:
         logger.info("Завершение работы, код %s", exit_code)
     except Exception as exc:  # noqa: BLE001 - показываем причину, а не молчим
         logger.exception("Ошибка запуска приложения: %s", exc)
+        if splash is not None:
+            try:
+                splash.close()
+            except Exception:  # noqa: BLE001 - окно запуска могло закрыться
+                pass
         show_startup_error(exc)
         exit_code = 1
     return exit_code

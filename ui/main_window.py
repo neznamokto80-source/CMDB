@@ -13,8 +13,8 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
-from PyQt5.QtCore import QProcess, QSettings, QTimer, Qt
-from PyQt5.QtGui import QKeySequence
+from PyQt5.QtCore import QProcess, QSettings, QTimer, QUrl, Qt
+from PyQt5.QtGui import QDesktopServices, QKeySequence
 from PyQt5.QtWidgets import (
     QAction,
     QActionGroup,
@@ -70,6 +70,7 @@ from ui.widgets.sidebar import ICON_ROLE, TITLE_ROLE, Sidebar
 from ui.widgets.status_bar import AppStatusBar
 from ui.widgets.topbar import TopBar
 from db.attrs import ATTRS, DICT_MENU_CODES, DICT_TITLES
+from repositories.audit import record_settings_change
 from utils.access import ROLE_LABELS
 from utils.export import ExportUnavailable, default_name, export_workbook
 from utils.fields import ENTITY_LABELS_PLURAL, FIELDS
@@ -202,7 +203,14 @@ class MainWindow(QMainWindow):
         self.phones_tab = PhonesTab(self.services, self.config, self)
         self.assignments_tab = AssignmentsTab(self.services, self.config, self)
         self.links_tab = LinksTab(self.services, self.config, self)
-        self.search_tab = SearchTab(self.services, self)
+        from ui.tabs.itsm_admin_tab import GroupsSlaTab, OrgTab
+        from ui.tabs.tickets_tab import TicketsTab
+        self.tickets_tab = TicketsTab(self.services, self.config, self)
+        self.groups_tab = GroupsSlaTab(self.services, self.config, self)
+        self.org_tab = OrgTab(self.services, self.config, self)
+        self.search_tab = SearchTab(self.services, self, embedded=True)
+        self.search_tab.set_global_search(self.global_search)
+        self.global_search.edit.textChanged.connect(self._sync_global_search)
         self.statuses_tab = StatusesTab(self.services, self.config, self)
         self.audit_tab = AuditTab(self.services, self.config, self)
         self.quality_tab = QualityTab(self.services, self.config, self)
@@ -254,9 +262,9 @@ class MainWindow(QMainWindow):
         add_item("Обзор", self.overview_tab, icon_name="layout-dashboard")
         add_item("Поиск", self.search_tab, icon_name="search")
         add_item("Черновики", self.drafts_tab, icon_name="file-text")
-        computers_item = add_item(
-            "Компьютеры", self.computers_tab, icon_name="monitor"
-        )
+        # «Компьютеры» — только группа, внутри «ПК» и «Ноутбуки».
+        computers_item = add_group("Компьютеры", "monitor")
+        add_item("ПК", self.computers_tab, computers_item, "monitor")
         add_item("Ноутбуки", self.laptops_tab, computers_item, "laptop")
         computers_item.setExpanded(False)
 
@@ -274,6 +282,7 @@ class MainWindow(QMainWindow):
         workplaces_item.setExpanded(False)
 
         add_item("Пользователи", self.users_tab, icon_name="users")
+        add_item("Заявки и изменения", self.tickets_tab, icon_name="clipboard-check")
         add_item("Программы и лицензии", self.software_tab, icon_name="package")
         add_item("Инвентаризация", self.inventory_tab, icon_name="clipboard-check")
         add_item("История изменений", self.audit_tab, icon_name="history")
@@ -282,6 +291,8 @@ class MainWindow(QMainWindow):
 
         # Все справочники — в один раскрывающийся пункт.
         dictionaries_group = add_group("Справочники", "book-open")
+        add_item("Подразделения и локации", self.org_tab, dictionaries_group, "globe")
+        add_item("Рабочие группы и SLA", self.groups_tab, dictionaries_group, "users")
         add_item("Картриджи", self.cartridges_tab, dictionaries_group, "package")
         for tab in self.dictionary_tabs:
             title = DICT_TITLES.get(tab.code, ATTRS.get(tab.code, tab.code))
@@ -307,6 +318,7 @@ class MainWindow(QMainWindow):
             self.overview_tab.sectionRequested.connect(self._open_overview_section)
         self.drafts_tab.openRequested.connect(self.open_record)
         self.drafts_tab.recordsChanged.connect(self._on_records_changed)
+        self.audit_tab.openRequested.connect(self.open_record)
 
         # Правка справочника меняет подписи и списки статусов во всех разделах.
         self.statuses_tab.recordsChanged.connect(self._on_statuses_changed)
@@ -474,6 +486,10 @@ class MainWindow(QMainWindow):
         help_action.triggered.connect(self.show_help)
         help_menu.addAction(help_action)
 
+        databases_action = QAction("PostgreSQL и миграции", self)
+        databases_action.triggered.connect(self.open_databases_doc)
+        help_menu.addAction(databases_action)
+
         log_action = QAction("Открыть журнал", self)
         log_action.triggered.connect(lambda: open_log(self))
         help_menu.addAction(log_action)
@@ -570,8 +586,14 @@ class MainWindow(QMainWindow):
         if not query:
             return
         self.show_section(self.search_tab)
-        self.search_tab.search.setText(query)
+        self.search_tab.set_query(query)
         self.search_tab.run_search()
+
+    def _sync_global_search(self, text: str) -> None:
+        """Ввод в едином поле поиска обновляет и результаты вкладки «Поиск»."""
+        if self.current_section() is not self.search_tab:
+            return
+        self.search_tab.set_query(text, schedule=True)
 
     def _run_quick_action(self, action: str) -> None:
         """Быстрые действия обзора открывают существующие формы добавления."""
@@ -639,22 +661,20 @@ class MainWindow(QMainWindow):
     #  Смена базы данных
     # ------------------------------------------------------------------ #
     def open_database_dialog(self) -> None:
-        """Диалог смены БД: файл, тестовая база, пересоздание тестовой."""
+        """Диалог смены БД: SQLite или внешняя СУБД."""
         dialog = DatabaseDialog(self.config, self)
         if dialog.exec_() != QDialog.Accepted:
             return
-        target = dialog.selected_path()
-        logger.info("Пользователь выбрал другую БД: %s", target)
-        self.config.set("database", "path", str(target))
-        try:
-            self.config.save()
-        except OSError as exc:
-            logger.exception("Не удалось сохранить путь БД в config.json")
-            QMessageBox.warning(
-                self, "Смена базы", f"Не удалось сохранить настройку:\n{exc}"
-            )
+        record_settings_change(
+            self.services.database, self.services.user, dialog.changed_fields
+        )
+        if dialog.selected_engine() == "sqlite":
+            target = dialog.selected_path()
+            logger.info("Пользователь выбрал другую БД: %s", target)
+            self._restart_with_database(target)
             return
-        self._restart_with_database(target)
+        logger.info("Пользователь выбрал внешнюю СУБД: %s", self.config.db_target)
+        self._restart_with_current_config()
 
     def open_settings(self) -> None:
         """Открывает раздел «Настройки»: база данных и префиксы номеров."""
@@ -680,26 +700,42 @@ class MainWindow(QMainWindow):
             return
         self._restart_with_database(Path(path))
 
-    def _restart_with_database(self, path: Path) -> None:
+    def _restart_with_database(self, path: Path | None = None) -> None:
         """Запускает новый экземпляр с другой БД и закрывает текущее окно."""
         if getattr(sys, "frozen", False):
             program = sys.executable
-            arguments = ["--db", str(path)]
+            arguments = ["--db", str(path)] if path is not None else []
         else:
             program = sys.executable
-            arguments = [str(app_dir() / "main.py"), "--db", str(path)]
+            arguments = [str(app_dir() / "main.py")]
+            if path is not None:
+                arguments += ["--db", str(path)]
+        self._start_restarted(program, arguments, f"БД {path}")
 
+    def _restart_with_current_config(self) -> None:
+        """Перезапуск с настройками подключения из config.json."""
+        if getattr(sys, "frozen", False):
+            program = sys.executable
+            arguments: list[str] = []
+        else:
+            program = sys.executable
+            arguments = [str(app_dir() / "main.py")]
+        self._start_restarted(program, arguments, self.config.db_target)
+
+    def _start_restarted(self, program: str, arguments: list[str],
+                         target: str) -> None:
+        """Запускает новый экземпляр и закрывает текущее окно."""
         started = QProcess.startDetached(program, arguments, str(app_dir()))
         if not started:
-            logger.error("Не удалось запустить приложение с БД %s", path)
+            logger.error("Не удалось запустить приложение с БД %s", target)
             QMessageBox.warning(
                 self,
                 "Смена базы",
                 "Не удалось перезапустить приложение.\n"
-                "Закройте его и запустите снова: путь уже сохранён.",
+                "Закройте его и запустите снова: настройки уже сохранены.",
             )
             return
-        logger.info("Приложение перезапускается с БД %s", path)
+        logger.info("Приложение перезапускается с БД %s", target)
         self.close()
 
     # ------------------------------------------------------------------ #
@@ -1030,6 +1066,17 @@ class MainWindow(QMainWindow):
     def show_help(self) -> None:
         """Справка: руководство и сведения о разработчике (F1)."""
         HelpDialog(self).exec_()
+
+    def open_databases_doc(self) -> None:
+        """Открывает docs/DATABASES.md: PostgreSQL, миграции, перенос."""
+        path = app_dir() / "docs" / "DATABASES.md"
+        if not path.exists():
+            QMessageBox.information(
+                self, "PostgreSQL и миграции",
+                f"Файл не найден:\n{path}",
+            )
+            return
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
 
     # ------------------------------------------------------------------ #
     #  Завершение

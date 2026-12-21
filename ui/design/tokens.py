@@ -220,7 +220,7 @@ class Palette:
             "danger_hover": danger_hover,
             "danger_pressed": danger_pressed,
             "danger_text": on_accent,
-            "danger_button_bg": mix(danger, surface, 0.16),
+            "danger_button_bg": danger,
             # Боковая панель
             "sidebar_text": text,
             "sidebar_muted": muted,
@@ -275,14 +275,25 @@ class Palette:
             "chip_bg": surface_2,
             "chip_text": accent,
             "chip_border": border,
-            "warning_bg": mix(warning, surface, 0.16),
-            "warning_text": warning,
+            "warning_bg": mix(surface, warning, 0.16),
+            "warning_text": mix(warning, text, 0.25),
             "warning_border": warning,
-            "success_bg": mix(success, surface, 0.16),
-            "success_text": success,
-            "danger_bg": mix(danger, surface, 0.16),
+            "success_bg": mix(surface, success, 0.16),
+            "success_text": mix(success, text, 0.25),
+            "danger_bg": mix(surface, danger, 0.16),
             "danger_border": danger,
-            "accent_bg": mix(accent, surface, 0.16),
+            "accent_bg": mix(surface, accent, 0.16),
+            # Метки статусов: тёмная подложка и контрастный текст в обеих темах.
+            "badge_success_bg": mix(surface, success, 0.18),
+            "badge_success_text": mix(success, text, 0.45),
+            "badge_accent_bg": mix(surface, accent, 0.18),
+            "badge_accent_text": mix(accent, text, 0.45),
+            "badge_warning_bg": mix(surface, warning, 0.18),
+            "badge_warning_text": mix(warning, text, 0.45),
+            "badge_danger_bg": mix(surface, danger, 0.18),
+            "badge_danger_text": mix(danger, text, 0.45),
+            "badge_muted_bg": mix(surface, muted, 0.18),
+            "badge_muted_text": mix(muted, text, 0.40),
             "code_bg": surface_2,
             "code_text": text,
             # Формы и элементы управления
@@ -401,8 +412,10 @@ RADIUS: dict[str, int] = {
     "xl": 12,
 }
 
-FONT_FAMILY = "Segoe UI"
-FONT_MONO = "Consolas"
+import sys
+
+FONT_FAMILY = "Segoe UI" if sys.platform == "win32" else "DejaVu Sans"
+FONT_MONO = "Consolas" if sys.platform == "win32" else "monospace"
 FONT_SIZE: dict[str, int] = {
     "caption": 11,
     "small": 12,

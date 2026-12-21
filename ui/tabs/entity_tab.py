@@ -125,20 +125,15 @@ class EntityTab(QWidget):
         self.filters.filtersChanged.connect(self._remember_filters)
         root.addWidget(self.filters)
 
-        refresh_button = make_button("Обновить", "secondary", parent=self)
-        refresh_button.clicked.connect(self.refresh)
+        # Кнопки условий — в самом блоке фильтров, рядом с «Сбросить».
         self.save_filter_button = make_button("Сохранить условия", "secondary", parent=self)
         self.save_filter_button.clicked.connect(self.save_filter)
         self.filters_button = make_button("Мои условия", "secondary", parent=self)
         self.filters_button.setMenu(self._build_filters_menu())
-        hint_row = QHBoxLayout()
-        hint_row.addWidget(self.save_filter_button)
-        hint_row.addWidget(self.filters_button)
-        hint_row.addStretch(1)
-        hint_row.addWidget(refresh_button)
-        root.addLayout(hint_row)
+        self.filters.add_action_button(self.save_filter_button)
+        self.filters.add_action_button(self.filters_button)
 
-        # Кнопки действий.
+        # Кнопки действий: один ряд, сгруппированы по смыслу.
         actions = QHBoxLayout()
         actions.setSpacing(6)
         self.add_button = make_button("Добавить", "primary", parent=self)
@@ -163,21 +158,27 @@ class EntityTab(QWidget):
         self.date_button = make_button("Состояние на дату", "secondary", parent=self)
         self.date_button.clicked.connect(self.open_at_date)
 
-        self.bulk_button = make_button("Изменить выбранные", "secondary", parent=self)
-        self.bulk_button.setToolTip("Поставить одно значение нескольким записям")
-        self.bulk_button.clicked.connect(self.open_bulk_edit)
+        # Массовые действия — одно меню вместо двух кнопок.
+        self.bulk_button = make_button("Массовые", "secondary", parent=self)
+        self.bulk_button.setToolTip("Действия сразу для нескольких записей")
+        bulk_menu = QMenu(self.bulk_button)
+        edit_many = bulk_menu.addAction("Изменить выбранные")
+        edit_many.triggered.connect(self.open_bulk_edit)
+        bulk_many = bulk_menu.addAction("Групповые операции")
+        bulk_many.triggered.connect(self.open_bulk_action)
+        self.bulk_button.setMenu(bulk_menu)
+        self.bulk_action_button = self.bulk_button
 
-        self.bulk_action_button = make_button("Групповые операции", "secondary", parent=self)
-        self.bulk_action_button.setToolTip(
-            "Рабочее место, выдача или статус сразу для нескольких записей"
-        )
-        self.bulk_action_button.clicked.connect(self.open_bulk_action)
-
-        self.doc_button = make_button("Документ", "secondary", parent=self)
-        self.doc_button.setToolTip(
-            "Печать: акт приёма-передачи, лист рабочего места или паспорт техники"
-        )
-        self.doc_button.clicked.connect(self.print_record_document)
+        # Печать — одно меню вместо двух кнопок.
+        self.doc_button = make_button("Печать", "secondary", parent=self)
+        self.doc_button.setToolTip("Документ или наклейки")
+        print_menu = QMenu(self.doc_button)
+        doc_action = print_menu.addAction("Документ")
+        doc_action.triggered.connect(self.print_record_document)
+        labels_action = print_menu.addAction("Наклейки")
+        labels_action.triggered.connect(self.print_labels)
+        self.doc_button.setMenu(print_menu)
+        self.labels_button = self.doc_button
 
         self.transfer_button = make_button("Передать дела", "secondary", parent=self)
         self.transfer_button.setToolTip(
@@ -186,14 +187,19 @@ class EntityTab(QWidget):
         self.transfer_button.clicked.connect(self.open_transfer)
         self.transfer_button.setVisible(self.ENTITY == "users")
 
-        self.labels_button = make_button("Наклейки", "secondary", parent=self)
-        self.labels_button.setToolTip("Печать наклеек с инвентарными номерами")
-        self.labels_button.clicked.connect(self.print_labels)
+        self.create_accounts_button = make_button(
+            "Создать учётные записи", "secondary", parent=self
+        )
+        self.create_accounts_button.setToolTip(
+            "Создать учётные записи для выбранных пользователей CMDB"
+        )
+        self.create_accounts_button.clicked.connect(self.open_create_accounts)
+        self.create_accounts_button.setVisible(self.ENTITY == "users")
 
         self.export_button = make_button("Экспорт", "secondary", parent=self)
         self.export_button.setMenu(self._build_export_menu())
 
-        # Кнопки в два ряда: в один ряд они не вмещаются и текст обрезается.
+        # Один ряд: запись → история → массовые → печать и выгрузка.
         for button in (
             self.add_button,
             self.card_button,
@@ -201,25 +207,16 @@ class EntityTab(QWidget):
             self.delete_button,
             self.history_button,
             self.date_button,
+            self.bulk_button,
+            self.import_button,
+            self.doc_button,
+            self.transfer_button,
+            self.create_accounts_button,
+            self.export_button,
         ):
             actions.addWidget(button)
         actions.addStretch(1)
         root.addLayout(actions)
-
-        tools = QHBoxLayout()
-        tools.setSpacing(6)
-        for button in (
-            self.import_button,
-            self.bulk_button,
-            self.bulk_action_button,
-            self.doc_button,
-            self.transfer_button,
-            self.labels_button,
-            self.export_button,
-        ):
-            tools.addWidget(button)
-        tools.addStretch(1)
-        root.addLayout(tools)
 
         # Таблица с сортировкой через прокси.
         table_card = Card(self)
@@ -468,6 +465,37 @@ class EntityTab(QWidget):
                 self, "Групповые операции", f"Выполнено записей: {done}."
             )
 
+    def open_create_accounts(self) -> None:
+        """Пакетно создаёт учётные записи для пользователей CMDB."""
+        from ui.dialogs.create_accounts_dialog import CreateAccountsDialog
+
+        indexes = self.view.selectionModel().selectedRows()
+        keys = []
+        for index in indexes:
+            source_index = self.proxy.mapToSource(index)
+            row = self.model.row_dict(source_index.row())
+            if row:
+                value = row.get(self.key_field)
+                if value is not None:
+                    keys.append(str(value))
+        if keys:
+            users = []
+            for key in keys:
+                item = self.service.get_current(key)
+                if item is not None:
+                    users.append(item)
+        else:
+            users = self.service.list_current(limit=self.services.table_limit)
+        if not users:
+            from PyQt5.QtWidgets import QMessageBox
+
+            QMessageBox.information(self, "Учётные записи",
+                                   "Нет пользователей для создания учётных записей.")
+            return
+        dialog = CreateAccountsDialog(self.services, users, self)
+        dialog.exec_()
+        self.refresh()
+
     def open_transfer(self) -> None:
         """Увольнение или перевод выбранного сотрудника."""
         key = self._require_key()
@@ -489,6 +517,7 @@ class EntityTab(QWidget):
             self.bulk_button,
             self.bulk_action_button,
             self.transfer_button,
+            self.create_accounts_button,
         ):
             button.setEnabled(editable)
         if not editable:
@@ -658,6 +687,36 @@ class EntityTab(QWidget):
     # ------------------------------------------------------------------ #
     #  Действия
     # ------------------------------------------------------------------ #
+    def select_key(self, key: str) -> bool:
+        """Выделяет запись по ключу в таблице и прокручивает к ней список."""
+        wanted = str(key or "").strip()
+        if not wanted or not hasattr(self, "proxy"):
+            return False
+        self.view.clearSelection()
+        for row in range(self.proxy.rowCount()):
+            source = self.proxy.mapToSource(self.proxy.index(row, 0))
+            data = self.model.row_dict(source.row())
+            if data is None:
+                continue
+            if str(data.get(self.key_field) or "") == wanted:
+                index = self.proxy.index(row, 0)
+                self.view.selectRow(row)
+                self.view.scrollTo(index, QAbstractItemView.PositionAtCenter)
+                return True
+        return False
+
+    def select_record(self, key: str = "") -> bool:
+        """Выбор записи после сохранения; при поиске сбрасывает фильтр."""
+        if self.select_key(key):
+            return True
+        if key and self.search.text().strip():
+            self.search.blockSignals(True)
+            self.search.setText("")
+            self.search.blockSignals(False)
+            self.refresh()
+            return self.select_key(key)
+        return False
+
     def open_create(self) -> None:
         """Создание новой записи."""
         if self.dialog_class is None:
@@ -666,6 +725,7 @@ class EntityTab(QWidget):
         if dialog.exec_() == QDialog.Accepted:
             self.refresh()
             self.recordsChanged.emit()
+            self.select_record(str(getattr(dialog, "saved_key", "") or ""))
 
     def open_import(self) -> None:
         """Импорт записей из CSV или Excel для этого раздела."""
@@ -685,6 +745,9 @@ class EntityTab(QWidget):
         if dialog.exec_() == QDialog.Accepted:
             self.refresh()
             self.recordsChanged.emit()
+            self.select_record(
+                str(getattr(dialog, "saved_key", "") or key or "")
+            )
 
     def open_card(self, key: str | None = None) -> bool:
         """Открывает карточку записи (для кнопки, двойного клика и поиска)."""
@@ -707,6 +770,9 @@ class EntityTab(QWidget):
         if dialog.exec_() == QDialog.Accepted:
             self.refresh()
             self.recordsChanged.emit()
+            self.select_record(
+                str(getattr(dialog, "saved_key", "") or key or "")
+            )
 
     def _on_double_click(self, index) -> None:
         """Двойной клик открывает карточку выбранной строки."""

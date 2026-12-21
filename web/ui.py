@@ -14,6 +14,29 @@ from urllib.parse import quote
 
 from db.attrs import DICT_MENU_CODES, DICT_TITLES
 
+try:
+    from utils.config import load_config
+except Exception:  # noqa: BLE001
+    load_config = None
+
+
+def _portal_enabled() -> bool:
+    import os
+    env = os.environ.get("CMDB_PORTAL_ENABLED")
+    if env is not None and str(env).strip() != "":
+        return str(env).strip().lower() not in (
+            "0", "false", "no", "off", "disabled"
+        )
+    if load_config is not None:
+        try:
+            cfg = load_config()
+            section = cfg.section("portal") if hasattr(cfg, "section") else {}
+            if isinstance(section, dict) and "enabled" in section:
+                return bool(section.get("enabled"))
+        except Exception:  # noqa: BLE001
+            pass
+    return True
+
 #: Тёмная тема (Modern Enterprise Desktop UI).
 DARK = {
     "bg": "#111827",
@@ -107,7 +130,7 @@ a:hover {{ text-decoration: underline; }}
   font-weight: 600; line-height: 1.3; }}
 .side-brand {{ display: flex; align-items: center; gap: 8px; padding: 4px 8px 12px;
   font-size: 16px; font-weight: 700; color: var(--text); }}
-.side-brand svg {{ color: var(--accent); }}
+.side-brand svg {{ color: var(--muted); }}
 .sidebar a {{ display: flex; align-items: center; gap: 9px; color: var(--text);
   padding: 8px 10px; border-radius: 6px; margin: 1px 0; font-size: 13px; }}
 .sidebar a svg {{ flex: 0 0 16px; opacity: .8; }}
@@ -181,6 +204,8 @@ input[type=checkbox] {{ width: auto; }}
 .w-340 {{ max-width: 340px; }}
 .btn-block {{ width: 100%; }}
 .hint-line {{ font-size: 11px; margin-top: 2px; color: var(--muted); }}
+.soft-hint {{ font-size: 12px; margin-top: 4px; }}
+.soft-hint a {{ color: var(--accent); cursor: pointer; }}
 .combo {{ position: relative; }}
 .combo input {{ padding-right: 34px; }}
 .combo-arrow {{ position: absolute; right: 1px; top: 1px; bottom: 1px;
@@ -209,18 +234,22 @@ input[type=checkbox] {{ width: auto; }}
   border-color: var(--error); font-weight: 600; }}
 .btn-danger:hover {{ background: var(--error); color: #FFFFFF; }}
 .btn-ghost {{ background: transparent; }}
-.table-wrap {{ width: 100%; overflow-x: auto; border-radius: 8px; }}
+.table-wrap {{ width: 100%; overflow-x: auto; overflow-y: auto;
+  border-radius: 8px; scrollbar-gutter: stable; }}
 .row-actions {{ display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }}
 .row-actions form, td form {{ margin: 0; }}
 .row-actions .btn {{ padding: 5px 10px; font-size: 12px; white-space: nowrap; }}
-table {{ border-collapse: collapse; width: 100%; background: var(--surface);
+table {{ border-collapse: collapse; width: 100%; min-width: 0;
+  table-layout: auto;
+  background: var(--surface);
   border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }}
 th {{ background: var(--header); color: var(--muted); font-weight: 600;
   font-size: 11px; text-align: left; padding: 9px 12px;
-  border-bottom: 1px solid var(--border); white-space: nowrap; }}
+  border-bottom: 1px solid var(--border); white-space: normal;
+  overflow-wrap: anywhere; word-break: break-word; }}
 td {{ padding: 7px 12px; border-bottom: 1px solid var(--border);
   white-space: normal; overflow-wrap: break-word; vertical-align: top; }}
-.table-wrap td:first-child {{ white-space: nowrap; }}
+.table-wrap td:first-child {{ white-space: normal; overflow-wrap: anywhere; }}
 tbody tr:nth-child(even) td {{ background: var(--alt); }}
 tr:hover td {{ background: var(--hover); }}
 td.number, th.number {{ text-align: right; }}
@@ -234,17 +263,52 @@ td.number, th.number {{ text-align: right; }}
 .grid > div {{ display: flex; flex-direction: column; min-width: 0; }}
 .grid label {{ display: flex; align-items: flex-end; min-height: 30px;
   color: var(--muted); font-size: 11px; line-height: 14px; margin-bottom: 4px; }}
+/* Плитки шаблонов портала: ссылки-карточки в сетке, не налезают друг на друга. */
+.tile-grid {{ display: grid; gap: 10px;
+  grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); }}
+.tile {{ display: block; background: var(--surface2); border: 1px solid var(--border);
+  border-radius: 8px; padding: 12px 14px; color: var(--text);
+  text-decoration: none; }}
+.tile:hover {{ border-color: var(--accent); text-decoration: none; }}
+.tile b {{ display: block; font-size: 14px; margin-bottom: 4px; color: var(--text); }}
+.tile span {{ display: block; color: var(--muted); font-size: 12px; line-height: 1.4; }}
+/* Мультивыбор техники в формах и портале. */
+.checkbox-list {{ display: flex; flex-direction: column; gap: 4px;
+  max-height: 190px; overflow-y: auto; padding: 6px 8px;
+  border: 1px solid var(--border); border-radius: 6px; background: var(--input);
+  margin-top: 4px; }}
+.checkbox-list label.checkbox, label.checkbox {{ display: flex; align-items: center;
+  gap: 8px; flex: 0 0 auto; min-height: 24px; margin: 0; padding: 3px 2px;
+  color: var(--text); font-size: 13px; line-height: 1.3; cursor: pointer; }}
+label.checkbox input {{ margin: 0; flex: 0 0 auto; }}
+.checkbox-empty {{ margin: 4px 0 0; color: var(--muted); font-size: 12px; }}
+.other-ke {{ margin-top: 8px; }}
+.other-ke > summary {{ list-style: none; display: inline-flex; cursor: pointer; }}
+.other-ke > summary::-webkit-details-marker {{ display: none; }}
+.other-ke .checkbox-list {{ max-height: 230px; }}
+.help h1 {{ font-size: 20px; margin: 4px 0 8px; }}
+.help h2 {{ font-size: 15px; margin: 14px 0 6px; }}
+.help p, .help li {{ line-height: 1.5; }}
+.help pre {{ background: var(--input); border: 1px solid var(--border);
+  border-radius: 6px; padding: 8px 10px; overflow-x: auto; white-space: pre-wrap; }}
+.help code {{ background: var(--surface2); border-radius: 4px; padding: 1px 4px; }}
 .chip {{ display: inline-block; border-radius: 10px; padding: 2px 9px;
   font-size: 11px; font-weight: 600; background: var(--surface2);
   color: var(--muted); border: 1px solid var(--border); }}
-.chip.ok {{ color: var(--ok); border-color: var(--ok); background: transparent; }}
-.chip.info {{ color: var(--accent); border-color: var(--accent);
-  background: transparent; }}
-.chip.warn {{ color: var(--warn); border-color: var(--warn);
-  background: transparent; }}
-.chip.danger {{ color: var(--error); border-color: var(--error);
-  background: transparent; }}
-.chip.muted {{ color: var(--muted); border-color: var(--border); }}
+.chip.ok {{ color: var(--text); border-color: var(--ok);
+  background: rgba(16, 185, 129, .18);
+  background: color-mix(in srgb, var(--ok) 18%, var(--surface)); }}
+.chip.info {{ color: var(--text); border-color: var(--accent);
+  background: rgba(6, 182, 212, .18);
+  background: color-mix(in srgb, var(--accent) 18%, var(--surface)); }}
+.chip.warn {{ color: var(--text); border-color: var(--warn);
+  background: rgba(245, 158, 11, .18);
+  background: color-mix(in srgb, var(--warn) 18%, var(--surface)); }}
+.chip.danger {{ color: var(--text); border-color: var(--error);
+  background: rgba(239, 68, 68, .18);
+  background: color-mix(in srgb, var(--error) 18%, var(--surface)); }}
+.chip.muted {{ color: var(--text); border-color: var(--border);
+  background: var(--surface2); }}
 .error {{ background: var(--surface2); border: 1px solid var(--error);
   color: var(--error); border-radius: 6px; padding: 8px 12px; margin: 0 0 10px;
   font-weight: 600; }}
@@ -287,8 +351,17 @@ td.number, th.number {{ text-align: right; }}
   width: 30px; height: 26px; border-radius: 14px; color: var(--muted); }}
 .theme-pill a:hover {{ background: var(--hover); text-decoration: none; }}
 .theme-pill a.active {{ background: var(--accent); color: var(--accent-text); }}
-.ov-cards {{ display: grid; grid-template-columns: repeat(4, minmax(0, 1fr));
+.ov-cards {{ display: grid; grid-template-columns: repeat(6, minmax(0, 1fr));
   gap: 12px; margin: 0 0 12px; }}
+.ov-status-row {{ display: flex; align-items: center; gap: 10px;
+  padding: 6px 0; border-bottom: 1px solid var(--border); }}
+.ov-status-row:last-child {{ border-bottom: none; }}
+.ov-status-row .name {{ flex: 1; font-size: 13px; }}
+.ov-status-row .num {{ min-width: 54px; text-align: right; font-weight: 600; }}
+.ov-status-row .pct {{ min-width: 44px; text-align: right; color: var(--muted);
+  font-size: 12px; }}
+.ov-quick {{ display: flex; flex-wrap: wrap; gap: 8px; }}
+.ov-quick .btn {{ padding: 9px 14px; }}
 .ov-card {{ display: flex; justify-content: space-between; gap: 10px;
   background: var(--surface); border: 1px solid var(--border);
   border-radius: 10px; padding: 14px; }}
@@ -319,7 +392,7 @@ td.number, th.number {{ text-align: right; }}
   font-size: 12px; }}
 .ov-menu-body a:hover {{ background: var(--hover); text-decoration: none; }}
 .ov-menu-body a.active {{ color: var(--accent); font-weight: 600; }}
-.ov-table {{ border: none; background: transparent; }}
+.ov-table {{ border: none; background: transparent; width: 100%; }}
 .ov-table th {{ background: transparent; border-top: 1px solid var(--border);
   border-bottom: 1px solid var(--border); padding: 8px 10px; }}
 .ov-table td {{ padding: 8px 10px; }}
@@ -369,6 +442,7 @@ td.number, th.number {{ text-align: right; }}
 @media (max-width: 900px) {{
   .sidebar {{ width: 190px; flex-basis: 190px; }}
   .content {{ padding: 0 12px 20px; }}
+  .ov-cards {{ grid-template-columns: repeat(3, minmax(0, 1fr)); }}
 }}
 @media (max-width: 760px) {{
   .shell {{ display: block; }}
@@ -399,6 +473,25 @@ progress.bar {{ width: 100%; height: 6px; appearance: none; -webkit-appearance: 
 progress.bar::-webkit-progress-bar {{ background: var(--surface2); border-radius: 3px; }}
 progress.bar::-webkit-progress-value {{ background: var(--accent); border-radius: 3px; }}
 progress.bar::-moz-progress-bar {{ background: var(--accent); border-radius: 3px; }}
+:focus-visible {{ outline: 2px solid var(--accent); outline-offset: 2px; }}
+.skip-link {{ position: absolute; left: -9999px; top: 0; z-index: 100;
+  background: var(--surface); color: var(--text); padding: 8px 12px; }}
+.skip-link:focus {{ left: 8px; top: 8px; }}
+.empty-state {{ padding: 28px 12px; text-align: center; color: var(--muted); }}
+@media (max-width: 760px) {{
+  .table-wrap table, .table-wrap thead, .table-wrap tbody,
+  .table-wrap th, .table-wrap td, .table-wrap tr {{ display: block; width: 100%; }}
+  .table-wrap thead {{ display: none; }}
+  .table-wrap tr {{ border: 1px solid var(--border); border-radius: 8px;
+    margin-bottom: 10px; padding: 6px 8px; background: var(--surface); }}
+  .table-wrap td {{ border: none; padding: 5px 0; text-align: left; }}
+  .table-wrap td::before {{ content: attr(data-label); display: block;
+    font-size: 11px; color: var(--muted); }}
+  .table-wrap td.number {{ text-align: left; }}
+}}
+@media (prefers-reduced-motion: reduce) {{
+  *, *::before, *::after {{ transition: none !important; animation: none !important; }}
+}}
 """
 
 #: Свёрнутые фильтры остаются свёрнутыми при переходах: состояние в браузере.
@@ -495,6 +588,85 @@ FILTER_SCRIPT = """
     });
   });
 
+  // Мягкая подсказка существующего значения: клик подставляет его в поле.
+  function normalizeHint(value) {
+    return String(value || '').replace(/ё/g, 'е').replace(/Ё/g, 'Е')
+      .trim().replace(/\s+/g, ' ').toLowerCase();
+  }
+  function isHintWord(text) {
+    return text.length >= 4 && /^[a-zа-я]+$/.test(text);
+  }
+  function hintDistance(a, b) {
+    if (Math.abs(a.length - b.length) > 2) return 3;
+    var prev = [], cur, i, j;
+    for (j = 0; j <= b.length; j++) prev[j] = j;
+    for (i = 1; i <= a.length; i++) {
+      cur = [i];
+      for (j = 1; j <= b.length; j++) {
+        cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1,
+          prev[j - 1] + (a.charAt(i - 1) === b.charAt(j - 1) ? 0 : 1));
+      }
+      prev = cur;
+    }
+    return prev[b.length];
+  }
+  function showSoftHint(input) {
+    var box = document.getElementById(input.dataset.softHint);
+    if (!box) return;
+    var query = normalizeHint(input.value);
+    if (!query) { box.hidden = true; return; }
+    var field = input.dataset.field || '';
+    var kind = input.dataset.kind || '';
+    var unique = input.dataset.unique === '1';
+    var noFuzzy = ['serial_no', 'mac', 'ip', 'phone', 'phone_number',
+                   'imei', 'inventory_no', 'code', 'ke'].indexOf(field) >= 0 ||
+                  ['int', 'float', 'ip', 'mac'].indexOf(kind) >= 0;
+    var options = input.list ? Array.prototype.slice.call(input.list.options) : [];
+    var best = null;
+    var seen = {};
+    options.forEach(function (option) {
+      var value = String(option.value || option.textContent || '').trim();
+      if (!value || seen[value]) return;
+      seen[value] = true;
+      var candidate = normalizeHint(value);
+      if (!candidate) return;
+      if (candidate === query) {
+        if (!best || best.kind !== 'exact') best = { value: value, kind: 'exact' };
+        return;
+      }
+      if (noFuzzy || (best && best.kind === 'exact')) return;
+      if (!isHintWord(query) || !isHintWord(candidate)) return;
+      var dist = hintDistance(query, candidate);
+      if (dist >= 1 && dist <= 2 && (!best || dist < best.dist)) {
+        best = { value: value, kind: 'similar', dist: dist };
+      }
+    });
+    if (!best) { box.hidden = true; return; }
+    if (best.kind === 'exact' && !unique &&
+        String(input.value).trim() === best.value) {
+      box.hidden = true; return;
+    }
+    var label = best.kind === 'exact'
+      ? (unique ? 'Уже есть: ' : 'Есть значение: ') + best.value
+      : 'Похожее значение: ' + best.value;
+    box.textContent = '';
+    var link = document.createElement('a');
+    link.href = '#';
+    link.textContent = label;
+    link.addEventListener('mousedown', function (event) { event.preventDefault(); });
+    link.addEventListener('click', function (event) {
+      event.preventDefault();
+      input.value = best.value;
+      box.hidden = true;
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    box.appendChild(link);
+    box.hidden = false;
+  }
+  document.querySelectorAll('input[data-soft-hint]').forEach(function (input) {
+    input.addEventListener('input', function () { showSoftHint(input); });
+  });
+
   // Выбор вида техники сразу показывает номера этого вида.
   document.querySelectorAll('select[data-submit]').forEach(function (select) {
     select.addEventListener('change', function () {
@@ -513,12 +685,37 @@ FILTER_SCRIPT = """
     });
   });
 
+  // Сохранение условий фильтра: имя спрашиваем и отправляем вместе с формой.
+  document.querySelectorAll('[data-save-filter]').forEach(function (button) {
+    button.addEventListener('click', function () {
+      var form = button.closest('form');
+      if (!form) return;
+      var name = window.prompt('Название условий:');
+      if (!name || !name.trim()) return;
+      var input = form.querySelector('#save-filter-name');
+      if (input) input.value = name.trim();
+      form.submit();
+    });
+  });
+
   // Кнопка «Отмена»: назад по истории браузера.
   document.querySelectorAll('[data-back]').forEach(function (button) {
     button.addEventListener('click', function (event) {
       event.preventDefault();
       window.history.back();
     });
+  });
+
+  // Клавиатура: «/» — поиск, Escape — закрыть список подсказок.
+  document.addEventListener('keydown', function (event) {
+    var target = event.target;
+    var typing = target && (target.tagName === 'INPUT' ||
+      target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' ||
+      target.isContentEditable);
+    if (event.key === '/' && !typing) {
+      var search = document.querySelector('.top-search input');
+      if (search) { event.preventDefault(); search.focus(); }
+    }
   });
 })();
 </script>
@@ -657,17 +854,22 @@ SECTIONS: tuple[tuple[str, str, bool], ...] = (
     ("/overview", "Обзор", False),
     ("/search", "Поиск", False),
     ("/drafts", "Черновики", False),
-    ("/entity/computers", "Компьютеры", False),
     ("/entity/workplaces", "Рабочие места", False),
     ("/entity/users", "Пользователи", False),
+    ("/tickets", "Заявки и изменения", False),
+    ("/org", "Подразделения и локации", False),
     ("/software", "Программы и лицензии", False),
     ("/inventory", "Инвентаризация", False),
     ("/reports", "Отчёты", False),
     ("/audit", "История изменений", False),
 )
+#: Группа «Компьютеры»: ПК и ноутбуки.
+COMPUTER_SECTIONS: tuple[tuple[str, str, bool], ...] = (
+    ("/entity/computers", "ПК", False),
+    ("/entity/laptops", "Ноутбуки", False),
+)
 #: Группа «Оборудование»: виды техники и картриджи.
 EQUIPMENT_SECTIONS: tuple[tuple[str, str, bool], ...] = (
-    ("/entity/laptops", "Ноутбуки", False),
     ("/entity/printers", "Принтеры", False),
     ("/entity/monitors", "Мониторы", False),
     ("/entity/phones", "Телефоны", False),
@@ -678,6 +880,7 @@ REFERENCE_SECTIONS: tuple[tuple[str, str, bool], ...] = ()
 #: Последние разделы.
 LAST_SECTIONS: tuple[tuple[str, str, bool], ...] = (
     ("/reminders", "Напоминания", False),
+    ("/itsm/groups", "Рабочие группы и SLA", True),
     ("/settings", "Настройки", True),
     ("/accounts", "Учётные записи", True),
     ("/server", "Веб-сервер", True),
@@ -692,6 +895,12 @@ _ICON_PATHS = {
     "search": "<circle cx='11' cy='11' r='6'/><path d='M20 20l-4.5-4.5'/>",
     "computer": "<rect x='3' y='4' width='18' height='12' rx='2'/>"
                 "<path d='M8 20h8M12 16v4'/>",
+    "laptop": "<rect x='4' y='5' width='16' height='10' rx='2'/>"
+              "<path d='M2 19h20'/>",
+    "boxes": "<path d='M12 3l4 2.2v4.6L12 12 8 9.8V5.2z'/>"
+             "<path d='M6 12l4 2.2v4.6L6 21l-4-2.2v-4.6z'/>"
+             "<path d='M18 12l4 2.2v4.6L18 21l-4-2.2v-4.6z'/>"
+             "<path d='M8 5.2L4 7.4M16 5.2l4 2.2M6 14.2l-4 2.2M18 14.2l4 2.2'/>",
     "device": "<rect x='3' y='5' width='18' height='14' rx='2'/>"
               "<path d='M7 10h10M7 14h6'/>",
     "workplace": "<path d='M3 7h18M5 7v13M19 7v13M5 13h14'/>",
@@ -735,7 +944,7 @@ _LINK_ICONS = {
     "/search": "search",
     "/drafts": "note",
     "/entity/computers": "computer",
-    "/entity/laptops": "computer",
+    "/entity/laptops": "laptop",
     "/entity/printers": "device",
     "/entity/monitors": "computer",
     "/entity/phones": "device",
@@ -750,6 +959,7 @@ _LINK_ICONS = {
     "/settings": "settings",
     "/accounts": "user",
     "/server": "device",
+    "/help": "report",
 }
 
 
@@ -794,11 +1004,45 @@ def layout(title: str, account: dict | None, body: str, active: str = "",
     """Страница с верхней панелью и боковым меню, как в программе."""
     sidebar = ""
     topbar = ""
-    if account is not None:
+    if account is not None and str(account.get("role")) == "requester":
+        if not _portal_enabled():
+            links = [_menu_link("/help", "Справка", active)]
+        else:
+            links = [
+                _menu_link("/portal", "Портал заявителя", active),
+                _menu_link("/portal/new", "Подать заявку", active),
+                _menu_link("/portal/tickets", "Мои заявки", active),
+                _menu_link("/help", "Справка", active),
+            ]
+        sync_time = datetime.now().strftime("%H:%M")
+        sidebar = (
+            "<div class='sidebar'>"
+            f"<div class='side-brand'>{icon('boxes', 20)}<span>CMDB</span></div>"
+            f"{''.join(links)}"
+            "</div>"
+        )
+        role_label = "Заявитель"
+        topbar = (
+            "<div class='topbar'><span class='spacer'></span>"
+            f"<div class='who'><b>{esc(account.get('login'))}</b>"
+            f"<span>{esc(role_label)}</span></div>"
+            "<form method='post' action='/logout'>"
+            "<button class='btn btn-ghost'>Выйти</button></form></div>"
+        )
+    elif account is not None:
         is_admin = str(account.get("role")) == "admin"
         links = [_menu_link(href, label, active)
                  for href, label, admin_only in SECTIONS
                  if is_admin or not admin_only]
+        computer_links = [
+            _menu_link(href, label, active)
+            for href, label, admin_only in COMPUTER_SECTIONS
+            if is_admin or not admin_only
+        ]
+        links.append(
+            "<details class='nav-group'><summary>Компьютеры</summary>"
+            + "".join(computer_links) + "</details>"
+        )
         equipment_links = [
             _menu_link(href, label, active)
             for href, label, admin_only in EQUIPMENT_SECTIONS
@@ -823,10 +1067,11 @@ def layout(title: str, account: dict | None, body: str, active: str = "",
         links += [_menu_link(href, label, active)
                   for href, label, admin_only in LAST_SECTIONS
                   if is_admin or not admin_only]
+        links.append(_menu_link("/help", "Справка", active))
         sync_time = datetime.now().strftime("%H:%M")
         sidebar = (
             "<div class='sidebar'>"
-            f"<div class='side-brand'>{icon('overview', 20)}<span>CMDB</span></div>"
+            f"<div class='side-brand'>{icon('boxes', 20)}<span>CMDB</span></div>"
             f"{''.join(links)}"
             "<div class='conn-card'>"
             "<div class='conn-row'><span class='conn-dot'></span>"
@@ -840,7 +1085,8 @@ def layout(title: str, account: dict | None, body: str, active: str = "",
         scope = f" · {account.get('department')}" if account.get("department") else ""
         role = str(account.get("role") or "")
         role_label = {"admin": "Администратор", "editor": "Редактор",
-                      "viewer": "Просмотр"}.get(role, role)
+                      "viewer": "Просмотр",
+                      "requester": "Заявитель"}.get(role, role)
         target = next_url or active or "/overview"
         if theme == "light":
             toggle = (
@@ -858,6 +1104,8 @@ def layout(title: str, account: dict | None, body: str, active: str = "",
             "<input name='q' placeholder='Поиск по CMDB…' aria-label='Поиск'>"
             "</form>"
             "<span class='spacer'></span>"
+            f"<a class='icon-btn' href='{esc(target)}' title='Обновить'>"
+            f"{icon('sync', 18)}</a>"
             f"{toggle}"
             f"<div class='who'><b>{esc(account.get('login'))}</b>"
             f"<span>{esc(role_label)}{esc(scope)}</span></div>"
@@ -870,7 +1118,9 @@ def layout(title: str, account: dict | None, body: str, active: str = "",
         f"<!doctype html><html lang='ru' data-theme='{theme_attr}'><head>"
         "<meta charset='utf-8'>"
         "<meta name='viewport' content='width=device-width, initial-scale=1'>"
-        f"<title>{esc(title)} — CMDB</title><style{marker}>{CSS}</style>"
+        f"<title>{esc(title)} — CMDB</title>"
+        "<link rel='icon' href='/favicon.ico'>"
+        f"<style{marker}>{CSS}</style>"
         "</head><body>"
         f"<div class='shell'>{sidebar}<div class='content'>"
         f"{topbar}<div class='page-head'><div><h1>{esc(title)}</h1>"
@@ -890,6 +1140,7 @@ def login_layout(body: str, nonce: str = "", theme: str = "dark") -> str:
         "<meta charset='utf-8'>"
         "<meta name='viewport' content='width=device-width, initial-scale=1'>"
         "<title>Вход — CMDB</title>"
+        "<link rel='icon' href='/favicon.ico'>"
         f"<style{marker}>{CSS}</style></head><body>{body}</body></html>"
     )
 
@@ -914,7 +1165,8 @@ def render_table(sheet: Table) -> str:
     body = "".join(
         "<tr>"
         + "".join(
-            f"<td{' class=number' if index in sheet.numeric else ''}>{cell}</td>"
+            f"<td data-label='{esc(sheet.columns[index] if index < len(sheet.columns) else '')}'"
+            f"{' class=number' if index in sheet.numeric else ''}>{cell}</td>"
             for index, cell in enumerate(row)
         )
         + "</tr>"
@@ -922,7 +1174,7 @@ def render_table(sheet: Table) -> str:
     )
     if not sheet.rows:
         body = (
-            f"<tr><td colspan='{max(1, len(sheet.columns))}' class='muted'>"
+            f"<tr><td colspan='{max(1, len(sheet.columns))}' class='muted empty-state'>"
             f"{esc(sheet.empty)}</td></tr>"
         )
     foot = f"<p class='foot'>{esc(sheet.foot)}</p>" if sheet.foot else ""
@@ -950,6 +1202,7 @@ __all__ = [
     "DARK",
     "LIGHT",
     "SECTIONS",
+    "COMPUTER_SECTIONS",
     "EQUIPMENT_SECTIONS",
     "REFERENCE_SECTIONS",
     "LAST_SECTIONS",

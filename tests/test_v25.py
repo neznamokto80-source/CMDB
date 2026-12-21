@@ -89,7 +89,7 @@ def test_quality_finds_missing_serial(services):
     """Отчёт находит технику без серийного номера."""
     services.computers.create({"inventory_no": "PC-0001"}, "tester")
     services.computers.create({"inventory_no": "PC-0002", "serial_no": "SN1"}, "tester")
-    services.computers.create({"inventory_no": "PC-0003", "serial_no": "SN1"}, "tester")
+    services.computers.create({"inventory_no": "PC-0003", "serial_no": "SN2"}, "tester")
     problems = {issue["object"] for issue in services.quality.report()
                 if "серийн" in issue["problem"]}
     assert "PC-0001" in problems

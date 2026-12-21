@@ -5,7 +5,7 @@ import copy
 import time
 
 import pytest
-from PyQt5.QtCore import Qt
+from PyQt5.QtCore import QCoreApplication, QEvent, Qt
 from PyQt5.QtTest import QTest
 
 from db.attrs import ATTRS, DICT_MENU_CODES, DICT_TITLES
@@ -45,9 +45,14 @@ def window(qapp, services, tmp_path, monkeypatch):
     win.show()
     qapp.processEvents()
     yield win
-    style.apply_theme(qapp, tokens.DEFAULT_THEME)
+    # Сначала закрываем и удаляем окно, потом возвращаем тему: иначе
+    # setStyleSheet переполировывает все старые окна и каждый тест всё дольше.
     win.close()
     win.deleteLater()
+    QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+    qapp.processEvents()
+    style.apply_theme(qapp, tokens.DEFAULT_THEME)
+    QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
     qapp.processEvents()
 
 
@@ -75,7 +80,7 @@ def _expected_sections(window) -> list[tuple[str, object]]:
         ("Обзор", window.overview_tab),
         ("Поиск", window.search_tab),
         ("Черновики", window.drafts_tab),
-        ("Компьютеры", window.computers_tab),
+        ("ПК", window.computers_tab),
         ("Ноутбуки", window.laptops_tab),
         ("Принтеры", window.printers_tab),
         ("Мониторы", window.monitors_tab),
@@ -84,6 +89,7 @@ def _expected_sections(window) -> list[tuple[str, object]]:
         ("Размещение", window.links_tab),
         ("Выдача", window.assignments_tab),
         ("Пользователи", window.users_tab),
+        ("Заявки и изменения", window.tickets_tab),
         ("Программы и лицензии", window.software_tab),
         ("Инвентаризация", window.inventory_tab),
         ("История изменений", window.audit_tab),
@@ -91,6 +97,8 @@ def _expected_sections(window) -> list[tuple[str, object]]:
         ("Качество данных", window.quality_tab),
         ("Картриджи", window.cartridges_tab),
     ]
+    expected.append(("Подразделения и локации", window.org_tab))
+    expected.append(("Рабочие группы и SLA", window.groups_tab))
     for tab in window.dictionary_tabs:
         title = DICT_TITLES.get(tab.code, ATTRS.get(tab.code, tab.code))
         expected.append((title, tab))
@@ -217,8 +225,7 @@ def test_topbar_user_and_global_search(window, services, qapp, monkeypatch):
     qapp.processEvents()
     deadline = time.monotonic() + 5
     while time.monotonic() < deadline and window.search_tab._task is not None:
-        qapp.processEvents()
-        time.sleep(0.02)
+        QTest.qWait(20)
     qapp.processEvents()
     assert window.current_section() is window.search_tab
     assert window.search_tab.search.text() == "РМ-9001"
@@ -258,10 +265,7 @@ def test_overview_uses_real_database_data(window, services, qapp, monkeypatch):
     assert cards["workplaces"].value_label.text() == "1"
     assert cards["users"].value_label.text() == "1"
 
-    assert overview.type_rows["computers"].count_label.text() == "2"
-    assert overview.type_rows["laptops"].count_label.text() == "1"
-    assert overview.type_rows["printers"].count_label.text() == "1"
-    assert overview.type_rows["monitors"].count_label.text() == "0"
+    assert not hasattr(overview, "type_rows")
     assert overview.status_rows["active"].count_label.text() == "2"
     assert overview.status_rows["storage"].count_label.text() == "1"
     assert overview.status_rows["repair"].count_label.text() == "1"

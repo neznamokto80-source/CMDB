@@ -36,6 +36,7 @@ from utils import validators
 from utils.diff import diff_dicts
 from utils.errors import (
     ConflictError,
+    DatabaseError,
     NotFoundError,
     StaleVersionError,
     ValidationError,
@@ -102,11 +103,11 @@ class VersionedRepository:
         start = f"{prefix}-"
         numbers: list[int] = []
         for row in self.db.query(
-            f"SELECT DISTINCT {self.key_field} AS key FROM {self.table}"
+            f"SELECT DISTINCT {self.key_field} AS key_value FROM {self.table}"
             f" WHERE {self.key_field} LIKE ?",
             (start + "%",),
         ):
-            tail = str(row["key"])[len(start):]
+            tail = str(row["key_value"])[len(start):]
             if tail.isdigit():
                 numbers.append(int(tail))
         number = max(numbers, default=0) + 1
@@ -253,6 +254,19 @@ class VersionedRepository:
     def get_current(self, key: str) -> dict | None:
         """Актуальная версия записи или None."""
         row = self._current_row(self.db.connection(), self.normalize_key(key))
+        return dict(row) if row else None
+
+    def get_current_by_serial(self, serial: str) -> dict | None:
+        """Актуальная версия записи по серийному номеру (или None)."""
+        text = str(serial or "").strip()
+        if not text:
+            return None
+        extra, extra_params = self._type_filter()
+        row = self.db.query_one(
+            f"SELECT * FROM {self.table} WHERE serial_no = ? AND valid_to IS NULL"
+            + extra,
+            [text] + extra_params,
+        )
         return dict(row) if row else None
 
     def get_at(self, key: str, moment: str | datetime) -> dict | None:
@@ -483,6 +497,20 @@ class VersionedRepository:
                 field=self.key_field,
                 message=f"{self.label} «{key}» уже есть в актуальных записях",
             )
+            if "serial_no" in self.columns:
+                serial = str(cleaned.get("serial_no") or "").strip()
+                if serial:
+                    row = conn.execute(
+                        "SELECT 1 FROM devices WHERE "
+                        "LOWER(TRIM(COALESCE(serial_no, ''))) = LOWER(?) "
+                        "AND valid_to IS NULL",
+                        (serial,),
+                    ).fetchone()
+                    if row is not None:
+                        raise ValidationError(
+                            "serial_no",
+                            f"Серийный номер «{serial}» уже используется",
+                        )
             self._validate_references(conn, cleaned)
             self._validate_status(conn, cleaned)
             row_id = self._insert_version(conn, cleaned, moment, user)
@@ -543,6 +571,20 @@ class VersionedRepository:
 
             self._validate_references(conn, merged)
             self._validate_status(conn, merged)
+            if "serial_no" in self.columns and "serial_no" in cleaned:
+                serial = str(cleaned.get("serial_no") or "").strip()
+                if serial:
+                    row = conn.execute(
+                        "SELECT 1 FROM devices WHERE "
+                        "LOWER(TRIM(COALESCE(serial_no, ''))) = LOWER(?) "
+                        "AND valid_to IS NULL AND inventory_no <> ?",
+                        (serial, key),
+                    ).fetchone()
+                    if row is not None:
+                        raise ValidationError(
+                            "serial_no",
+                            f"Серийный номер «{serial}» уже используется",
+                        )
             moment = next_after(str(current["valid_from"]))
             self._close_version(conn, int(current["row_id"]), moment)
             row_id = self._insert_version(conn, merged, moment, user)
@@ -685,6 +727,10 @@ class VersionedRepository:
             cursor = conn.execute(sql, params)
         except sqlite3.IntegrityError as exc:
             raise ConflictError(self._humanize(exc, values)) from exc
+        if cursor.lastrowid is None:
+            raise DatabaseError(
+                f"Не удалось получить ID новой записи таблицы {self.data_table}"
+            )
         row_id = int(cursor.lastrowid)
         if self.entity_id_column:
             conn.execute(

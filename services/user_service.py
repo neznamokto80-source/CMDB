@@ -16,6 +16,10 @@ from db.connection import Database
 from repositories.user_equipment import UserEquipmentRepository
 from repositories.users import UserRepository
 from repositories.workplaces import WorkplaceRepository
+from utils.errors import ValidationError
+from utils.numbering import number_prefix
+from utils.soft_hints import normalize_value
+from utils.validators import validate_fio
 
 logger = logging.getLogger(__name__)
 
@@ -23,9 +27,11 @@ logger = logging.getLogger(__name__)
 class UserService:
     """Бизнес-операции над справочником пользователей."""
 
-    def __init__(self, database: Database, user: str = "", lenient_codes: bool = False):
+    def __init__(self, database: Database, user: str = "",
+                 lenient_codes: bool = False, config=None):
         self.db = database
         self.user = user or "system"
+        self.config = config
         self.repo = UserRepository(database, lenient_codes)
         self.workplaces = WorkplaceRepository(database, lenient_codes)
         self.assignments = UserEquipmentRepository(database)
@@ -57,6 +63,53 @@ class UserService:
             self.workplaces.update(str(workplace["code"]), {"user_login": None}, author)
 
         self.repo.soft_delete(login, author)
+
+    # --- ответственный по имени ---------------------------------------
+    def find_by_name(self, name: str) -> str | None:
+        """Логин сотрудника по логину или ФИО (без учёта регистра)."""
+        text = normalize_value(name)
+        if not text:
+            return None
+        rows = self.db.query(
+            "SELECT login, fio FROM users"
+            " WHERE valid_to IS NULL AND IFNULL(is_draft, 0) = 0"
+        )
+        for row in rows:
+            login = str(row["login"] or "").strip()
+            fio = str(row["fio"] or "").strip()
+            if normalize_value(login) == text:
+                return login
+            if fio and normalize_value(fio) == text:
+                return login
+        return None
+
+    def ensure_by_name(self, name: str, user: str | None = None) -> str:
+        """Логин для поля «Ответственный»: находит или заводит сотрудника.
+
+        Если введено уже известное имя или логин — возвращается логин.
+        Новое имя сохраняется в справочнике пользователей (ФИО), чтобы
+        ответственный отображался и находился поиском. Пустое значение
+        возвращает пустую строку: ответственного можно снять.
+        """
+        text = " ".join(str(name or "").split())
+        if not text:
+            return ""
+        found = self.find_by_name(text)
+        if found:
+            return found
+        try:
+            fio = validate_fio(text, "user_login")
+        except ValidationError as exc:
+            raise ValidationError(
+                "user_login", f"Ответственный: {exc.message}"
+            ) from exc
+        prefix = number_prefix(self.config, "users")
+        login = self.repo.next_key(prefix)
+        self.create(
+            {"login": login, "fio": fio or text, "status": "active"},
+            user or self.user,
+        )
+        return login
 
     # --- чтение -------------------------------------------------------
     def get_current(self, business_key: str) -> dict | None:

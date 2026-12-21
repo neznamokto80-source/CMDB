@@ -246,7 +246,7 @@ FIELDS: dict[str, tuple[Field, ...]] = {
 ENTITY_LABELS = {
     "workplaces": "Рабочее место",
     "users": "Пользователь",
-    "computers": "Компьютер",
+    "computers": "ПК",
     "laptops": "Ноутбук",
     "printers": "Принтер",
     "monitors": "Монитор",
@@ -255,7 +255,7 @@ ENTITY_LABELS = {
 ENTITY_LABELS_PLURAL = {
     "workplaces": "Рабочие места",
     "users": "Пользователи",
-    "computers": "Компьютеры",
+    "computers": "ПК",
     "laptops": "Ноутбуки",
     "printers": "Принтеры",
     "monitors": "Мониторы",

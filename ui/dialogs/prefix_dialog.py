@@ -17,6 +17,12 @@ from PyQt5.QtWidgets import (
     QVBoxLayout,
 )
 
+from ui.dialogs.changes_dialog import (
+    ReviewField,
+    diff_fields,
+    review_changes,
+    snapshot,
+)
 from utils.fields import ENTITY_LABELS
 from utils.numbering import (
     NUMBERING_ENTITIES,
@@ -36,6 +42,7 @@ class PrefixDialog(QDialog):
         self.setWindowTitle("Префиксы номеров")
         self.setMinimumWidth(520)
         self._build_ui()
+        self._initial_values = snapshot(self._review_fields())
 
     def _build_ui(self) -> None:
         root = QVBoxLayout(self)
@@ -66,11 +73,25 @@ class PrefixDialog(QDialog):
         buttons = QDialogButtonBox(
             QDialogButtonBox.Ok | QDialogButtonBox.Cancel, self
         )
-        buttons.button(QDialogButtonBox.Ok).setText("Сохранить")
+        buttons.button(QDialogButtonBox.Ok).setText("Проверить")
+        buttons.button(QDialogButtonBox.Ok).setObjectName("primary")
         buttons.button(QDialogButtonBox.Cancel).setText("Отмена")
-        buttons.accepted.connect(self.accept)
+        buttons.accepted.connect(self.review)
         buttons.rejected.connect(self.reject)
         root.addWidget(buttons)
+
+    def _review_fields(self) -> list[ReviewField]:
+        """Префиксы разделов для окна изменений."""
+        return [
+            ReviewField(entity, ENTITY_LABELS[entity], widget=edit)
+            for entity, edit in self._edits.items()
+        ]
+
+    def review(self) -> None:
+        """Показывает изменения и сохраняет после подтверждения."""
+        changes = diff_fields(self._review_fields(), self._initial_values)
+        if review_changes(self, changes):
+            self.accept()
 
     def values(self) -> dict[str, str]:
         """Введённые префиксы по разделам."""

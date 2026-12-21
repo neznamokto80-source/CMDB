@@ -15,6 +15,7 @@ sqlite3.Connection: execute/executemany/executescript, строки с дост�
 from __future__ import annotations
 
 import importlib
+import importlib.util
 import logging
 import re
 import sqlite3
@@ -23,14 +24,107 @@ from typing import Iterable, Sequence
 
 from db.dialect import Dialect, get_dialect, normalize_engine, split_scripts
 from utils.errors import DatabaseError
+from utils.secrets_store import (
+    apply_password_to_dsn,
+    dsn_has_password,
+    sanitize,
+)
 
 logger = logging.getLogger(__name__)
 
 DRIVER_HINTS = {
-    "postgresql": "Установите драйвер: pip install psycopg2-binary",
-    "mssql": "Установите драйвер: pip install pyodbc и ODBC Driver for SQL Server",
-    "oracle": "Установите драйвер: pip install oracledb",
+    "postgresql": "Установите драйвер: python -m pip install psycopg2-binary "
+                  "(или psycopg[binary]) и перезапустите программу.",
+    "mssql": "Установите драйвер: python -m pip install pyodbc, затем "
+             "установите «ODBC Driver 18 for SQL Server» с сайта Microsoft "
+             "и перезапустите программу.",
+    "oracle": "Установите драйвер: python -m pip install oracledb "
+              "и перезапустите программу.",
 }
+
+#: Поддерживаемые драйверы ODBC для SQL Server.
+MSSQL_DRIVERS = (
+    "ODBC Driver 18 for SQL Server",
+    "ODBC Driver 17 for SQL Server",
+    "ODBC Driver 13 for SQL Server",
+    "SQL Server",
+)
+
+DRIVER_MODULES = {
+    "postgresql": ("psycopg2", "psycopg"),
+    "mssql": ("pyodbc",),
+    "oracle": ("oracledb",),
+}
+
+
+def driver_available(engine: object) -> bool:
+    """Установлен ли драйвер выбранной СУБД (без импорта драйвера)."""
+    name = normalize_engine(engine)
+    if name == "sqlite":
+        return True
+    for module in DRIVER_MODULES.get(name, ()):
+        try:
+            if importlib.util.find_spec(module) is not None:
+                return True
+        except (ImportError, ValueError):
+            continue
+    return False
+
+
+def driver_hint(engine: object) -> str:
+    """Понятная подсказка, если драйвер СУБД не установлен."""
+    name = normalize_engine(engine)
+    if name == "sqlite" or driver_available(name):
+        return ""
+    return DRIVER_HINTS.get(name, "")
+
+
+def component_status(engine: object) -> dict:
+    """Проверяет драйвер для выбранной СУБД и даёт текст, что установить."""
+    name = normalize_engine(engine)
+    if name == "sqlite":
+        return {"ok": True, "message": "", "hint": ""}
+    hint = DRIVER_HINTS.get(name, "")
+    if name == "postgresql":
+        if (importlib.util.find_spec("psycopg2") is not None
+                or importlib.util.find_spec("psycopg") is not None):
+            return {"ok": True, "message": "", "hint": ""}
+        return {
+            "ok": False,
+            "message": "Не установлен драйвер PostgreSQL (psycopg2 или psycopg).",
+            "hint": hint,
+        }
+    if name == "mssql":
+        if importlib.util.find_spec("pyodbc") is None:
+            return {
+                "ok": False,
+                "message": "Не установлен драйвер MSSQL (pyodbc).",
+                "hint": hint,
+            }
+        try:
+            pyodbc = importlib.import_module("pyodbc")
+            drivers = list(pyodbc.drivers())
+        except Exception as exc:  # noqa: BLE001 - показываем причину
+            return {
+                "ok": False,
+                "message": f"Драйвер pyodbc не работает: {exc}",
+                "hint": hint,
+            }
+        if not any(candidate in drivers for candidate in MSSQL_DRIVERS):
+            return {
+                "ok": False,
+                "message": "Не найден ODBC Driver for SQL Server.",
+                "hint": ("Установите «ODBC Driver 18 for SQL Server» с сайта "
+                         "Microsoft и перезапустите программу."),
+            }
+        return {"ok": True, "message": "", "hint": ""}
+    if importlib.util.find_spec("oracledb") is None:
+        return {
+            "ok": False,
+            "message": "Не установлен драйвер Oracle (oracledb).",
+            "hint": hint,
+        }
+    return {"ok": True, "message": "", "hint": ""}
 
 
 class Row:
@@ -211,19 +305,92 @@ class ExternalConnection:
         self._identity_cache[key] = column
         return column
 
+    def _postgres_identity_column(self, table: str) -> str | None:
+        """Колонка IDENTITY у таблицы PostgreSQL (для RETURNING)."""
+        key = table.strip('"').lower()
+        cache_key = "pg:" + key
+        if cache_key in self._identity_cache:
+            return self._identity_cache[cache_key]
+        column = None
+        try:
+            raw = self._raw.cursor()
+            raw.execute(
+                "SELECT column_name FROM information_schema.columns"
+                " WHERE table_schema = current_schema()"
+                " AND table_name = %s"
+                " AND (is_identity = 'YES'"
+                "      OR column_default LIKE 'nextval%%')"
+                " ORDER BY ordinal_position LIMIT 1",
+                (key,),
+            )
+            row = raw.fetchone()
+            raw.close()
+            if row is not None:
+                column = str(row[0])
+        except Exception:  # noqa: BLE001 - нет прав/старая версия
+            column = None
+        self._identity_cache[cache_key] = column
+        return column
+
+    def _mssql_identity_column(self, table: str) -> str | None:
+        """Имя IDENTITY-колонки таблицы MSSQL (или None)."""
+        name = table.strip('"').strip("[]")
+        key = "ms:" + name.lower()
+        if key in self._identity_cache:
+            return self._identity_cache[key]
+        column = None
+        try:
+            raw = self._raw.cursor()
+            raw.execute(
+                "SELECT name FROM sys.identity_columns"
+                " WHERE object_id = OBJECT_ID(?)", (name,),
+            )
+            row = raw.fetchone()
+            raw.close()
+            if row is not None:
+                column = str(row[0]).lower()
+        except Exception:  # noqa: BLE001 - нет прав/старая версия
+            column = None
+        self._identity_cache[key] = column
+        return column
+
     def _last_insert_id(self, sql: str, cursor) -> int | None:
         if not re.match(r"\s*INSERT\b", sql, re.I):
             return None
         try:
             if self.engine == "postgresql":
                 raw = self._raw.cursor()
-                raw.execute("SELECT LASTVAL()")
-                row = raw.fetchone()
-                raw.close()
-                return int(row[0]) if row and row[0] is not None else None
+                if not self._in_transaction:
+                    raw.execute("SELECT LASTVAL()")
+                    row = raw.fetchone()
+                    raw.close()
+                    return (int(row[0]) if row and row[0] is not None
+                            else None)
+                # В транзакции LASTVAL() без использованного счётчика
+                # прерывает её целиком. Вызов идёт внутри SAVEPOINT:
+                # при ошибке откатываемся только к точке сохранения.
+                try:
+                    raw.execute("SAVEPOINT cmdb_lastval")
+                    raw.execute("SELECT LASTVAL()")
+                    row = raw.fetchone()
+                    raw.execute("RELEASE SAVEPOINT cmdb_lastval")
+                    return int(row[0]) if row and row[0] is not None else None
+                except Exception:  # noqa: BLE001 - у таблицы нет счётчика
+                    try:
+                        raw.execute("ROLLBACK TO SAVEPOINT cmdb_lastval")
+                    except Exception:  # noqa: BLE001
+                        pass
+                    return None
+                finally:
+                    try:
+                        raw.close()
+                    except Exception:  # noqa: BLE001
+                        pass
             if self.engine == "mssql":
+                # SCOPE_IDENTITY() в новом курсоре (новой области) даёт NULL:
+                # для pyodbc используем @@IDENTITY — он живёт в сеансе.
                 raw = self._raw.cursor()
-                raw.execute("SELECT CAST(SCOPE_IDENTITY() AS BIGINT)")
+                raw.execute("SELECT CAST(@@IDENTITY AS BIGINT)")
                 row = raw.fetchone()
                 raw.close()
                 return int(row[0]) if row and row[0] is not None else None
@@ -254,9 +421,10 @@ class ExternalConnection:
                     raw.close()
                 except Exception as exc:  # noqa: BLE001
                     if self.dialect.is_exists_error(exc):
-                        logger.debug("DDL уже выполнен: %s", exc)
+                        logger.debug("DDL уже выполнен: %s",
+                                     sanitize(str(exc)))
                         return ExternalCursor()
-                    raise self._translate_error(exc) from exc
+                    raise self._translate_error(exc) from None
                 return ExternalCursor(rowcount=0)
 
             translation = self.dialect.translate_runtime(sql)
@@ -285,12 +453,37 @@ class ExternalConnection:
                             )
                         except Exception:  # noqa: BLE001
                             out_var = None
+                returning = False
+                if self.engine == "postgresql" and re.match(
+                    r"\s*INSERT\b", text, re.I
+                ) and "RETURNING" not in text.upper():
+                    match = re.match(
+                        r'\s*INSERT\s+INTO\s+("?[\w]+"?)', text, re.I
+                    )
+                    column = (
+                        self._postgres_identity_column(match.group(1))
+                        if match else None
+                    )
+                    if column:
+                        text = (
+                            text.rstrip().rstrip(";")
+                            + f' RETURNING "{column}"'
+                        )
+                        returning = True
                 if bind:
                     raw.execute(text, bind)
                 else:
                     raw.execute(text)
                 columns = [item[0] for item in (raw.description or [])]
                 lastrowid = None
+                if returning:
+                    try:
+                        row = raw.fetchone()
+                        lastrowid = (
+                            int(row[0]) if row and row[0] is not None else None
+                        )
+                    except Exception:  # noqa: BLE001
+                        lastrowid = None
                 if out_var is not None:
                     try:
                         value = out_var.get_value()
@@ -308,9 +501,9 @@ class ExternalConnection:
                     except Exception:  # noqa: BLE001
                         pass
                 if ignore and self.dialect.is_unique_error(exc):
-                    logger.debug("Дубликат пропущен: %s", exc)
+                    logger.debug("Дубликат пропущен: %s", sanitize(str(exc)))
                     return ExternalCursor(rowcount=0)
-                raise self._translate_error(exc) from exc
+                raise self._translate_error(exc) from None
 
     def executemany(self, sql: str, seq: Iterable[Sequence]):
         rows = list(seq)
@@ -333,14 +526,17 @@ class ExternalConnection:
                 raw.close()
                 return ExternalCursor(rowcount=rowcount)
             except Exception as exc:  # noqa: BLE001
-                raise self._translate_error(exc) from exc
+                raise self._translate_error(exc) from None
 
     def executescript(self, script: str):
+        extra_indexed = self.dialect.script_index_columns(script)
         for statement in split_scripts(script):
             if not statement.strip():
                 continue
             if self._is_ddl(statement):
-                translated = self.dialect.translate_ddl(statement)
+                translated = self.dialect.translate_ddl(
+                    statement, extra_indexed
+                )
                 if not translated.strip():
                     continue
                 try:
@@ -350,6 +546,26 @@ class ExternalConnection:
                         continue
                     raise
             else:
+                if self.engine == "mssql":
+                    match = re.match(
+                        r'\s*INSERT\s+(?:OR\s+IGNORE\s+)?INTO\s+'
+                        r'("?[\w]+"?)\s*\(([^)]*)\)',
+                        statement, re.I,
+                    )
+                    if match:
+                        table = match.group(1)
+                        columns = {
+                            item.strip().strip('"').lower()
+                            for item in match.group(2).split(",")
+                        }
+                        identity = self._mssql_identity_column(table)
+                        if identity and identity in columns:
+                            self.execute(f"SET IDENTITY_INSERT {table} ON")
+                            try:
+                                self.execute(statement)
+                            finally:
+                                self.execute(f"SET IDENTITY_INSERT {table} OFF")
+                            continue
                 self.execute(statement)
         return ExternalCursor()
 
@@ -562,6 +778,14 @@ def _connect_postgresql(settings: dict, timeout: float):
             ) from exc
     dsn = str(settings.get("dsn") or "").strip()
     if dsn:
+        password = str(settings.get("password") or "")
+        if password and not dsn_has_password(dsn, "postgresql"):
+            updated = apply_password_to_dsn(dsn, password, "postgresql")
+            if updated != dsn:
+                return psycopg2.connect(updated,
+                                        connect_timeout=int(timeout or 10))
+            return psycopg2.connect(dsn, password=password,
+                                    connect_timeout=int(timeout or 10))
         return psycopg2.connect(dsn, connect_timeout=int(timeout or 10))
     kwargs = {
         "host": str(settings.get("host") or "localhost"),
@@ -586,16 +810,13 @@ def _connect_mssql(settings: dict, timeout: float):
         ) from exc
     dsn = str(settings.get("dsn") or "").strip()
     if dsn:
-        return pyodbc.connect(dsn, timeout=max(1, int(timeout or 10)))
+        password = str(settings.get("password") or "")
+        updated = apply_password_to_dsn(dsn, password, "mssql")
+        return pyodbc.connect(updated, timeout=max(1, int(timeout or 10)))
     driver = str(settings.get("driver") or "").strip()
     if not driver:
         available = list(pyodbc.drivers())
-        for candidate in (
-            "ODBC Driver 18 for SQL Server",
-            "ODBC Driver 17 for SQL Server",
-            "ODBC Driver 13 for SQL Server",
-            "SQL Server",
-        ):
+        for candidate in MSSQL_DRIVERS:
             if candidate in available:
                 driver = candidate
                 break
@@ -605,25 +826,45 @@ def _connect_mssql(settings: dict, timeout: float):
             )
     host = str(settings.get("host") or "localhost")
     port = int(settings.get("port") or 0)
-    server = f"{host},{port}" if port else host
-    parts = [
+    windows_auth = bool(settings.get("windows_auth", True))
+    if windows_auth or not settings.get("user"):
+        # MSSQL: вход от пользователя компьютера (Windows), без логина и пароля.
+        auth = ["Trusted_Connection=yes"]
+    else:
+        auth = []
+        if settings.get("user"):
+            auth.append(f"UID={settings.get('user')}")
+        if settings.get("password"):
+            auth.append(f"PWD={settings.get('password')}")
+    base = [
         f"DRIVER={{{driver}}}",
-        f"SERVER={server}",
         f"DATABASE={settings.get('name') or 'cmdb'}",
+        *auth,
+        f"Connection Timeout={max(1, int(timeout or 10))}",
     ]
-    if settings.get("user"):
-        parts.append(f"UID={settings.get('user')}")
-    if settings.get("password"):
-        parts.append(f"PWD={settings.get('password')}")
-    parts.append(f"Connection Timeout={max(1, int(timeout or 10))}")
     extra = str(settings.get("options") or "").strip()
     if extra:
-        parts.append(extra)
+        base.append(extra)
     elif "ODBC Driver 18" in driver:
         # Драйвер 18 по умолчанию требует шифрование; для локальной сети
         # сертификат часто самоподписанный.
-        parts.append("TrustServerCertificate=yes")
-    return pyodbc.connect(";".join(parts), autocommit=True)
+        base.append("TrustServerCertificate=yes")
+    # Если порт указан, сначала пробуем host,port. Локальный экземпляр
+    # может не слушать TCP-порт (только Shared Memory/именованный канал):
+    # тогда пробуем host без порта.
+    servers = [f"{host},{port}", host] if port else [host]
+    last_error: Exception | None = None
+    for server in servers:
+        parts = [base[0], f"SERVER={server}", *base[1:]]
+        try:
+            return pyodbc.connect(";".join(parts), autocommit=True)
+        except Exception as exc:  # noqa: BLE001 - пробуем следующий вариант
+            last_error = exc
+            if not port:
+                break
+            logger.info("MSSQL %s недоступен, пробую без порта: %s",
+                        server, exc)
+    raise last_error or DatabaseError("Не удалось подключиться к MSSQL")
 
 
 def _connect_oracle(settings: dict, timeout: float):
@@ -639,15 +880,19 @@ def _connect_oracle(settings: dict, timeout: float):
         port = int(settings.get("port") or 1521)
         name = str(settings.get("name") or "ORCL")
         dsn = f"{host}:{port}/{name}"
+    password = "" if dsn_has_password(dsn, "oracle") else str(
+        settings.get("password") or ""
+    )
     kwargs = {
         "user": str(settings.get("user") or ""),
-        "password": str(settings.get("password") or ""),
+        "password": password,
         "dsn": dsn,
     }
     try:
         return oracledb.connect(**kwargs)
     except TypeError as exc:
-        raise DatabaseError(f"Ошибка драйвера Oracle: {exc}") from exc
+        text = sanitize(str(exc), [str(settings.get("password") or "")])
+        raise DatabaseError(f"Ошибка драйвера Oracle: {text}") from None
 
 
 def connect_external(engine: object, settings: dict | None = None,
@@ -657,6 +902,7 @@ def connect_external(engine: object, settings: dict | None = None,
     if name == "sqlite":
         raise ValueError("connect_external не используется для SQLite")
     data = dict(settings or {})
+    secret = str(data.get("password") or "")
     try:
         if name == "postgresql":
             raw = _connect_postgresql(data, timeout)
@@ -664,19 +910,25 @@ def connect_external(engine: object, settings: dict | None = None,
             raw = _connect_mssql(data, timeout)
         else:
             raw = _connect_oracle(data, timeout)
-    except DatabaseError:
-        raise
+    except DatabaseError as exc:
+        text = sanitize(str(exc), [secret])
+        if text == str(exc):
+            raise
+        raise DatabaseError(text) from None
     except Exception as exc:  # noqa: BLE001 - ошибка драйвера
-        raise DatabaseError(
-            f"Не удалось подключиться к {get_dialect(name).title}: {exc}"
-        ) from exc
+        text = sanitize(f"Не удалось подключиться к {get_dialect(name).title}: {exc}",
+                        [secret])
+        raise DatabaseError(text) from None
     return ExternalConnection(name, raw, get_dialect(name))
 
 
 __all__ = [
     "DRIVER_HINTS",
+    "DRIVER_MODULES",
     "ExternalConnection",
     "ExternalCursor",
     "Row",
     "connect_external",
+    "driver_available",
+    "driver_hint",
 ]

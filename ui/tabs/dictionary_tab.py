@@ -34,6 +34,13 @@ from db.attrs import (
     DICT_TITLES,
     ENTITY_TYPES,
 )
+from ui.design.widgets import Card, EmptyState, PageHeader, make_button
+from ui.dialogs.changes_dialog import (
+    ReviewField,
+    diff_fields,
+    review_changes,
+    snapshot,
+)
 from ui.tablefit import fit_columns
 from ui.widgets.search_widget import SearchLineEdit
 from utils.errors import CmdbError
@@ -92,15 +99,42 @@ class DictionaryValueDialog(QDialog):
             grid.addWidget(box, index // 3, index % 3)
         layout.addLayout(grid)
 
-        buttons = QDialogButtonBox(
-            QDialogButtonBox.Ok | QDialogButtonBox.Cancel, self
+        self._initial_values = snapshot(self._review_fields())
+
+        buttons = QHBoxLayout()
+        buttons.addStretch(1)
+        cancel_button = make_button("Отмена", "ghost", parent=self)
+        cancel_button.clicked.connect(self.reject)
+        save_button = make_button("Проверить", "primary", parent=self)
+        save_button.clicked.connect(self.review)
+        buttons.addWidget(cancel_button)
+        buttons.addWidget(save_button)
+        layout.addLayout(buttons)
+
+    def _applies_text(self) -> str:
+        """Отмеченные типы сущностей одной строкой."""
+        return ", ".join(
+            title for entity_type, title in ENTITY_TYPES
+            if self._boxes[entity_type].isChecked()
         )
-        buttons.button(QDialogButtonBox.Ok).setText("Сохранить")
-        buttons.button(QDialogButtonBox.Ok).setObjectName("primary")
-        buttons.button(QDialogButtonBox.Cancel).setText("Отмена")
-        buttons.accepted.connect(self.accept)
-        buttons.rejected.connect(self.reject)
-        layout.addWidget(buttons)
+
+    def _review_fields(self) -> list[ReviewField]:
+        """Поля значения справочника для окна изменений."""
+        fields = [ReviewField("value", "Значение", widget=self.value_edit)]
+        for name, edit in self.extra_edits.items():
+            fields.append(ReviewField(
+                name, ATTR_EXTRA_LABELS.get(name, name), widget=edit
+            ))
+        fields.append(ReviewField(
+            "applies", "Применимо к", getter=self._applies_text
+        ))
+        return fields
+
+    def review(self) -> None:
+        """Показывает изменения и сохраняет после подтверждения."""
+        changes = diff_fields(self._review_fields(), self._initial_values)
+        if review_changes(self, changes):
+            self.accept()
 
     def values(self) -> tuple[str, list[str]]:
         """Введённый текст и отмеченные типы сущностей."""
@@ -154,19 +188,18 @@ class DictionaryTab(QWidget):
 
     def _build_ui(self) -> None:
         root = QVBoxLayout(self)
-        root.setContentsMargins(12, 12, 12, 12)
-        root.setSpacing(10)
+        root.setContentsMargins(16, 16, 16, 16)
+        root.setSpacing(12)
 
-        self.title_label = QLabel(
-            f"Справочник: {DICT_TITLES.get(self.code, ATTRS.get(self.code, self.code))}"
+        title = DICT_TITLES.get(self.code, ATTRS.get(self.code, self.code))
+        self.page_header = PageHeader(
+            f"Справочник: {title}", "Значения подсказываются в формах и фильтрах", self
         )
-        self.title_label.setObjectName("section_title")
-        root.addWidget(self.title_label)
+        root.addWidget(self.page_header)
 
         hint = QLabel(
-            "Значения подсказываются в формах и фильтрах. Удаление только "
-            "помечает значение удалённым в базе: в интерфейсе оно пропадает, "
-            "а новое значение с тем же текстом получит новый номер."
+            "Удаление только помечает значение удалённым в базе: в интерфейсе "
+            "оно пропадает, а новое значение с тем же текстом получит новый номер."
         )
         hint.setObjectName("hint")
         hint.setWordWrap(True)
@@ -178,30 +211,29 @@ class DictionaryTab(QWidget):
         root.addWidget(self.search)
 
         actions = QHBoxLayout()
-        self.add_button = QPushButton("Добавить")
-        self.add_button.setObjectName("primary")
+        actions.setSpacing(8)
+        self.add_button = make_button("Добавить", "primary", parent=self)
         self.add_button.clicked.connect(self.open_create)
-        self.edit_button = QPushButton("Изменить")
-        self.edit_button.setObjectName("secondary")
+        self.edit_button = make_button("Изменить", "secondary", parent=self)
         self.edit_button.clicked.connect(self.open_edit)
-        self.delete_button = QPushButton("Удалить")
-        self.delete_button.setObjectName("danger")
+        self.delete_button = make_button("Удалить", "danger", parent=self)
         self.delete_button.clicked.connect(self.open_delete)
-        refresh = QPushButton("Обновить")
-        refresh.setObjectName("secondary")
-        refresh.clicked.connect(self.refresh)
         for button in (
-            self.add_button, self.edit_button, self.delete_button, refresh
+            self.add_button, self.edit_button, self.delete_button
         ):
             actions.addWidget(button)
         actions.addStretch(1)
         root.addLayout(actions)
 
+        table_card = Card(self)
+        table_layout = QVBoxLayout(table_card)
+        table_layout.setContentsMargins(8, 8, 8, 8)
+        table_layout.setSpacing(6)
         self.extra_fields = tuple(ATTR_EXTRA_FIELDS.get(self.code, ()))
         headers = ["Значение"] + [
             ATTR_EXTRA_LABELS.get(name, name) for name in self.extra_fields
         ] + ["Применимо к", "Записей"]
-        self.table = QTableWidget(0, len(headers), self)
+        self.table = QTableWidget(0, len(headers), table_card)
         self.table.setHorizontalHeaderLabels(headers)
         self.table.setAlternatingRowColors(True)
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
@@ -211,7 +243,11 @@ class DictionaryTab(QWidget):
         self.table.horizontalHeader().setStretchLastSection(True)
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.Interactive)
         self.table.doubleClicked.connect(lambda _index: self.open_edit())
-        root.addWidget(self.table, 1)
+        table_layout.addWidget(self.table, 1)
+        self.empty_state = EmptyState("Значений нет.", table_card)
+        self.empty_state.setVisible(False)
+        table_layout.addWidget(self.empty_state)
+        root.addWidget(table_card, 1)
 
         self.hint = QLabel("")
         self.hint.setObjectName("hint")
@@ -248,6 +284,7 @@ class DictionaryTab(QWidget):
                     cell.setTextAlignment(int(Qt.AlignRight | Qt.AlignVCenter))
                 self.table.setItem(row, column, cell)
         fit_columns(self.table)
+        self.empty_state.setVisible(not self.items)
         self.hint.setText(
             f"Найдено значений: {len(self.items)}."
             if query else f"Значений в справочнике: {len(self.items)}."
@@ -268,20 +305,53 @@ class DictionaryTab(QWidget):
             )
         return item
 
+    def select_value(self, value: str) -> bool:
+        """Выделяет значение в таблице и прокручивает к нему список."""
+        wanted = str(value or "").strip().casefold()
+        if not wanted:
+            return False
+        if self.table.selectionModel() is not None:
+            self.table.clearSelection()
+        for row, item in enumerate(self.items):
+            if str(item.get("value") or "").strip().casefold() != wanted:
+                continue
+            self.table.selectRow(row)
+            cell = self.table.item(row, 0)
+            if cell is not None:
+                self.table.scrollToItem(cell, QAbstractItemView.PositionAtCenter)
+            return True
+        return False
+
+    def select_record(self, value: str) -> bool:
+        """Выбор после сохранения; при поиске сбрасывает фильтр."""
+        if self.select_value(value):
+            return True
+        if value and self.search.text().strip():
+            self.search.blockSignals(True)
+            self.search.setText("")
+            self.search.blockSignals(False)
+            self.refresh()
+            return self.select_value(value)
+        return False
+
     def open_create(self) -> None:
         """Добавляет значение в справочник."""
-        if DictionaryValueDialog(self.services, self.code, None, self).exec_() == QDialog.Accepted:
+        dialog = DictionaryValueDialog(self.services, self.code, None, self)
+        if dialog.exec_() == QDialog.Accepted:
             self.refresh()
             self.recordsChanged.emit()
+            self.select_record(dialog.value_edit.text().strip())
 
     def open_edit(self) -> None:
         """Меняет текст и применимость значения."""
         item = self._require_item()
         if item is None:
             return
-        if DictionaryValueDialog(self.services, self.code, item, self).exec_() == QDialog.Accepted:
+        dialog = DictionaryValueDialog(self.services, self.code, item, self)
+        if dialog.exec_() == QDialog.Accepted:
             self.refresh()
             self.recordsChanged.emit()
+            self.select_record(dialog.value_edit.text().strip())
 
     def open_delete(self) -> None:
         """Мягко удаляет значение: пометка в базе, не физическое удаление."""

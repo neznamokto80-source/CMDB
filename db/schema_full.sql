@@ -1,5 +1,5 @@
 -- Полная схема CMDB для внешних СУБД.
--- Сгенерировано tools/make_external_schema.py (схема v24).
+-- Сгенерировано tools/make_external_schema.py (схема v31).
 -- Не правьте вручную: пересоберите скриптом.
 
 CREATE TABLE workplaces_data (
@@ -114,7 +114,8 @@ CREATE TABLE audit_log (
     action       TEXT NOT NULL,   -- CREATE | UPDATE | DELETE | ATTACH | DETACH
     changed_at   TEXT NOT NULL,
     changed_by   TEXT NOT NULL,
-    details      TEXT             -- JSON: {поле: [было, стало]}
+    details      TEXT,            -- JSON: {поле: [было, стало]}
+    device_id    INTEGER          -- ID техники для быстрого фильтра
 );
 
 CREATE TABLE statuses (
@@ -193,7 +194,7 @@ CREATE TABLE app_sessions (
     heartbeat   TEXT NOT NULL
 );
 
-CREATE TABLE schema_version (version INTEGER NOT NULL);
+CREATE TABLE schema_version (version INTEGER NOT NULL, app_version TEXT);
 
 CREATE TABLE filter_state (
     entity      TEXT NOT NULL,
@@ -450,6 +451,147 @@ CREATE TABLE attr_registry (
     PRIMARY KEY (attr_table, entity_type)
 );
 
+CREATE TABLE ci_relation_types (
+    relation_type_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    code             TEXT NOT NULL UNIQUE,
+    name             TEXT NOT NULL,
+    reverse_name     TEXT NOT NULL,
+    deleted          INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE ci_relationships_data (
+    row_id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    relation_id      INTEGER NOT NULL,
+    parent_device_id INTEGER NOT NULL,
+    child_device_id  INTEGER NOT NULL,
+    relation_type_id INTEGER NOT NULL,
+    comment          TEXT,
+    created_by       TEXT NOT NULL,
+    valid_from       TEXT NOT NULL,
+    valid_to         TEXT,
+    CHECK (parent_device_id <> child_device_id),
+    CHECK (valid_to IS NULL OR valid_to > valid_from)
+);
+
+CREATE TABLE departments (
+    department_id INTEGER PRIMARY KEY,
+    parent_id     INTEGER,
+    code          TEXT NOT NULL,
+    name          TEXT NOT NULL,
+    deleted       INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE locations (
+    location_id   INTEGER PRIMARY KEY,
+    parent_id     INTEGER,
+    location_type TEXT NOT NULL DEFAULT 'room',
+    name          TEXT NOT NULL,
+    deleted       INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE assignment_groups (
+    group_id    INTEGER PRIMARY KEY AUTOINCREMENT,
+    code        TEXT NOT NULL UNIQUE,
+    name        TEXT NOT NULL,
+    description TEXT,
+    deleted     INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE assignment_group_members (
+    group_id    INTEGER NOT NULL,
+    app_user_id INTEGER NOT NULL,
+    is_lead     INTEGER NOT NULL DEFAULT 0,
+    UNIQUE (group_id, app_user_id)
+);
+
+CREATE TABLE sla_rules (
+    rule_id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    ticket_type        TEXT NOT NULL,
+    priority           TEXT NOT NULL,
+    response_minutes   INTEGER NOT NULL,
+    resolution_minutes INTEGER NOT NULL,
+    active             INTEGER NOT NULL DEFAULT 1,
+    description        TEXT NOT NULL DEFAULT '',
+    UNIQUE (ticket_type, priority)
+);
+
+CREATE TABLE ticket_counters (
+    ticket_type TEXT PRIMARY KEY,
+    last_number INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE tickets_data (
+    row_id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    ticket_id           INTEGER NOT NULL,
+    ticket_number       TEXT NOT NULL,
+    ticket_type         TEXT NOT NULL
+                        CHECK (ticket_type IN ('interaction','incident','change')),
+    title               TEXT NOT NULL,
+    description         TEXT,
+    status              TEXT NOT NULL DEFAULT 'new',
+    priority            TEXT NOT NULL DEFAULT 'medium',
+    requester_user_id   INTEGER,
+    assignment_group_id INTEGER,
+    cartridge_id        INTEGER,
+    assignee_app_user_id INTEGER,
+    parent_ticket_id    INTEGER,
+    sla_due_at          TEXT,
+    sla_paused_at       TEXT,
+    resolution_summary  TEXT,
+    change_risk         TEXT,
+    rollback_plan       TEXT,
+    created_by          TEXT NOT NULL,
+    valid_from          TEXT NOT NULL,
+    valid_to            TEXT,
+    CHECK (valid_to IS NULL OR valid_to > valid_from)
+);
+
+CREATE TABLE ticket_devices_data (
+    row_id     INTEGER PRIMARY KEY AUTOINCREMENT,
+    ticket_id  INTEGER NOT NULL,
+    device_id  INTEGER NOT NULL,
+    valid_from TEXT NOT NULL,
+    valid_to   TEXT,
+    CHECK (valid_to IS NULL OR valid_to > valid_from)
+);
+
+CREATE TABLE ticket_activities (
+    activity_id   INTEGER PRIMARY KEY AUTOINCREMENT,
+    ticket_id     INTEGER NOT NULL,
+    activity_type TEXT NOT NULL,
+    author_login  TEXT NOT NULL,
+    message       TEXT,
+    created_at    TEXT NOT NULL,
+    is_public     INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE service_catalog_items (
+    item_id                   INTEGER PRIMARY KEY AUTOINCREMENT,
+    code                      TEXT NOT NULL UNIQUE,
+    name                      TEXT NOT NULL,
+    category                  TEXT,
+    description               TEXT,
+    assignment_group_id       INTEGER,
+    priority                  TEXT NOT NULL DEFAULT 'medium',
+    auto_escalate_to_incident INTEGER NOT NULL DEFAULT 0,
+    active                    INTEGER NOT NULL DEFAULT 1
+);
+
+CREATE TABLE device_acts (
+    act_id      INTEGER PRIMARY KEY AUTOINCREMENT,
+    device_id   INTEGER NOT NULL,
+    act_type    TEXT NOT NULL CHECK (act_type IN ('issue', 'return')),
+    act_no      TEXT NOT NULL UNIQUE,
+    act_date    TEXT NOT NULL,
+    created_at  TEXT NOT NULL,
+    created_by  TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE act_sequence (
+    year         INTEGER PRIMARY KEY,
+    last_number  INTEGER NOT NULL DEFAULT 0
+);
+
 CREATE TABLE attr_name (
     id          INTEGER PRIMARY KEY,
     value_text  TEXT NOT NULL,
@@ -578,20 +720,6 @@ CREATE TABLE attr_web_url (
 
 CREATE TABLE schema_docs ( kind TEXT NOT NULL, object_name TEXT NOT NULL, column_name TEXT NOT NULL DEFAULT '', description TEXT NOT NULL, PRIMARY KEY (kind, object_name, column_name));
 
-CREATE TABLE app_users (
-    id            INTEGER PRIMARY KEY AUTOINCREMENT,
-    login         TEXT NOT NULL UNIQUE,
-    full_name     TEXT,
-    department    TEXT,
-    role          TEXT NOT NULL DEFAULT 'viewer'
-                  CHECK (role IN ('admin','editor','viewer')),
-    password_hash TEXT NOT NULL,
-    password_salt TEXT NOT NULL,
-    is_active     INTEGER NOT NULL DEFAULT 1,
-    created_at    TEXT NOT NULL,
-    last_login    TEXT
-, must_change_password INTEGER NOT NULL DEFAULT 0, password_changed_at TEXT, failed_count INTEGER NOT NULL DEFAULT 0, locked_until TEXT, password_algo TEXT NOT NULL DEFAULT 'pbkdf2_sha256', password_iterations INTEGER NOT NULL DEFAULT 0, reset_keyword_hash TEXT, reset_keyword_salt TEXT, allow_admin_reset INTEGER NOT NULL DEFAULT 1);
-
 CREATE TABLE attachments (
     attachment_id INTEGER PRIMARY KEY AUTOINCREMENT,
     entity        TEXT NOT NULL,
@@ -627,6 +755,7 @@ CREATE TABLE licenses (
     purchase_date TEXT,
     notes         TEXT,
     is_active     INTEGER NOT NULL DEFAULT 1,
+    deleted       INTEGER NOT NULL DEFAULT 0,
     created_at    TEXT NOT NULL,
     created_by    TEXT
 );
@@ -653,6 +782,8 @@ CREATE TABLE cartridges (
                 created_by    TEXT,
                 deleted       INTEGER NOT NULL DEFAULT 0
             );
+
+CREATE TABLE "app_users" ( id INTEGER PRIMARY KEY AUTOINCREMENT, login TEXT NOT NULL UNIQUE, full_name TEXT, department TEXT, role TEXT NOT NULL DEFAULT 'viewer' CHECK (role IN ('admin','editor','viewer','requester')), password_hash TEXT NOT NULL, password_salt TEXT NOT NULL, is_active INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL, last_login TEXT, must_change_password INTEGER NOT NULL DEFAULT 0, password_changed_at TEXT, failed_count INTEGER NOT NULL DEFAULT 0, locked_until TEXT, password_algo TEXT NOT NULL DEFAULT 'pbkdf2_sha256', password_iterations INTEGER NOT NULL DEFAULT 0, reset_keyword_hash TEXT, reset_keyword_salt TEXT, allow_admin_reset INTEGER NOT NULL DEFAULT 1, user_id INTEGER);
 
 INSERT OR IGNORE INTO statuses(status_id, code, label, applies_to, sort_order, comment, is_system, deleted, created_by) VALUES
     (1, 'active', 'Активен', 'all', 10, NULL, 0, 0, ''),
@@ -888,6 +1019,45 @@ CREATE INDEX ix_attr_applies_entity
 CREATE INDEX ix_attr_applies_attr
     ON attr_applies(attr_table, attr_id);
 
+CREATE UNIQUE INDEX ux_ci_rel_active
+    ON ci_relationships_data(relation_id) WHERE valid_to IS NULL;
+
+CREATE UNIQUE INDEX ux_ci_rel_pair_active
+    ON ci_relationships_data(parent_device_id, child_device_id, relation_type_id)
+    WHERE valid_to IS NULL;
+
+CREATE INDEX ix_ci_rel_parent
+    ON ci_relationships_data(parent_device_id, valid_to);
+
+CREATE INDEX ix_ci_rel_child
+    ON ci_relationships_data(child_device_id, valid_to);
+
+CREATE INDEX ix_departments_parent ON departments(parent_id);
+
+CREATE INDEX ix_locations_parent ON locations(parent_id);
+
+CREATE UNIQUE INDEX ux_tickets_number_active
+    ON tickets_data(ticket_number) WHERE valid_to IS NULL;
+
+CREATE INDEX ix_tickets_type
+    ON tickets_data(ticket_type, valid_to);
+
+CREATE INDEX ix_tickets_parent
+    ON tickets_data(parent_ticket_id, valid_to);
+
+CREATE UNIQUE INDEX ux_ticket_devices_active
+    ON ticket_devices_data(ticket_id, device_id) WHERE valid_to IS NULL;
+
+CREATE INDEX ix_ticket_devices_device
+    ON ticket_devices_data(device_id, valid_to);
+
+CREATE INDEX ix_ticket_activities_ticket
+    ON ticket_activities(ticket_id, created_at);
+
+CREATE INDEX ix_device_acts_device ON device_acts(device_id, act_type, created_at DESC);
+
+CREATE INDEX ix_device_acts_no ON device_acts(act_no);
+
 CREATE UNIQUE INDEX ux_attr_name_current_value
     ON attr_name(value_text) WHERE valid_to IS NULL;
 
@@ -952,6 +1122,8 @@ CREATE INDEX ix_license_devices_license
     ON license_devices(license_id);
 
 CREATE UNIQUE INDEX ux_cartridges_model_current ON cartridges(model) WHERE deleted = 0;
+
+CREATE INDEX ix_audit_device ON audit_log(device_id, changed_at DESC);
 
 CREATE VIEW workplaces AS
     SELECT w.row_id, w.workplace_id, c.value_text AS code,
@@ -1212,3 +1384,48 @@ CREATE VIEW v_user_equipment_history AS
            valid_from, valid_to,
            CASE WHEN valid_to IS NULL THEN 'актуально' ELSE 'архив' END AS state
     FROM user_equipment ORDER BY user_login, equipment_type, valid_from DESC;
+
+CREATE VIEW ci_relationships AS
+    SELECT r.row_id, r.relation_id, r.parent_device_id, r.child_device_id,
+           r.relation_type_id, t.code AS relation_code,
+           t.name AS relation_name, t.reverse_name AS reverse_name,
+           p.inventory_no AS parent_inventory_no, p.name AS parent_name,
+           p.device_type AS parent_device_type,
+           c.inventory_no AS child_inventory_no, c.name AS child_name,
+           c.device_type AS child_device_type,
+           r.comment, r.created_by, r.valid_from, r.valid_to
+    FROM ci_relationships_data r
+    JOIN ci_relation_types t ON t.relation_type_id = r.relation_type_id
+    LEFT JOIN devices p ON p.device_id = r.parent_device_id
+         AND p.valid_to IS NULL
+    LEFT JOIN devices c ON c.device_id = r.child_device_id
+         AND c.valid_to IS NULL;
+
+CREATE VIEW tickets AS
+    SELECT t.row_id, t.ticket_id, t.ticket_number, t.ticket_type, t.title,
+           t.description, t.status, t.priority, t.requester_user_id,
+           ru.login AS requester_login, ru.fio AS requester_fio,
+           t.assignment_group_id, g.code AS assignment_group_code,
+           g.name AS assignment_group_name,
+           t.cartridge_id,
+           t.assignee_app_user_id, au.login AS assignee_login,
+           t.parent_ticket_id, pt.ticket_number AS parent_ticket_number,
+           t.sla_due_at, t.sla_paused_at, t.resolution_summary,
+           t.change_risk, t.rollback_plan, t.created_by,
+           t.valid_from, t.valid_to
+    FROM tickets_data t
+    LEFT JOIN users ru ON ru.user_id = t.requester_user_id
+         AND ru.valid_to IS NULL
+    LEFT JOIN assignment_groups g ON g.group_id = t.assignment_group_id
+    LEFT JOIN app_users au ON au.id = t.assignee_app_user_id
+    LEFT JOIN tickets_data pt ON pt.ticket_id = t.parent_ticket_id
+         AND pt.valid_to IS NULL;
+
+CREATE VIEW ticket_devices AS
+    SELECT td.row_id, td.ticket_id, t.ticket_number, td.device_id,
+           d.device_type, d.inventory_no, d.name,
+           td.valid_from, td.valid_to
+    FROM ticket_devices_data td
+    LEFT JOIN tickets_data t ON t.ticket_id = td.ticket_id
+         AND t.valid_to IS NULL
+    LEFT JOIN devices d ON d.device_id = td.device_id AND d.valid_to IS NULL;
