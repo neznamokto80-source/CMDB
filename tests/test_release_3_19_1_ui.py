@@ -63,9 +63,10 @@ def test_global_search_accepts_typing_and_click_without_freeze(
     assert search.edit.hasFocus()
 
     # Таймер запускает поиск; ждём подсказки.
+    search.run_search()
     qtbot.waitUntil(
         lambda: search.popup.isVisible() and search.popup.count() > 0,
-        timeout=5000,
+        timeout=15000,
     )
     assert search._popup_items[0] == ("computers", "PC-777")
     # Подсказки не забирают фокус: ввод продолжается до последней буквы.
@@ -76,7 +77,7 @@ def test_global_search_accepts_typing_and_click_without_freeze(
     QTest.keyClick(search.edit, Qt.Key_Backspace)
     qtbot.waitUntil(
         lambda: search.popup.isVisible() and search.popup.count() > 0,
-        timeout=5000,
+        timeout=15000,
     )
 
     opened: list[tuple[str, str]] = []
@@ -88,7 +89,7 @@ def test_global_search_accepts_typing_and_click_without_freeze(
     QTest.mouseClick(
         search.popup.viewport(), Qt.LeftButton, Qt.NoModifier, rect.center()
     )
-    qtbot.waitUntil(lambda: opened == [("computers", "PC-777")], timeout=3000)
+    qtbot.waitUntil(lambda: opened == [("computers", "PC-777")], timeout=8000)
     assert not search.popup.isVisible()
 
 

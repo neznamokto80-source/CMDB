@@ -58,8 +58,8 @@ class GlobalSearch(QWidget):
 
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
-        self._timer.setInterval(250)
-        self._timer.timeout.connect(lambda: self.run_search())
+        self._timer.setInterval(0)
+        self._timer.timeout.connect(self.run_search)
 
         # Подсказки — отдельное окно без захвата ввода. Qt.Popup забирает
         # клавиатуру и мышь, поэтому поле перестаёт принимать следующую
