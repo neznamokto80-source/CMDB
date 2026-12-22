@@ -64,54 +64,39 @@ def model_dell(services):
     return attr_id, str(row["valid_from"])
 
 
-@pytest.mark.parametrize(
-    "delta, expected_valid_to",
-    [
-        (0, "base_plus_one"),       # now == valid_from
-        (5, "now"),                 # now > valid_from
-        (-1, "base_plus_one"),      # now < valid_from (часы отстают)
-    ],
-)
-def test_update_code_keeps_valid_to_greater(
-    services, model_dell, monkeypatch, delta, expected_valid_to
+def test_update_code_updates_same_record_in_place(
+    services, model_dell, monkeypatch
 ):
-    """Переименование закрывает старую версию и создаёт новую без CHECK."""
+    """Переименование меняет ту же запись справочника без новой версии."""
     attr_id, base = model_dell
-    now = _shift(base, delta)
+    now = _shift(base, 5)
     monkeypatch.setattr("repositories.attributes.now_utc", lambda: now)
 
     assert services.values_dict.update_code("model", attr_id, "Dell-2") is True
 
-    old_row = services.database.query_one(
-        "SELECT valid_from, valid_to FROM attr_model WHERE id = ?", (attr_id,)
+    row = services.database.query_one(
+        "SELECT id, value_text, valid_from, valid_to FROM attr_model WHERE id = ?",
+        (attr_id,),
     )
-    assert old_row is not None
-    assert old_row["valid_from"] == base
-    expected = now if expected_valid_to == "now" else _shift(base, 1)
-    assert old_row["valid_to"] == expected
-    assert ISO_RE.match(str(old_row["valid_to"]))
-    assert old_row["valid_to"] > old_row["valid_from"]
+    assert row is not None
+    assert int(row["id"]) == attr_id
+    assert row["value_text"] == "Dell-2"
+    assert row["valid_from"] == base
+    assert row["valid_to"] is None
 
-    new_row = _active_row(services, "Dell-2")
-    new_id = int(new_row["id"])
-    assert new_id != attr_id
-    assert new_row["valid_from"] == now
-    assert ISO_RE.match(str(new_row["valid_from"]))
-    assert new_row["valid_to"] is None
-
-    # Цепочка версий: старая закрыта, новая открыта.
-    all_rows = _rows(services, "Dell")
-    assert len(all_rows) == 1 and all_rows[0]["valid_to"] is not None
+    # Старой версии с прежним текстом не остаётся.
+    old_rows = _rows(services, "Dell")
+    assert len(old_rows) == 0
     assert services.values_dict.values("model") == ["Dell-2"]
 
-    # Связи переведены на новую версию, применимость сохранена.
-    assert _linked_model_id(services, "PC-0001") == new_id
+    # Связи остаются на том же номере значения.
+    assert _linked_model_id(services, "PC-0001") == attr_id
     assert services.computers.get_current("PC-0001")["model"] == "Dell-2"
     assert services.database.query(
         "SELECT attr_id FROM attr_applies"
         " WHERE attr_table = 'attr_model' AND attr_id = ?"
         " AND entity_type = 'pc'",
-        (new_id,),
+        (attr_id,),
     )
 
 

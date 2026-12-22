@@ -90,6 +90,36 @@ def _date_in_words(date_text: str) -> str:
         return str(date_text or "")
     return f"«{parsed.day}» {_MONTHS[parsed.month - 1]} {parsed.year} г."
 
+_UNITS = (
+    "ноль", "один", "два", "три", "четыре", "пять", "шесть", "семь", "восемь", "девять",
+    "десять", "одиннадцать", "двенадцать", "тринадцать", "четырнадцать",
+    "пятнадцать", "шестнадцать", "семнадцать", "восемнадцать", "девятнадцать",
+)
+_TENS = ("", "", "двадцать", "тридцать", "сорок", "пятьдесят", "шестьдесят",
+         "семьдесят", "восемьдесят", "девяносто")
+_HUNDREDS = ("", "сто", "двести", "триста", "четыреста", "пятьсот", "шестьсот",
+             "семьсот", "восемьсот", "девятьсот")
+
+
+def _number_in_words(n: int) -> str:
+    """Число прописью (до 999)."""
+    n = int(n)
+    if n < 0 or n > 999:
+        return str(n)
+    if n < 20:
+        return _UNITS[n]
+    if n < 100:
+        tens, units = divmod(n, 10)
+        word = _TENS[tens]
+        if units:
+            word += " " + _UNITS[units]
+        return word.strip()
+    hundreds, rest = divmod(n, 100)
+    word = _HUNDREDS[hundreds]
+    if rest:
+        word += " " + _number_in_words(rest)
+    return word.strip()
+
 
 def _signature_blocks(
     left_title: str,
@@ -550,6 +580,116 @@ def build_act_document(services, entity: str, key: str,
     return name, page
 
 
+def build_act_document_multi(services, entity: str, keys: list,
+                      act_type: str, act_no: str) -> tuple[str, str]:
+    """Имя файла и HTML акта для нескольких устройств."""
+    from utils.fields import ENTITY_LABELS
+    from utils.validators import EQUIPMENT_LABELS, STATUS_LABELS
+
+    equipment_type = EQUIPMENT_ENTITY.get(entity, "")
+    if not equipment_type:
+        raise ValueError(f"Для раздела {entity} акт не предусмотрен")
+    device_rows = []
+    responsible = ""
+    for key in keys:
+        device = services.entity_service(entity).get_current(key) or {}
+        users = device.get("users") or []
+        if not responsible and users:
+            login = str(users[0].get("user_login") or "")
+            fio = str(users[0].get("fio") or "")
+            if fio:
+                responsible = fio
+            elif login:
+                user_card = services.users.get_current(login) or {}
+                responsible = str(user_card.get("fio") or login)
+        device_rows.append({
+            "name": str(device.get("name") or "—"),
+            "model": str(device.get("model") or "—"),
+            "serial_no": str(device.get("serial_no") or "—"),
+            "inventory_no": str(device.get("inventory_no") or key),
+        })
+    equipment_label = EQUIPMENT_LABELS.get(equipment_type, equipment_type)
+    location = ""
+    date_text = _today()
+    is_issue = act_type == "issue"
+    type_text = "на выдачу" if is_issue else "на возврат"
+    act_type_text = "Выдача" if is_issue else "Возврат"
+    phrase = (
+        "Оборудование передано в исправном состоянии, укомплектовано "
+        "согласно спецификации. Стороны претензий друг к другу не имеют."
+        if is_issue
+        else "Оборудование возвращено в состоянии согласно акту выдачи. "
+        "Стороны претензий друг к другу не имеют."
+    )
+    total = len(device_rows)
+    total_words = _number_in_words(total)
+    rows_html = "".join(
+        "<tr>"
+        f"<td>{index}</td>"
+        f"<td>{_esc(item['name'])}</td>"
+        f"<td>{_esc(item['model'])}</td>"
+        f"<td>{_esc(item['serial_no'])}</td>"
+        f"<td>{_esc(item['inventory_no'])}</td>"
+        f"<td>1</td>"
+        "</tr>"
+        for index, item in enumerate(device_rows, start=1)
+    )
+    table_html = (
+        "<table><tr><th>№</th><th>Наименование</th><th>Модель</th>"
+        "<th>Серийный номер</th><th>Инвентарный номер</th><th>Кол-во</th></tr>"
+        + rows_html + "</table>"
+    )
+    parts = [
+        f"<div class=\"sub\">{type_text}</div>",
+        f'<div class="header-line"><span>г. ________</span>'
+        f'<span>{_esc(_date_in_words(date_text))}</span></div>',
+        _pairs([
+            ("Номер акта", act_no),
+            ("Дата составления", date_text),
+            ("Тип акта", act_type_text),
+        ]),
+        "<h2>Оборудование</h2>",
+        table_html,
+        f"<p><b>Всего устройств: {total} ({total_words})</b></p>",
+        "<h2>Ответственный</h2>",
+        f"<p>{_esc(responsible)}</p>",
+        _signature_blocks("Сдал", "" if is_issue else responsible,
+                          "Принял", responsible if is_issue else ""),
+        f'<p class="muted">{_esc(phrase)}</p>',
+    ]
+    name = f"act_{'issue' if is_issue else 'return'}_multi.html"
+    page = _page(
+        "АКТ приёма-передачи оборудования",
+        f"Акт приёма-передачи оборудования {type_text}",
+        parts,
+    )
+    return name, page
+
+
+def create_act_document_multi(services, entity: str, keys: list,
+                       act_type: str, folder) -> "Path":
+    """Создаёт файл акта для нескольких устройств и сохраняет номер."""
+    from pathlib import Path
+
+    if act_type not in ("issue", "return"):
+        raise ValueError(f"Неизвестный тип акта: {act_type}")
+    date_text = _today()
+    act_no = services.acts.next_act_no(date_text)
+    name, page = build_act_document_multi(services, entity, keys, act_type, act_no)
+    path = write_document(Path(folder) / name, page)
+    for key in keys:
+        device = services.entity_service(entity).get_current(key) or {}
+        device_id = device.get("device_id")
+        if device_id is not None:
+            try:
+                services.acts.save_act(
+                    int(device_id), act_type, act_date=date_text, act_no=act_no
+                )
+            except Exception:  # noqa: BLE001
+                pass
+    return path
+
+
 def create_act_document(services, entity: str, key: str,
                        act_type: str, folder) -> "Path":
     """Создаёт файл акта и сохраняет номер через ActService.
@@ -586,4 +726,6 @@ __all__ = [
     "return_act",
     "build_act_document",
     "create_act_document",
+    "build_act_document_multi",
+    "create_act_document_multi",
 ]

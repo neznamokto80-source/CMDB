@@ -57,6 +57,18 @@ class EquipmentService:
             )
         return result
 
+    def mass_update(self, keys, changes: dict, user: str | None = None):
+        """Массовое изменение техники в одной транзакции."""
+        result = self.repo.mass_update(keys, changes or {}, user or self.user)
+        if str((changes or {}).get("status") or "") == "written_off":
+            from services.ci_relationships import CIRelationshipService
+
+            for key in keys:
+                CIRelationshipService(self.db, user or self.user).close_for_inventory(
+                    str(key)
+                )
+        return result
+
     def soft_delete(self, business_key: str, user: str | None = None) -> None:
         """Закрывает связи (РМ и пользователи), затем саму версию."""
         author = user or self.user

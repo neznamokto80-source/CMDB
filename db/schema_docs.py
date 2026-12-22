@@ -140,6 +140,14 @@ TABLES: dict[str, tuple[str, dict[str, str]]] = {
             "created_by": VERSIONED["created_by"],
         },
     ),
+    "workplace_users": (
+        "Пользователи, работающие на рабочем месте.",
+        {
+            "workplace_code": "Код РМ: workplaces.code",
+            "user_id": "Пользователь: users_data.user_id",
+            "created_at": "Когда добавлен",
+        },
+    ),
     "user_equipment_data": (
         "Выдача техники пользователям, версии SCD2.",
         {
@@ -508,6 +516,8 @@ TABLES: dict[str, tuple[str, dict[str, str]]] = {
             "code": "Код группы",
             "name": "Название группы",
             "description": "Описание группы",
+            "support_line": "Линия поддержки группы (1, 2, ...)",
+            "default_sla_rule_id": "SLA по умолчанию: sla_rules.rule_id",
             "deleted": "1 — группа удалена и скрыта",
         },
     ),
@@ -641,6 +651,7 @@ VIEWS: dict[str, str] = {
     "users": "Пользователи с текстовыми реквизитами.",
     "workplaces": "Рабочие места с кодом, местом и ответственным.",
     "workplace_equipment": "Размещения с кодом РМ и инвентарным номером.",
+    "workplace_users": "Пользователи рабочего места.",
     "user_equipment": "Выдачи с логином и инвентарным номером.",
     "equipment_kit": "Комплекты с номерами основного устройства и аксессуара.",
     "service_jobs": "Журнал обслуживания с номером устройства.",

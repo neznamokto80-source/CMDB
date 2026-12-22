@@ -122,6 +122,13 @@ class OrganizationService:
             if parent_id is not None:
                 self._require_parent(conn, "departments", "department_id",
                                      parent_id)
+            duplicate = None
+            for row in conn.execute("SELECT name FROM departments WHERE deleted = 0").fetchall():
+                if str(row["name"] or "").strip().casefold() == title.casefold():
+                    duplicate = row
+                    break
+            if duplicate is not None:
+                raise ValidationError("name", "Подразделение с таким названием уже есть")
             ident = int(
                 conn.execute(
                     "SELECT COALESCE(MAX(department_id), 0) + 1 FROM departments"
@@ -163,6 +170,17 @@ class OrganizationService:
             new_name = str(current["name"] if name is None else name).strip()
             if not new_name:
                 raise ValidationError("name", "Укажите название подразделения")
+            duplicate = None
+            for row in conn.execute(
+                "SELECT department_id, name FROM departments WHERE deleted = 0"
+            ).fetchall():
+                if int(row["department_id"]) == int(ident):
+                    continue
+                if str(row["name"] or "").strip().casefold() == new_name.casefold():
+                    duplicate = row
+                    break
+            if duplicate is not None:
+                raise ValidationError("name", "Подразделение с таким названием уже есть")
             new_code = str(current["code"] if code is None else code).strip()
             conn.execute(
                 f"UPDATE {table} SET parent_id = ?, code = ?, name = ?"
@@ -256,6 +274,13 @@ class OrganizationService:
         with self.db.transaction() as conn:
             if parent_id is not None:
                 self._require_parent(conn, "locations", "location_id", parent_id)
+            duplicate = None
+            for row in conn.execute("SELECT name FROM locations WHERE deleted = 0").fetchall():
+                if str(row["name"] or "").strip().casefold() == title.casefold():
+                    duplicate = row
+                    break
+            if duplicate is not None:
+                raise ValidationError("name", "Локация с таким названием уже есть")
             ident = int(
                 conn.execute(
                     "SELECT COALESCE(MAX(location_id), 0) + 1 FROM locations"
@@ -296,6 +321,17 @@ class OrganizationService:
             new_name = str(current["name"] if name is None else name).strip()
             if not new_name:
                 raise ValidationError("name", "Укажите название локации")
+            duplicate = None
+            for row in conn.execute(
+                "SELECT location_id, name FROM locations WHERE deleted = 0"
+            ).fetchall():
+                if int(row["location_id"]) == int(ident):
+                    continue
+                if str(row["name"] or "").strip().casefold() == new_name.casefold():
+                    duplicate = row
+                    break
+            if duplicate is not None:
+                raise ValidationError("name", "Локация с таким названием уже есть")
             new_type = str(
                 current["location_type"] if location_type is None
                 else location_type or "room"

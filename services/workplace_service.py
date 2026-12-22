@@ -40,6 +40,9 @@ class WorkplaceService:
             expected_valid_from, draft=draft,
         )
 
+    def mass_update(self, keys, changes: dict, user: str | None = None):
+        return self.repo.mass_update(keys, changes or {}, user or self.user)
+
     def soft_delete(self, business_key: str, user: str | None = None) -> None:
         """Удаляет РМ: сначала закрывает размещения, затем саму версию."""
         author = user or self.user
@@ -86,6 +89,64 @@ class WorkplaceService:
     def card(self, business_key: str) -> dict | None:
         """Карточка РМ: реквизиты, ответственный, техника."""
         return self.repo.card(business_key)
+
+    def workplace_users(self, workplace_code: str) -> list[dict]:
+        """Пользователи, работающие на РМ."""
+        return self.list_users(workplace_code)
+
+    def list_users(self, workplace_code: str) -> list[dict]:
+        code = str(workplace_code or "").strip().upper()
+        rows = self.db.query(
+            "SELECT u.user_id, u.login, u.fio, u.department, u.position"
+            " FROM workplace_users wu"
+            " JOIN users u ON u.user_id = wu.user_id AND u.valid_to IS NULL"
+            " WHERE wu.workplace_code = ?"
+            " ORDER BY u.fio, u.login",
+            (code,),
+        )
+        return [dict(row) for row in rows]
+
+    def _resolve_user_id(self, user) -> int:
+        if isinstance(user, bool):
+            raise ValueError("user")
+        if isinstance(user, int):
+            user_id = user
+        else:
+            text = str(user or "").strip()
+            if text.isdigit():
+                user_id = int(text)
+            else:
+                row = self.db.query_one(
+                    "SELECT user_id FROM users WHERE valid_to IS NULL AND login = ?",
+                    (text,),
+                )
+                if row is None:
+                    raise NotFoundError(f"Пользователь «{text}» не найден")
+                user_id = int(row["user_id"])
+        exists = self.db.query_one(
+            "SELECT 1 FROM users WHERE valid_to IS NULL AND user_id = ?",
+            (int(user_id),),
+        )
+        if exists is None:
+            raise NotFoundError("Пользователь не найден")
+        return int(user_id)
+
+    def add_user(self, workplace_code: str, user) -> None:
+        code = str(workplace_code or "").strip().upper()
+        user_id = self._resolve_user_id(user)
+        self.db.execute(
+            "INSERT OR IGNORE INTO workplace_users(workplace_code, user_id)"
+            " VALUES (?, ?)",
+            (code, user_id),
+        )
+
+    def remove_user(self, workplace_code: str, user) -> None:
+        code = str(workplace_code or "").strip().upper()
+        user_id = self._resolve_user_id(user)
+        self.db.execute(
+            "DELETE FROM workplace_users WHERE workplace_code = ? AND user_id = ?",
+            (code, user_id),
+        )
 
     def devices(self, business_key: str) -> list[dict]:
         """Техника, размещённая на РМ."""

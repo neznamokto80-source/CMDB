@@ -514,7 +514,11 @@ def validate_unique_current(
     table/column берутся только из констант приложения, не из ввода
     пользователя, поэтому подстановка имён в SQL безопасна.
     """
-    sql = f"SELECT row_id FROM {table} WHERE {column} = ? AND valid_to IS NULL"
+    sql = (
+        f"SELECT row_id FROM {table} "
+        f"WHERE LOWER(TRIM(COALESCE({column}, ''))) = LOWER(TRIM(?)) "
+        f"AND valid_to IS NULL"
+    )
     params: list = [value]
     if exclude_row_id is not None:
         sql += " AND row_id <> ?"

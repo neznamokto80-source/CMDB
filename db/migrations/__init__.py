@@ -56,7 +56,7 @@ from typing import Callable
 
 logger = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 33
+SCHEMA_VERSION = 35
 
 
 def current_version(conn: sqlite3.Connection) -> int:
@@ -1662,7 +1662,7 @@ def _migrate_v30(conn: sqlite3.Connection) -> None:
             device_id   INTEGER NOT NULL,
             act_type    TEXT NOT NULL
                         CHECK (act_type IN ('issue', 'return')),
-            act_no      TEXT NOT NULL UNIQUE,
+            act_no      TEXT NOT NULL,
             act_date    TEXT NOT NULL,
             created_at  TEXT NOT NULL,
             created_by  TEXT NOT NULL DEFAULT ''
@@ -1750,6 +1750,41 @@ def _migrate_v32(conn: sqlite3.Connection) -> None:
 
 
 
+def _migrate_v35(conn: sqlite3.Connection) -> None:
+    """Пользователи рабочего места: несколько человек на одном РМ."""
+    if not _table_exists(conn, "workplace_users"):
+        conn.execute(
+            "CREATE TABLE workplace_users ("
+            " workplace_code TEXT NOT NULL,"
+            " user_id INTEGER NOT NULL,"
+            " created_at TEXT NOT NULL DEFAULT (datetime('now')),"
+            " PRIMARY KEY (workplace_code, user_id))"
+        )
+        conn.execute(
+            "CREATE INDEX ix_workplace_users_code ON workplace_users(workplace_code)"
+        )
+        conn.execute(
+            "CREATE INDEX ix_workplace_users_user ON workplace_users(user_id)"
+        )
+    logger.info("Миграция v35: пользователи рабочего места")
+
+
+def _migrate_v34(conn: sqlite3.Connection) -> None:
+    """Группы портала: линия поддержки и SLA по умолчанию."""
+    if _table_exists(conn, "assignment_groups"):
+        columns = _columns(conn, "assignment_groups")
+        if "support_line" not in columns:
+            conn.execute(
+                "ALTER TABLE assignment_groups ADD COLUMN support_line TEXT "
+                "NOT NULL DEFAULT ''"
+            )
+        if "default_sla_rule_id" not in columns:
+            conn.execute(
+                "ALTER TABLE assignment_groups ADD COLUMN default_sla_rule_id INTEGER"
+            )
+    logger.info("Миграция v34: линии и SLA групп портала")
+
+
 def _migrate_v33(conn: sqlite3.Connection) -> None:
     """Шаблоны портала заявителя: сброс пароля, неработоспособность, картридж."""
     if _table_exists(conn, "service_catalog_items"):
@@ -1806,6 +1841,8 @@ MIGRATIONS: dict[int, str | Callable[[sqlite3.Connection], None]] = {
     31: _migrate_v31,
     32: _migrate_v32,
     33: _migrate_v33,
+    34: _migrate_v34,
+    35: _migrate_v35,
 }
 
 

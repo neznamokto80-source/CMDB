@@ -490,11 +490,13 @@ CREATE TABLE locations (
 );
 
 CREATE TABLE assignment_groups (
-    group_id    INTEGER PRIMARY KEY AUTOINCREMENT,
-    code        TEXT NOT NULL UNIQUE,
-    name        TEXT NOT NULL,
-    description TEXT,
-    deleted     INTEGER NOT NULL DEFAULT 0
+    group_id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    code                TEXT NOT NULL UNIQUE,
+    name                TEXT NOT NULL,
+    description         TEXT,
+    support_line        TEXT NOT NULL DEFAULT '',
+    default_sla_rule_id INTEGER,
+    deleted             INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE assignment_group_members (
@@ -581,7 +583,7 @@ CREATE TABLE device_acts (
     act_id      INTEGER PRIMARY KEY AUTOINCREMENT,
     device_id   INTEGER NOT NULL,
     act_type    TEXT NOT NULL CHECK (act_type IN ('issue', 'return')),
-    act_no      TEXT NOT NULL UNIQUE,
+    act_no      TEXT NOT NULL,
     act_date    TEXT NOT NULL,
     created_at  TEXT NOT NULL,
     created_by  TEXT NOT NULL DEFAULT ''
@@ -1429,3 +1431,12 @@ CREATE VIEW ticket_devices AS
     LEFT JOIN tickets_data t ON t.ticket_id = td.ticket_id
          AND t.valid_to IS NULL
     LEFT JOIN devices d ON d.device_id = td.device_id AND d.valid_to IS NULL;
+
+CREATE TABLE IF NOT EXISTS workplace_users (
+    workplace_code TEXT NOT NULL,
+    user_id        INTEGER NOT NULL,
+    created_at     TEXT NOT NULL DEFAULT (datetime('now')),
+    PRIMARY KEY (workplace_code, user_id)
+);
+CREATE INDEX IF NOT EXISTS ix_workplace_users_code ON workplace_users(workplace_code);
+CREATE INDEX IF NOT EXISTS ix_workplace_users_user ON workplace_users(user_id);
