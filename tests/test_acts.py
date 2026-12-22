@@ -29,7 +29,7 @@ def test_tables_exist(database):
 
 
 def test_schema_version_33(database):
-    assert database.schema_version() == 34
+    assert database.schema_version() == 35
 
 
 def test_act_number_format(services):
