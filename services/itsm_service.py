@@ -1332,11 +1332,15 @@ class ITSMService:
         for row in self.db.query(
             "SELECT d.device_id, d.inventory_no, d.name, d.device_type"
             " FROM workplaces_data wd"
+            " JOIN attr_workplace_code awc ON awc.id = wd.code_attr_id"
             " JOIN workplace_equipment_data we ON we.workplace_id = wd.workplace_id"
             "  AND we.valid_to IS NULL"
             " JOIN devices d ON d.device_id = we.device_id AND d.valid_to IS NULL"
-            " WHERE wd.valid_to IS NULL AND wd.user_id = ?",
-            (int(user_id),),
+            " WHERE wd.valid_to IS NULL AND (wd.user_id = ?"
+            "   OR awc.value_text IN ("
+            "       SELECT workplace_code FROM workplace_users WHERE user_id = ?"
+            "   ))",
+            (int(user_id), int(user_id)),
         ):
             item = dict(row)
             item["source"] = "Ваше рабочее место"

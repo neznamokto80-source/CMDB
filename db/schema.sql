@@ -892,3 +892,12 @@ CREATE TABLE IF NOT EXISTS act_sequence (
     year         INTEGER PRIMARY KEY,
     last_number  INTEGER NOT NULL DEFAULT 0
 );
+
+CREATE TABLE IF NOT EXISTS workplace_users (
+    workplace_code TEXT NOT NULL,
+    user_id        INTEGER NOT NULL,
+    created_at     TEXT NOT NULL DEFAULT (datetime('now')),
+    PRIMARY KEY (workplace_code, user_id)
+);
+CREATE INDEX IF NOT EXISTS ix_workplace_users_code ON workplace_users(workplace_code);
+CREATE INDEX IF NOT EXISTS ix_workplace_users_user ON workplace_users(user_id);

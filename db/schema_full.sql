@@ -1431,3 +1431,12 @@ CREATE VIEW ticket_devices AS
     LEFT JOIN tickets_data t ON t.ticket_id = td.ticket_id
          AND t.valid_to IS NULL
     LEFT JOIN devices d ON d.device_id = td.device_id AND d.valid_to IS NULL;
+
+CREATE TABLE IF NOT EXISTS workplace_users (
+    workplace_code TEXT NOT NULL,
+    user_id        INTEGER NOT NULL,
+    created_at     TEXT NOT NULL DEFAULT (datetime('now')),
+    PRIMARY KEY (workplace_code, user_id)
+);
+CREATE INDEX IF NOT EXISTS ix_workplace_users_code ON workplace_users(workplace_code);
+CREATE INDEX IF NOT EXISTS ix_workplace_users_user ON workplace_users(user_id);

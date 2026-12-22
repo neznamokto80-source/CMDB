@@ -56,7 +56,7 @@ from typing import Callable
 
 logger = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 34
+SCHEMA_VERSION = 35
 
 
 def current_version(conn: sqlite3.Connection) -> int:
@@ -1750,6 +1750,25 @@ def _migrate_v32(conn: sqlite3.Connection) -> None:
 
 
 
+def _migrate_v35(conn: sqlite3.Connection) -> None:
+    """Пользователи рабочего места: несколько человек на одном РМ."""
+    if not _table_exists(conn, "workplace_users"):
+        conn.execute(
+            "CREATE TABLE workplace_users ("
+            " workplace_code TEXT NOT NULL,"
+            " user_id INTEGER NOT NULL,"
+            " created_at TEXT NOT NULL DEFAULT (datetime('now')),"
+            " PRIMARY KEY (workplace_code, user_id))"
+        )
+        conn.execute(
+            "CREATE INDEX ix_workplace_users_code ON workplace_users(workplace_code)"
+        )
+        conn.execute(
+            "CREATE INDEX ix_workplace_users_user ON workplace_users(user_id)"
+        )
+    logger.info("Миграция v35: пользователи рабочего места")
+
+
 def _migrate_v34(conn: sqlite3.Connection) -> None:
     """Группы портала: линия поддержки и SLA по умолчанию."""
     if _table_exists(conn, "assignment_groups"):
@@ -1823,6 +1842,7 @@ MIGRATIONS: dict[int, str | Callable[[sqlite3.Connection], None]] = {
     32: _migrate_v32,
     33: _migrate_v33,
     34: _migrate_v34,
+    35: _migrate_v35,
 }
 
 

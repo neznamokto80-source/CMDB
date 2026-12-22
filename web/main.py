@@ -5431,11 +5431,28 @@ def _attach_workplace_details(database, rows: list[dict]) -> list[dict]:
             devices.setdefault(str(link["workplace_code"]), []).append(
                 f"{label} {number}".strip()
             )
+    users_by_code: dict[str, list[str]] = {}
+    if codes:
+        marks = ", ".join("?" for _ in codes)
+        for item in database.query(
+            "SELECT wu.workplace_code, u.fio, u.login"
+            " FROM workplace_users wu"
+            " JOIN users u ON u.user_id = wu.user_id AND u.valid_to IS NULL"
+            f" WHERE wu.workplace_code IN ({marks})"
+            " ORDER BY u.fio, u.login",
+            tuple(codes),
+        ):
+            name = str(item.get("fio") or item.get("login") or "").strip()
+            if name:
+                users_by_code.setdefault(str(item["workplace_code"]), []).append(name)
     for row in rows:
         login = str(row.get("user_login") or "")
         row["user_fio"] = fio_by_login.get(login, login)
         row["devices"] = ", ".join(
             devices.get(str(row.get("code") or ""), [])
+        )
+        row["users_text"] = ", ".join(
+            users_by_code.get(str(row.get("code") or ""), [])
         )
     return rows
 
@@ -5594,7 +5611,8 @@ def _list_body(database, entity: str, rows: list[dict], values: dict,
     names = [name for name in LIST_PRIORITY if name in fields]
     if not names:
         names = sorted(fields)
-    extra_columns = ["Ответственный", "Техника"] if entity == "workplaces" else []
+    extra_columns = (["Ответственный", "Пользователи", "Техника"]
+                     if entity == "workplaces" else [])
     columns = (
         ["Ключ"] + [_label(entity, name) for name in names]
         + extra_columns + ["Действия"]
@@ -5611,6 +5629,7 @@ def _list_body(database, entity: str, rows: list[dict], values: dict,
             cells.append(esc(_value_text(name, row.get(name))))
         if entity == "workplaces":
             cells.append(esc(str(row.get("user_fio") or row.get("user_login") or "")))
+            cells.append(esc(str(row.get("users_text") or "")))
             cells.append(esc(str(row.get("devices") or "")))
         row_actions = (
             f"<a class='btn btn-ghost' href='/entity/{entity}/{esc(key)}'>"
