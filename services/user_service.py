@@ -50,6 +50,9 @@ class UserService:
             expected_valid_from, draft=draft,
         )
 
+    def mass_update(self, keys, changes: dict, user: str | None = None):
+        return self.repo.mass_update(keys, changes or {}, user or self.user)
+
     def soft_delete(self, business_key: str, user: str | None = None) -> None:
         """Удаляет пользователя и снимает все его связи."""
         author = user or self.user

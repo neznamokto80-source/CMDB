@@ -169,6 +169,12 @@ class EntityTab(QWidget):
         self.bulk_button.setMenu(bulk_menu)
         self.bulk_action_button = self.bulk_button
 
+        # Кнопка массового изменения появляется при выделении 2 и более записей.
+        self.mass_edit_button = make_button("Массовое изменение", "primary", parent=self)
+        self.mass_edit_button.setToolTip("Изменить одно поле у всех выделенных записей")
+        self.mass_edit_button.clicked.connect(self.open_bulk_edit)
+        self.mass_edit_button.setVisible(False)
+
         # Печать — одно меню вместо двух кнопок.
         self.doc_button = make_button("Печать", "secondary", parent=self)
         self.doc_button.setToolTip("Документ или наклейки")
@@ -208,6 +214,7 @@ class EntityTab(QWidget):
             self.history_button,
             self.date_button,
             self.bulk_button,
+            self.mass_edit_button,
             self.import_button,
             self.doc_button,
             self.transfer_button,
@@ -237,6 +244,8 @@ class EntityTab(QWidget):
         self.view.horizontalHeader().setStretchLastSection(True)
         self.view.horizontalHeader().setSectionResizeMode(QHeaderView.Interactive)
         self.view.doubleClicked.connect(self._on_double_click)
+        if self.view.selectionModel() is not None:
+            self.view.selectionModel().selectionChanged.connect(self._update_mass_edit_button)
         # Статусы — цветными компактными метками.
         self.status_delegate = StatusChipDelegate(self.view)
         for column_index, column in enumerate(self.model.COLUMNS):
@@ -374,6 +383,10 @@ class EntityTab(QWidget):
     # ------------------------------------------------------------------ #
     #  Массовая правка, условия, наклейки
     # ------------------------------------------------------------------ #
+    def _update_mass_edit_button(self) -> None:
+        keys = self.selected_keys()
+        self.mass_edit_button.setVisible(len(keys) >= 2)
+
     def selected_keys(self) -> list[str]:
         """Ключи всех выбранных строк."""
         keys: list[str] = []
@@ -396,6 +409,34 @@ class EntityTab(QWidget):
                 "Можно выделить несколько строк: Ctrl или Shift.",
             )
             return
+        if not getattr(self.services, "can_edit", True):
+            QMessageBox.warning(
+                self, "Массовая правка", "Недостаточно прав для изменения."
+            )
+            return
+        # Отфильтровать записи, которые менять нельзя.
+        allowed: list[str] = []
+        blocked = 0
+        for key in keys:
+            item = self.service.get_current(key)
+            status = str((item or {}).get("status") or "")
+            if status in ("written_off", "deleted"):
+                blocked += 1
+            else:
+                allowed.append(key)
+        if blocked:
+            answer = QMessageBox.question(
+                self,
+                "Массовая правка",
+                f"В выделении {blocked} записей, которые менять нельзя. "
+                f"Изменить только допустимые ({len(allowed)})?",
+            )
+            if answer != QMessageBox.Yes:
+                return
+        if not allowed:
+            QMessageBox.information(self, "Массовая правка", "Нет записей для изменения.")
+            return
+        keys = allowed
         dialog = BulkEditDialog(self.ENTITY, self.fields, self.services, len(keys), self)
         if dialog.exec_() != QDialog.Accepted:
             return
@@ -404,22 +445,17 @@ class EntityTab(QWidget):
             QMessageBox.information(self, "Массовая правка", "Введите значение.")
             return
         field_name, value = result
-        changed = 0
-        errors: list[str] = []
-        for key in keys:
-            try:
-                _row_id, updated = self.service.update(key, {field_name: value},
-                                                       self.services.user)
-            except CmdbError as exc:
-                errors.append(f"{key}: {exc}")
-                continue
-            if updated:
-                changed += 1
+        try:
+            results = self.service.mass_update(keys, {field_name: value}, self.services.user)
+        except Exception as exc:  # noqa: BLE001
+            self.refresh()
+            QMessageBox.warning(self, "Массовая правка", str(exc))
+            return
+        changed = sum(1 for _k, ok in results if ok)
         self.refresh()
         self.recordsChanged.emit()
-        text = f"Изменено записей: {changed} из {len(keys)}."
-        if errors:
-            text += "\n\nОшибки:\n" + "\n".join(errors[:10])
+        self.view.clearSelection()
+        text = f"Изменений: {changed} из {len(keys)} устройств."
         QMessageBox.information(self, "Массовая правка", text)
 
     def print_record_document(self) -> None:
@@ -516,6 +552,7 @@ class EntityTab(QWidget):
             self.delete_button,
             self.bulk_button,
             self.bulk_action_button,
+            self.mass_edit_button,
             self.transfer_button,
             self.create_accounts_button,
         ):
