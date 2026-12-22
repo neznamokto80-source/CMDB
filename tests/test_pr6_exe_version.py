@@ -81,7 +81,8 @@ def test_build_exe_checks_version(tmp_path, monkeypatch):
             self.returncode = returncode
 
     monkeypatch.setattr(
-        build_exe.subprocess, "run", lambda *a, **k: _Done("CMDB 3.23.0\n")
+        build_exe.subprocess, "run", lambda *a, **k: _Done("CMDB 3.23.0
+")
     )
     ok, note = build_exe.check_exe_version(exe)
     assert ok, note

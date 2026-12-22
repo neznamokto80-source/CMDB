@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'screens/scanner_screen.dart';
 import 'screens/day_list_screen.dart';
 import 'screens/summary_screen.dart';
+import 'screens/about_screen.dart';
 
 void main() {
   runApp(const CmdbScannerApp());
@@ -38,6 +39,7 @@ class _HomeShellState extends State<HomeShell> {
     ScannerScreen(),
     DayListScreen(),
     SummaryScreen(),
+    AboutScreen(),
   ];
 
   @override
@@ -51,6 +53,7 @@ class _HomeShellState extends State<HomeShell> {
           NavigationDestination(icon: Icon(Icons.qr_code_scanner), label: 'Сканер'),
           NavigationDestination(icon: Icon(Icons.list), label: 'Список'),
           NavigationDestination(icon: Icon(Icons.summarize), label: 'Итог'),
+          NavigationDestination(icon: Icon(Icons.info_outline), label: 'О программе'),
         ],
       ),
     );

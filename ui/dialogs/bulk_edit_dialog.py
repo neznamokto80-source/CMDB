@@ -36,7 +36,7 @@ class BulkEditDialog(QDialog):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(16, 16, 16, 16)
         layout.setSpacing(10)
-        layout.addWidget(QLabel(f"Выбрано записей: {self.count}."))
+        layout.addWidget(QLabel(f"Изменений: {self.count} устройств."))
 
         form = QFormLayout()
         self.field_combo = QComboBox(self)

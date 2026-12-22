@@ -37,8 +37,16 @@ class AuditModel(DictTableModel):
             row["action"] = describe_action(str(row.get("action", "")))
             diff = row.get("diff") or {}
             if diff:
-                parts = [f"{name}: {value[0]!r} → {value[1]!r}" for name, value in diff.items()]
-                row["summary"] = "; ".join(parts)
+                parts = []
+                for name, value in diff.items():
+                    if isinstance(value, (list, tuple)) and len(value) >= 2:
+                        old_value, new_value = value[0], value[1]
+                    else:
+                        old_value, new_value = "", value
+                    old_text = "—" if old_value in (None, "") else str(old_value)
+                    new_text = "—" if new_value in (None, "") else str(new_value)
+                    parts.append(f"{name}: {old_text} → {new_text}")
+                row["summary"] = chr(10).join(parts)
             else:
                 row["summary"] = ""
         return rows

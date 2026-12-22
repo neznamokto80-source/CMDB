@@ -15,6 +15,7 @@ class _DayListScreenState extends State<DayListScreen> {
   List<String> _responsibleHints = [];
   List<String> _roomHints = [];
   List<String> _osHints = [];
+  List<String> _modelHints = [];
   List<String> _inventoryHints = [];
 
   @override
@@ -28,6 +29,7 @@ class _DayListScreenState extends State<DayListScreen> {
     final resp = await DatabaseHelper.instance.distinctValues('responsible');
     final rooms = await DatabaseHelper.instance.distinctValues('room');
     final oses = await DatabaseHelper.instance.distinctValues('os');
+    final models = await DatabaseHelper.instance.distinctValues('model');
     final inventories = await DatabaseHelper.instance.distinctValues('inventory_number');
     if (!mounted) return;
     setState(() {
@@ -35,6 +37,7 @@ class _DayListScreenState extends State<DayListScreen> {
       _responsibleHints = resp;
       _roomHints = rooms;
       _osHints = oses;
+      _modelHints = models;
       _inventoryHints = inventories;
     });
   }
@@ -47,6 +50,7 @@ class _DayListScreenState extends State<DayListScreen> {
         responsibleHints: _responsibleHints,
         roomHints: _roomHints,
         osHints: _osHints,
+        modelHints: _modelHints,
         inventoryHints: _inventoryHints,
       ),
     );
@@ -103,6 +107,7 @@ class _EditEntryDialog extends StatefulWidget {
   final List<String> responsibleHints;
   final List<String> roomHints;
   final List<String> osHints;
+  final List<String> modelHints;
   final List<String> inventoryHints;
 
   const _EditEntryDialog({
@@ -110,6 +115,7 @@ class _EditEntryDialog extends StatefulWidget {
     required this.responsibleHints,
     required this.roomHints,
     required this.osHints,
+    required this.modelHints,
     required this.inventoryHints,
   });
 
@@ -123,6 +129,7 @@ class _EditEntryDialogState extends State<_EditEntryDialog> {
   late TextEditingController _resp;
   late TextEditingController _room;
   late TextEditingController _os;
+  late TextEditingController _model;
   late TextEditingController _ip;
   late TextEditingController _host;
 
@@ -140,6 +147,7 @@ class _EditEntryDialogState extends State<_EditEntryDialog> {
     _resp = TextEditingController(text: widget.entry.responsible);
     _room = TextEditingController(text: widget.entry.room);
     _os = TextEditingController(text: widget.entry.os);
+    _model = TextEditingController(text: widget.entry.model);
     _ip = TextEditingController(text: widget.entry.ip);
     _host = TextEditingController(text: widget.entry.hostname);
   }
@@ -150,6 +158,7 @@ class _EditEntryDialogState extends State<_EditEntryDialog> {
     _resp.dispose();
     _room.dispose();
     _os.dispose();
+    _model.dispose();
     _ip.dispose();
     _host.dispose();
     super.dispose();
@@ -188,6 +197,7 @@ class _EditEntryDialogState extends State<_EditEntryDialog> {
       responsible: _resp.text.trim(),
       room: _room.text.trim(),
       os: _os.text.trim(),
+      model: _model.text.trim(),
       ip: ip,
       hostname: _host.text.trim(),
     );
@@ -272,6 +282,7 @@ class _EditEntryDialogState extends State<_EditEntryDialog> {
             _autoField('Ответственный', _resp, widget.responsibleHints),
             _autoField('Кабинет', _room, widget.roomHints),
             _autoField('ОС', _os, widget.osHints),
+            _autoField('Модель', _model, widget.modelHints),
             TextField(
               controller: _ip,
               decoration: const InputDecoration(labelText: 'IP'),

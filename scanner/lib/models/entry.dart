@@ -2,6 +2,7 @@ class Entry {
   final int? id;
   final String scannedCode;
   final String serialNumber;
+  final String model;
   final String inventoryNumber;
   final String responsible;
   final String room;
@@ -14,6 +15,7 @@ class Entry {
     this.id,
     required this.scannedCode,
     String? serialNumber,
+    String? model,
     String? inventoryNumber,
     this.responsible = '',
     this.room = '',
@@ -24,6 +26,7 @@ class Entry {
   })  : serialNumber = (serialNumber == null || serialNumber.isEmpty)
             ? scannedCode
             : serialNumber,
+        model = (model == null) ? '' : model,
         inventoryNumber = (inventoryNumber == null) ? '' : inventoryNumber,
         createdAt = createdAt ?? DateTime.now();
 
@@ -34,6 +37,7 @@ class Entry {
     int? id,
     String? scannedCode,
     String? serialNumber,
+    String? model,
     String? inventoryNumber,
     String? responsible,
     String? room,
@@ -46,6 +50,7 @@ class Entry {
       id: id ?? this.id,
       scannedCode: scannedCode ?? this.scannedCode,
       serialNumber: serialNumber ?? this.serialNumber,
+      model: model ?? this.model,
       inventoryNumber: inventoryNumber ?? this.inventoryNumber,
       responsible: responsible ?? this.responsible,
       room: room ?? this.room,
@@ -61,6 +66,7 @@ class Entry {
       'id': id,
       'scanned_code': scannedCode,
       'serial_number': serialNumber,
+      'model': model,
       'inventory_number': inventoryNumber,
       'responsible': responsible,
       'room': room,
@@ -76,6 +82,7 @@ class Entry {
       id: map['id'] as int?,
       scannedCode: map['scanned_code'] as String,
       serialNumber: map['serial_number'] as String?,
+      model: (map['model'] as String?) ?? '',
       inventoryNumber: (map['inventory_number'] as String?) ?? '',
       responsible: (map['responsible'] as String?) ?? '',
       room: (map['room'] as String?) ?? '',

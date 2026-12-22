@@ -1,22 +1,32 @@
 """Вкладка «Журнал изменений»: кто, когда и что изменил."""
 from __future__ import annotations
 
+from html import escape
+
 from PyQt5.QtCore import QSortFilterProxyModel, Qt, pyqtSignal
+from PyQt5.QtGui import QTextDocument
 from PyQt5.QtWidgets import (
     QAbstractItemView,
+    QStyledItemDelegate,
+    QApplication,
     QComboBox,
     QFileDialog,
     QHBoxLayout,
     QHeaderView,
     QLabel,
     QLineEdit,
+    QStyle,
+    QStyleOptionViewItem,
     QTableView,
     QMessageBox,
     QVBoxLayout,
     QWidget,
 )
+from PyQt5.QtCore import QRectF, QSize
+
 
 from services import AppServices
+from ui.design import theme as theme_module
 from ui.design.widgets import Card, EmptyState, PageHeader, make_button
 from ui.models.audit_model import AuditModel
 from ui.widgets.search_widget import SearchLineEdit
@@ -54,6 +64,60 @@ AUDIT_TABLES = (
     ("monitors", "Мониторы"),
     ("workplace_equipment", "Связи"),
 )
+
+
+class AuditSummaryDelegate(QStyledItemDelegate):
+    """Рисует поле «Что изменилось»: старое значение приглушённым цветом."""
+
+    def _html(self, text: str) -> str:
+        muted = theme_module.color_hex("text_muted")
+        lines = []
+        for line in str(text or "").splitlines():
+            if " → " in line:
+                left, new_value = line.rsplit(" → ", 1)
+                if ": " in left:
+                    field_name, old_value = left.split(": ", 1)
+                    lines.append(
+                        f"{escape(field_name)}: "
+                        f"<span style='color:{muted}'>{escape(old_value)}</span> → "
+                        f"{escape(new_value)}"
+                    )
+                else:
+                    lines.append(escape(line))
+            else:
+                lines.append(escape(line))
+        return "<br>".join(lines)
+
+    def paint(self, painter, option, index):
+        from ui.design import theme
+
+        text = index.data(Qt.DisplayRole) or ""
+        html = self._html(str(text))
+        document = QTextDocument()
+        document.setHtml(html)
+        document.setTextWidth(max(1, option.rect.width()))
+
+        painter.save()
+        opt = QStyleOptionViewItem(option)
+        self.initStyleOption(opt, index)
+        opt.text = ""
+        QApplication.style().drawControl(
+            QStyle.CE_ItemViewItem, opt, painter
+        )
+        painter.translate(opt.rect.topLeft())
+        document.drawContents(
+            painter, QRectF(0, 0, opt.rect.width(), opt.rect.height())
+        )
+        painter.restore()
+
+    def sizeHint(self, option, index):
+        text = index.data(Qt.DisplayRole) or ""
+        html = self._html(str(text))
+        document = QTextDocument()
+        document.setHtml(html)
+        width = option.rect.width() if option.rect.width() > 0 else 320
+        document.setTextWidth(width)
+        return QSize(int(document.idealWidth()), int(document.size().height()) + 6)
 
 
 class AuditTab(QWidget):
@@ -115,10 +179,24 @@ class AuditTab(QWidget):
         table_layout.setSpacing(6)
 
         self.view = QTableView(self)
+        self.view.setObjectName("history_view")
         self.proxy.setSourceModel(self.model)
         self.proxy.setSortCaseSensitivity(Qt.CaseInsensitive)
         self.view.setModel(self.proxy)
         self.view.setSortingEnabled(True)
+        self.view.setWordWrap(True)
+        self.view.setShowGrid(False)
+        self.view.verticalHeader().setSectionResizeMode(QHeaderView.ResizeToContents)
+        self.view.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        summary_column = next(
+            (i for i, column in enumerate(self.model.COLUMNS)
+             if column.attr == "summary"),
+            None,
+        )
+        if summary_column is not None:
+            self.view.setItemDelegateForColumn(
+                summary_column, AuditSummaryDelegate(self.view)
+            )
         self.view.setAlternatingRowColors(True)
         self.view.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.view.setEditTriggers(QAbstractItemView.NoEditTriggers)

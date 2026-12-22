@@ -599,6 +599,71 @@ class VersionedRepository:
         logger.info("Обновлена запись %s %s: %s", self.table, key, sorted(diff))
         return row_id, True
 
+    def mass_update(
+        self,
+        keys: list,
+        changes: dict,
+        user: str = "",
+    ) -> list[tuple[str, bool]]:
+        """Массовое изменение нескольких записей в одной транзакции.
+
+        Все ключи обновляются одним полем/набором полей; если хотя бы один
+        ключ не найден или новое значение конфликтует, вся транзакция
+        откатывается и исключение выбрасывается. Возвращает список
+        (ключ, были_ли_изменения).
+        """
+        result: list[tuple[str, bool]] = []
+        cleaned_changes = dict(changes or {})
+        cleaned_changes.pop(self.key_field, None)
+        # Пустые значения не затирают текущие.
+        for name in list(cleaned_changes):
+            value = cleaned_changes[name]
+            if value is None or str(value).strip() == "":
+                del cleaned_changes[name]
+        if not cleaned_changes:
+            return [(str(k), False) for k in keys]
+
+        author = user or self.user
+        with self.db.transaction() as conn:
+            for business_key in keys:
+                key = self.normalize_key(business_key)
+                current = self._current_row(conn, key)
+                if current is None:
+                    raise NotFoundError(f"{self.label} «{key}» не найдена")
+                cleaned = self.clean(cleaned_changes, partial=True, draft=False)
+                before = dict(current)
+                merged = {name: before.get(name) for name in self.columns}
+                merged["is_draft"] = int(before.get("is_draft") or 0)
+                merged.update(cleaned)
+                diff_columns = tuple(self.columns) + ("is_draft",)
+                diff = diff_dicts(before, merged, diff_columns)
+                if not diff:
+                    result.append((key, False))
+                    continue
+                self._validate_references(conn, merged)
+                self._validate_status(conn, merged)
+                if "serial_no" in self.columns and "serial_no" in cleaned:
+                    serial = str(cleaned.get("serial_no") or "").strip()
+                    if serial:
+                        row = conn.execute(
+                            "SELECT 1 FROM devices WHERE "
+                            "LOWER(TRIM(COALESCE(serial_no, ''))) = LOWER(?) "
+                            "AND valid_to IS NULL AND inventory_no <> ?",
+                            (serial, key),
+                        ).fetchone()
+                        if row is not None:
+                            raise ValidationError(
+                                "serial_no",
+                                f"Серийный номер «{serial}» уже используется",
+                            )
+                moment = next_after(str(current["valid_from"]))
+                self._close_version(conn, int(current["row_id"]), moment)
+                row_id = self._insert_version(conn, merged, moment, author)
+                store_record(conn, self.entity, merged, author, moment)
+                AuditRepository.write(conn, self.table, key, "UPDATE", moment, author, diff)
+                result.append((key, True))
+        return result
+
     def soft_delete(self, business_key: str, user: str = "") -> None:
         """Удаление: статус «Удалён» и закрытие версии, без удаления строки.
 

@@ -19,7 +19,7 @@ class DatabaseHelper {
     final path = join(dbPath, filePath);
     return await openDatabase(
       path,
-      version: 3,
+      version: 4,
       onCreate: _createDB,
       onUpgrade: _upgradeDB,
     );
@@ -31,6 +31,7 @@ class DatabaseHelper {
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         scanned_code TEXT NOT NULL,
         serial_number TEXT NOT NULL,
+        model TEXT NOT NULL,
         inventory_number TEXT NOT NULL,
         responsible TEXT NOT NULL,
         room TEXT NOT NULL,
@@ -91,6 +92,10 @@ class DatabaseHelper {
     }
     if (oldVersion < 3) {
       // Inventory numbers introduced prefix format; old values without prefix are kept as-is.
+    }
+    if (oldVersion < 4) {
+      await db.execute('ALTER TABLE entries ADD COLUMN model TEXT');
+      await db.execute("UPDATE entries SET model = '' WHERE model IS NULL");
     }
   }
 

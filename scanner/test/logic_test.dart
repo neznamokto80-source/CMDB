@@ -56,4 +56,23 @@ void main() {
     expect(e.inventoryNumber, '');
     expect(e.isComplete, false);
   });
+  test('PRN prefix is supported', () {
+    expect(Validators.inventoryPrefixes.contains('PRN'), true);
+    expect(Validators.isValidInventoryNumber('PRN', '0010'), true);
+    expect(Validators.buildInventoryNumber('PRN', '0010'), 'PRN-0010');
+  });
+
+  test('monitor link parsing', () {
+    final parsed = Validators.parseCode('https://example.com/monitor/HP24/ABC123?model=HP24&serial=ABC123');
+    expect(parsed.serialNumber, 'ABC123');
+    expect(parsed.model, 'HP24');
+    expect(parsed.suggestedPrefix, 'MON');
+  });
+
+  test('plain printer code gets PRN prefix', () {
+    final parsed = Validators.parseCode('PRN-0042');
+    expect(parsed.suggestedPrefix, 'PRN');
+    expect(parsed.serialNumber, 'PRN-0042');
+  });
+
 }

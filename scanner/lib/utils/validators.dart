@@ -1,4 +1,5 @@
 import 'dart:math';
+import 'code_parser.dart';
 
 class Validators {
   static final RegExp _ipRegex = RegExp(
@@ -44,7 +45,7 @@ class Validators {
     return set.toList()..sort();
   }
 
-  static const List<String> inventoryPrefixes = ['PC', 'LT', 'MON', 'PH'];
+  static const List<String> inventoryPrefixes = ['PC', 'LT', 'MON', 'PH', 'PRN'];
 
   static bool isValidInventoryPrefix(String value) {
     return inventoryPrefixes.contains(value);
@@ -65,6 +66,16 @@ class Validators {
     if (p.isEmpty || n.isEmpty) return '';
     return '$p-$n';
   }
+
+  static ParsedCode parseCode(String raw) => CodeParser.parse(raw);
+
+  static String? detectInventoryPrefix(String raw) =>
+      CodeParser.parse(raw).suggestedPrefix;
+
+  static String extractModel(String raw) => CodeParser.parse(raw).model;
+
+  static String extractSerialNumber(String raw) =>
+      CodeParser.parse(raw).serialNumber;
 
   static String randomSuffix(int length) {
     const chars = 'abcdefghijklmnopqrstuvwxyz0123456789';
