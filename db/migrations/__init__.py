@@ -56,7 +56,7 @@ from typing import Callable
 
 logger = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 33
+SCHEMA_VERSION = 34
 
 
 def current_version(conn: sqlite3.Connection) -> int:
@@ -1750,6 +1750,22 @@ def _migrate_v32(conn: sqlite3.Connection) -> None:
 
 
 
+def _migrate_v34(conn: sqlite3.Connection) -> None:
+    """Группы портала: линия поддержки и SLA по умолчанию."""
+    if _table_exists(conn, "assignment_groups"):
+        columns = _columns(conn, "assignment_groups")
+        if "support_line" not in columns:
+            conn.execute(
+                "ALTER TABLE assignment_groups ADD COLUMN support_line TEXT "
+                "NOT NULL DEFAULT ''"
+            )
+        if "default_sla_rule_id" not in columns:
+            conn.execute(
+                "ALTER TABLE assignment_groups ADD COLUMN default_sla_rule_id INTEGER"
+            )
+    logger.info("Миграция v34: линии и SLA групп портала")
+
+
 def _migrate_v33(conn: sqlite3.Connection) -> None:
     """Шаблоны портала заявителя: сброс пароля, неработоспособность, картридж."""
     if _table_exists(conn, "service_catalog_items"):
@@ -1806,6 +1822,7 @@ MIGRATIONS: dict[int, str | Callable[[sqlite3.Connection], None]] = {
     31: _migrate_v31,
     32: _migrate_v32,
     33: _migrate_v33,
+    34: _migrate_v34,
 }
 
 

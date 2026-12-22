@@ -753,11 +753,13 @@ CREATE INDEX IF NOT EXISTS ix_locations_parent ON locations(parent_id);
 
 -- 17. ITSM-контур: Interactions / Incidents / Changes ----------------------
 CREATE TABLE IF NOT EXISTS assignment_groups (
-    group_id    INTEGER PRIMARY KEY AUTOINCREMENT,
-    code        TEXT NOT NULL UNIQUE,
-    name        TEXT NOT NULL,
-    description TEXT,
-    deleted     INTEGER NOT NULL DEFAULT 0
+    group_id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    code                TEXT NOT NULL UNIQUE,
+    name                TEXT NOT NULL,
+    description         TEXT,
+    support_line        TEXT NOT NULL DEFAULT '',
+    default_sla_rule_id INTEGER,
+    deleted             INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS assignment_group_members (
     group_id    INTEGER NOT NULL,

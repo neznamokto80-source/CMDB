@@ -490,11 +490,13 @@ CREATE TABLE locations (
 );
 
 CREATE TABLE assignment_groups (
-    group_id    INTEGER PRIMARY KEY AUTOINCREMENT,
-    code        TEXT NOT NULL UNIQUE,
-    name        TEXT NOT NULL,
-    description TEXT,
-    deleted     INTEGER NOT NULL DEFAULT 0
+    group_id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    code                TEXT NOT NULL UNIQUE,
+    name                TEXT NOT NULL,
+    description         TEXT,
+    support_line        TEXT NOT NULL DEFAULT '',
+    default_sla_rule_id INTEGER,
+    deleted             INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE assignment_group_members (

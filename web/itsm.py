@@ -642,15 +642,25 @@ def register(application, config) -> None:
         account = _login_or_none(request)
         if account is None:
             return _login_redirect()
-        if not access.is_admin(account):
-            return _denied(account)
         itsm = services_for(request, account).itsm
+        if not (access.is_admin(account) or any(
+            int(item.get("is_lead") or 0)
+            for item in itsm.groups_for_user(str(account.get("login") or ""))
+        )):
+            return _denied(account)
         users = itsm.available_users()
+        groups = itsm.list_groups()
+        if not access.is_admin(account):
+            lead_ids = {int(item["group_id"]) for item in itsm.groups_for_user(
+                str(account.get("login") or "")
+            ) if int(item.get("is_lead") or 0)}
+            groups = [g for g in groups if int(g["group_id"]) in lead_ids]
         blocks = []
-        for group in itsm.list_groups():
+        for group in groups:
             members = itsm.group_members(int(group["group_id"]))
             member_rows = [
-                [esc(item["login"]), esc(item.get("full_name") or ""),
+                [esc(item.get("full_name") or ""), esc(item["login"]),
+                 esc(item.get("department") or "—"),
                  "руководитель" if int(item.get("is_lead") or 0) else "",
                  f"<form method='post' action='/itsm/groups/{int(group['group_id'])}/members/{int(item['app_user_id'])}/remove'>"
                  "<button class='btn btn-ghost'>Убрать</button></form>"]
@@ -663,8 +673,8 @@ def register(application, config) -> None:
             )
             blocks.append(card(
                 f"{group['name']} ({group['code']})",
-                render_table(Table(["Логин", "ФИО", "Роль", ""], member_rows,
-                                   empty="Участников нет."))
+                render_table(Table(["ФИО", "Логин", "Подразделение", "Роль", ""], member_rows,
+                                   empty="Участников нет (группа пустая)."))
                 + f"<form method='post' action='/itsm/groups/{int(group['group_id'])}/members' class='actions'>"
                 f"<select name='app_user_id'>{options}</select>"
                 "<label><input type='checkbox' name='is_lead' value='1'> руководитель</label>"
@@ -681,6 +691,16 @@ def register(application, config) -> None:
             "<form method='post' action='/itsm/groups' class='grid'>"
             "<div><label>Код</label><input name='code' required></div>"
             "<div><label>Название</label><input name='name' required></div>"
+            "<div><label>Линия поддержки</label>"
+            "<input name='support_line' placeholder='1, 2, ...'></div>"
+            "<div><label>SLA по умолчанию</label><select name='default_sla_rule_id'>"
+            "<option value=''>—</option>"
+            + "".join(
+                f"<option value='{int(item['rule_id'])}'>"
+                f"{esc(item['ticket_type'])} / {esc(item['priority'])}</option>"
+                for item in itsm.list_sla_rules()
+            )
+            + "</select></div>"
             "<div style='grid-column:1/-1'><label>Описание</label>"
             "<input name='description'></div>"
             "<div><button class='btn btn-primary'>Создать</button></div></form>",
@@ -714,7 +734,8 @@ def register(application, config) -> None:
             "<div><button class='btn btn-primary'>Сохранить правило</button></div></form>",
         )
         body = create_group + "".join(blocks) + sla_card
-        return _page(request, account, "Рабочие группы и SLA", body, "/itsm/groups")
+        return _page(request, account, "Группы и линии — рабочие группы и SLA",
+                     body, "/itsm/groups")
 
     @application.post("/itsm/groups")
     async def itsm_group_create(request: Request):
@@ -728,6 +749,8 @@ def register(application, config) -> None:
             services_for(request, account).itsm.create_group(
                 str(form.get("code") or ""), str(form.get("name") or ""),
                 str(form.get("description") or ""),
+                support_line=str(form.get("support_line") or ""),
+                default_sla_rule_id=str(form.get("default_sla_rule_id") or ""),
             )
         except CmdbError as exc:
             return RedirectResponse("/itsm/groups?error=" + quote(str(exc)), status_code=303)
@@ -738,10 +761,12 @@ def register(application, config) -> None:
         account = _login_or_none(request)
         if account is None:
             return _login_redirect()
-        if not access.is_admin(account):
+        itsm = services_for(request, account).itsm
+        leads = {int(x["group_id"]) for x in itsm.groups_for_user(str(account.get("login") or "")) if int(x.get("is_lead") or 0)}
+        if not (access.is_admin(account) or int(group_id) in leads):
             return _denied(account)
         try:
-            services_for(request, account).itsm.delete_group(group_id)
+            itsm.delete_group(group_id)
         except CmdbError as exc:
             return RedirectResponse("/itsm/groups?error=" + quote(str(exc)), status_code=303)
         return RedirectResponse("/itsm/groups", status_code=303)
@@ -751,11 +776,13 @@ def register(application, config) -> None:
         account = _login_or_none(request)
         if account is None:
             return _login_redirect()
-        if not access.is_admin(account):
+        itsm = services_for(request, account).itsm
+        leads = {int(x["group_id"]) for x in itsm.groups_for_user(str(account.get("login") or "")) if int(x.get("is_lead") or 0)}
+        if not (access.is_admin(account) or int(group_id) in leads):
             return _denied(account)
         form = await request.form()
         try:
-            services_for(request, account).itsm.add_member(
+            itsm.add_member(
                 group_id, int(form.get("app_user_id") or 0),
                 bool(form.get("is_lead")),
             )
@@ -768,9 +795,11 @@ def register(application, config) -> None:
         account = _login_or_none(request)
         if account is None:
             return _login_redirect()
-        if not access.is_admin(account):
+        itsm = services_for(request, account).itsm
+        leads = {int(x["group_id"]) for x in itsm.groups_for_user(str(account.get("login") or "")) if int(x.get("is_lead") or 0)}
+        if not (access.is_admin(account) or int(group_id) in leads):
             return _denied(account)
-        services_for(request, account).itsm.remove_member(group_id, account_id)
+        itsm.remove_member(group_id, account_id)
         return RedirectResponse("/itsm/groups", status_code=303)
 
     @application.post("/itsm/sla")

@@ -508,6 +508,8 @@ TABLES: dict[str, tuple[str, dict[str, str]]] = {
             "code": "Код группы",
             "name": "Название группы",
             "description": "Описание группы",
+            "support_line": "Линия поддержки группы (1, 2, ...)",
+            "default_sla_rule_id": "SLA по умолчанию: sla_rules.rule_id",
             "deleted": "1 — группа удалена и скрыта",
         },
     ),
