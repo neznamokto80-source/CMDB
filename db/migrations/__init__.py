@@ -1662,7 +1662,7 @@ def _migrate_v30(conn: sqlite3.Connection) -> None:
             device_id   INTEGER NOT NULL,
             act_type    TEXT NOT NULL
                         CHECK (act_type IN ('issue', 'return')),
-            act_no      TEXT NOT NULL UNIQUE,
+            act_no      TEXT NOT NULL,
             act_date    TEXT NOT NULL,
             created_at  TEXT NOT NULL,
             created_by  TEXT NOT NULL DEFAULT ''

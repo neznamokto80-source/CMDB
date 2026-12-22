@@ -175,6 +175,12 @@ class EntityTab(QWidget):
         self.mass_edit_button.clicked.connect(self.open_bulk_edit)
         self.mass_edit_button.setVisible(False)
 
+        # Кнопка формирования акта по выделенным устройствам.
+        self.act_button = make_button("Сформировать акт", "secondary", parent=self)
+        self.act_button.setToolTip("Акт приёма-передачи для выделенных устройств")
+        self.act_button.clicked.connect(self.open_act)
+        self.act_button.setVisible(False)
+
         # Печать — одно меню вместо двух кнопок.
         self.doc_button = make_button("Печать", "secondary", parent=self)
         self.doc_button.setToolTip("Документ или наклейки")
@@ -215,6 +221,8 @@ class EntityTab(QWidget):
             self.date_button,
             self.bulk_button,
             self.mass_edit_button,
+            self.act_button,
+            self.act_button,
             self.import_button,
             self.doc_button,
             self.transfer_button,
@@ -386,6 +394,9 @@ class EntityTab(QWidget):
     def _update_mass_edit_button(self) -> None:
         keys = self.selected_keys()
         self.mass_edit_button.setVisible(len(keys) >= 2)
+        from utils.fields import ENTITY_EQUIPMENT_TYPE
+        is_equipment = self.ENTITY in ENTITY_EQUIPMENT_TYPE
+        self.act_button.setVisible(is_equipment and len(keys) >= 1)
 
     def selected_keys(self) -> list[str]:
         """Ключи всех выбранных строк."""
@@ -397,6 +408,58 @@ class EntityTab(QWidget):
                 if key:
                     keys.append(key)
         return keys
+
+    def open_act(self) -> None:
+        from PyQt5.QtWidgets import QInputDialog
+        from utils.documents import create_act_document_multi
+
+        keys = self.selected_keys()
+        if not keys:
+            QMessageBox.information(self, "Акт", "Выберите устройства в таблице.")
+            return
+        if not getattr(self.services, "can_edit", True):
+            QMessageBox.warning(self, "Акт", "Недостаточно прав для формирования акта.")
+            return
+        info = []
+        for key in keys:
+            device = self.service.get_current(key) or {}
+            users = device.get("users") or []
+            login = str(users[0].get("user_login") or "") if users else ""
+            name = "—"
+            if login:
+                card = self.services.users.get_current(login) or {}
+                name = str(card.get("fio") or login)
+            info.append((key, name))
+        names = {item[1] for item in info}
+        if len(names) > 1:
+            lines = "\n".join(f"{k}: {n}" for k, n in info)
+            QMessageBox.warning(
+                self, "Акт",
+                "У выделенных устройств разные ответственные. "
+                "Акт не сформирован.\n\n" + lines,
+            )
+            return
+
+        choice, ok = QInputDialog.getItem(
+            self, "Тип акта", "Тип акта:", ["Выдача", "Возврат"], 0, False
+        )
+        if not ok:
+            return
+        act_type = "issue" if choice == "Выдача" else "return"
+
+        folder = self._export_folder() if hasattr(self, "_export_folder") else None
+        if folder is None:
+            from pathlib import Path
+            folder = Path(".")
+        try:
+            path = create_act_document_multi(
+                self.services, self.ENTITY, keys, act_type, folder
+            )
+        except Exception as exc:
+            QMessageBox.warning(self, "Акт", "Не удалось подготовить акт:\n" + str(exc))
+        from PyQt5.QtCore import QUrl
+        from PyQt5.QtGui import QDesktopServices
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
 
     def open_bulk_edit(self) -> None:
         """Ставит одно значение всем выбранным записям."""
