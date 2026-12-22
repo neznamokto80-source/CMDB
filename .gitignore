@@ -25,3 +25,13 @@ web_cmdb.db
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/
+
+# Служебные артефакты локальной проверки
+backup/
+dist_previous/
+docs/design/
+scripts/stress_3_20_1.py
+stress_run.py
+build_new.log
+release_info.json
+upload_result.json
