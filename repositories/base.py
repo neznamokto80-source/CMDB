@@ -500,13 +500,14 @@ class VersionedRepository:
             if "serial_no" in self.columns:
                 serial = str(cleaned.get("serial_no") or "").strip()
                 if serial:
-                    row = conn.execute(
-                        "SELECT 1 FROM devices WHERE "
-                        "LOWER(TRIM(COALESCE(serial_no, ''))) = LOWER(?) "
-                        "AND valid_to IS NULL",
-                        (serial,),
-                    ).fetchone()
-                    if row is not None:
+                    duplicate = None
+                    for device in conn.execute(
+                        "SELECT serial_no FROM devices WHERE valid_to IS NULL"
+                    ).fetchall():
+                        if str(device["serial_no"] or "").strip().casefold() == serial.casefold():
+                            duplicate = device
+                            break
+                    if duplicate is not None:
                         raise ValidationError(
                             "serial_no",
                             f"Серийный номер «{serial}» уже используется",
@@ -574,13 +575,16 @@ class VersionedRepository:
             if "serial_no" in self.columns and "serial_no" in cleaned:
                 serial = str(cleaned.get("serial_no") or "").strip()
                 if serial:
-                    row = conn.execute(
-                        "SELECT 1 FROM devices WHERE "
-                        "LOWER(TRIM(COALESCE(serial_no, ''))) = LOWER(?) "
-                        "AND valid_to IS NULL AND inventory_no <> ?",
-                        (serial, key),
-                    ).fetchone()
-                    if row is not None:
+                    duplicate = None
+                    for device in conn.execute(
+                        "SELECT row_id, serial_no FROM devices WHERE valid_to IS NULL"
+                    ).fetchall():
+                        if int(device["row_id"]) == int(current["row_id"]):
+                            continue
+                        if str(device["serial_no"] or "").strip().casefold() == serial.casefold():
+                            duplicate = device
+                            break
+                    if duplicate is not None:
                         raise ValidationError(
                             "serial_no",
                             f"Серийный номер «{serial}» уже используется",

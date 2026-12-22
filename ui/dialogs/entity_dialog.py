@@ -1048,6 +1048,7 @@ class EntityDialog(QDialog):
                 if "user_login" in self.widgets:
                     widget = self.widgets["user_login"]
                     if isinstance(widget, QComboBox):
+                        self._fill_responsible()
                         widget.setEditText(
                             self._responsible_display(data.get("user_login"))
                         )
