@@ -256,6 +256,25 @@ QHeaderView::section {
 QTableCornerButton::section { background-color: $table_header_bg; border: none; }
 QTableView QWidget, QTableWidget QWidget { background-color: $table_bg; }
 
+QTableView#history_view {
+    background-color: $table_bg; color: $table_text; border: none;
+    gridline-color: transparent; font-size: ${font_small}px;
+    selection-background-color: $table_selected;
+    selection-color: $table_selected_text;
+}
+QTableView#history_view::item {
+    padding: 8px 10px; border: none;
+    border-bottom: 1px solid $table_grid;
+}
+QTableView#history_view::item:selected {
+    background-color: $table_selected; color: $table_selected_text;
+}
+QTableView#history_view QHeaderView::section {
+    background-color: $table_header_bg; color: $table_header_text;
+    border: none; border-bottom: 1px solid $table_border;
+    padding: 8px; font-weight: 600; font-size: ${font_small}px;
+}
+
 QTabWidget::pane {
     border: 1px solid $tab_border; border-radius: ${radius_lg}px;
     background-color: $tab_pane_bg; top: -1px;
