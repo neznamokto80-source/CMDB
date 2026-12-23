@@ -140,6 +140,14 @@ TABLES: dict[str, tuple[str, dict[str, str]]] = {
             "created_by": VERSIONED["created_by"],
         },
     ),
+    "workplace_users": (
+        "Пользователи, работающие на рабочем месте.",
+        {
+            "workplace_code": "Код РМ: workplaces.code",
+            "user_id": "Пользователь: users_data.user_id",
+            "created_at": "Когда добавлен",
+        },
+    ),
     "user_equipment_data": (
         "Выдача техники пользователям, версии SCD2.",
         {
@@ -198,6 +206,32 @@ TABLES: dict[str, tuple[str, dict[str, str]]] = {
         {
             "link_id": "Номер связи",
             "device_id": "Принтер: devices_data.device_id",
+            "cartridge_id": "Модель картриджа: cartridges.cartridge_id",
+            "created_at": "Когда добавлена связь (UTC)",
+            "created_by": "Кто добавил связь",
+        },
+    ),
+    "device_models": (
+        "Справочник моделей техники: характеристики для автозаполнения карточки.",
+        {
+            "model_id": "Номер модели",
+            "model": "Модель: уникальна среди активных",
+            "device_type": "Тип техники: pc, laptop, printer, monitor, phone",
+            "diagonal": "Диагональ экрана, дюймы (мониторы и ноутбуки)",
+            "cpu": "Процессор",
+            "disk_gb": "Объём диска, ГБ",
+            "manufacture_date": "Дата производства: месяц и год",
+            "warranty_months": "Срок гарантии в месяцах (по умолчанию 12)",
+            "comment": "Примечание к модели",
+            "created_at": "Когда модель добавлена (UTC)",
+            "created_by": "Кто добавил модель",
+            "deleted": "1 — модель помечена удалённой и скрыта",
+        },
+    ),
+    "device_model_cartridges": (
+        "Совместимые картриджи модели принтера.",
+        {
+            "model_id": "Модель принтера: device_models.model_id",
             "cartridge_id": "Модель картриджа: cartridges.cartridge_id",
             "created_at": "Когда добавлена связь (UTC)",
             "created_by": "Кто добавил связь",
@@ -508,6 +542,8 @@ TABLES: dict[str, tuple[str, dict[str, str]]] = {
             "code": "Код группы",
             "name": "Название группы",
             "description": "Описание группы",
+            "support_line": "Линия поддержки группы (1, 2, ...)",
+            "default_sla_rule_id": "SLA по умолчанию: sla_rules.rule_id",
             "deleted": "1 — группа удалена и скрыта",
         },
     ),
@@ -641,6 +677,7 @@ VIEWS: dict[str, str] = {
     "users": "Пользователи с текстовыми реквизитами.",
     "workplaces": "Рабочие места с кодом, местом и ответственным.",
     "workplace_equipment": "Размещения с кодом РМ и инвентарным номером.",
+    "workplace_users": "Пользователи рабочего места.",
     "user_equipment": "Выдачи с логином и инвентарным номером.",
     "equipment_kit": "Комплекты с номерами основного устройства и аксессуара.",
     "service_jobs": "Журнал обслуживания с номером устройства.",

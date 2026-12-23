@@ -68,6 +68,8 @@ DEFAULTS: dict = {
         "theme": "Тёмная",
         "table_limit": 500,
         "show_welcome": True,
+        # Настройка столбцов таблиц: вкладка → {order, hidden}.
+        "columns": {},
     },
     # Веб-версия: ключ подписи сеанса, сроки и TLS.
     # secret — свой ключ не короче 16 символов; пустой или "change-me-please"

@@ -41,6 +41,7 @@ from PyQt5.QtWidgets import (
 )
 
 from services import AppServices
+from services.model_service import DEVICE_TYPES, FILL_FIELDS, ModelService
 from ui import style
 from ui.dialogs.changes_dialog import (
     ReviewField,
@@ -82,6 +83,19 @@ def _parse_date_value(value) -> QDate | None:
     return None
 
 
+def _unique_values(values) -> list[str]:
+    """Значения без повторов с сохранением порядка."""
+    result: list[str] = []
+    seen: set[str] = set()
+    for raw in values:
+        text = str(raw or "").strip()
+        if not text or text.casefold() in seen:
+            continue
+        seen.add(text.casefold())
+        result.append(text)
+    return result
+
+
 class EntityDialog(QDialog):
     """Форма сущности: создание или новая версия существующей записи."""
 
@@ -106,6 +120,11 @@ class EntityDialog(QDialog):
         self.missing = False
         self._opened_valid_from = ""
         self._values_filled = False
+        # Автозаполнение по модели: ручные правки не затираются.
+        self._touched_fields: set[str] = set()
+        self._default_values: dict[str, str] = {}
+        self._applying_model = False
+        self._loading = True
 
         label = ENTITY_LABELS[self.ENTITY]
         if key:
@@ -117,8 +136,10 @@ class EntityDialog(QDialog):
         if key:
             self._load(key)
         else:
+            self._capture_new_defaults()
             self._fill_key_prefix()
         self._initial_values = snapshot(self._review_fields())
+        self._loading = False
         self.fit_to_content()
 
     # ------------------------------------------------------------------ #
@@ -173,6 +194,8 @@ class EntityDialog(QDialog):
                 hint.hide()
                 self.hints[field.name] = hint
                 column.addRow("", hint)
+
+        self._wire_autofill_fields()
 
         for field in self.link_fields:
             column = self.form_layouts[
@@ -403,6 +426,131 @@ class EntityDialog(QDialog):
 
         return combo
 
+    # ------------------------------------------------------------------ #
+    #  Автозаполнение по справочнику моделей
+    # ------------------------------------------------------------------ #
+    def _capture_new_defaults(self) -> None:
+        """На новой записи дата и месяц по умолчанию считаются пустыми."""
+        for field in self.fields:
+            if field.kind not in ("date", "month"):
+                continue
+            widget = self.widgets.get(field.name)
+            if isinstance(widget, QDateEdit):
+                self._default_values[field.name] = widget.text().strip()
+            elif isinstance(widget, QLineEdit):
+                self._default_values[field.name] = widget.text().strip()
+
+    def _field_text(self, name: str) -> str:
+        """Текущее текстовое значение поля формы."""
+        widget = self.widgets.get(name)
+        if widget is None:
+            return ""
+        if isinstance(widget, QDateEdit):
+            text = widget.text().strip()
+            return "" if text == "Не указана" else text
+        if isinstance(widget, QComboBox):
+            return str(widget.currentText() or "").strip()
+        return str(widget.text() or "").strip()
+
+    def _mark_touched(self, name: str) -> None:
+        """Поле изменено вручную — автозаполнение его не трогает."""
+        if self._loading or self._applying_model:
+            return
+        self._touched_fields.add(name)
+
+    def _wire_autofill_fields(self) -> None:
+        """Следит за ручным вводом полей модели и характеристик."""
+        if self.ENTITY not in DEVICE_TYPES:
+            return
+        model_widget = self.widgets.get("model")
+        if isinstance(model_widget, QComboBox):
+            if model_widget.isEditable():
+                model_widget.lineEdit().textEdited.connect(
+                    lambda _text: self._on_model_changed()
+                )
+            model_widget.activated.connect(
+                lambda _index: self._on_model_changed()
+            )
+            if model_widget.isEditable():
+                model_widget.lineEdit().textEdited.connect(
+                    lambda _text: self._mark_touched("model")
+                )
+            model_widget.activated.connect(
+                lambda _index: self._mark_touched("model")
+            )
+        for name in FILL_FIELDS:
+            widget = self.widgets.get(name)
+            if widget is None or name == "model":
+                continue
+            if isinstance(widget, QDateEdit):
+                widget.dateChanged.connect(
+                    lambda _value, n=name: self._mark_touched(n)
+                )
+            elif isinstance(widget, QComboBox):
+                if widget.isEditable():
+                    widget.lineEdit().textEdited.connect(
+                        lambda _text, n=name: self._mark_touched(n)
+                    )
+                widget.activated.connect(
+                    lambda _index, n=name: self._mark_touched(n)
+                )
+            elif isinstance(widget, QLineEdit):
+                widget.textEdited.connect(
+                    lambda _text, n=name: self._mark_touched(n)
+                )
+
+    def _on_model_changed(self) -> None:
+        """Пользователь ввёл или выбрал модель — подставить пустые поля."""
+        if self._loading or self._applying_model:
+            return
+        self._apply_model_autofill()
+
+    def _apply_model_autofill(self) -> None:
+        """Заполняет пустые характеристики из справочника моделей."""
+        if self.ENTITY not in DEVICE_TYPES:
+            return
+        model_text = self._field_text("model")
+        if not model_text:
+            return
+        try:
+            catalog = self.services.models.find_model(
+                model_text, DEVICE_TYPES[self.ENTITY]
+            )
+        except Exception:  # noqa: BLE001 - справочник не ломает форму
+            catalog = None
+        if catalog is None:
+            return
+        device: dict = {}
+        columns: list[str] = []
+        for name in FILL_FIELDS:
+            if name not in self.widgets or name in self._touched_fields:
+                continue
+            value = self._field_text(name)
+            if (
+                name in self._default_values
+                and value == self._default_values[name]
+            ):
+                value = ""
+            device[name] = value
+            columns.append(name)
+        if not columns:
+            return
+        changes = ModelService.device_changes(catalog, device, columns)
+        if not changes:
+            return
+        self._applying_model = True
+        try:
+            for name, value in changes.items():
+                if name == "manufacture_date":
+                    text = str(value)
+                    if len(text) >= 7 and text[4] == "-":
+                        text = f"{text[5:7]}.{text[:4]}"
+                    self._apply_value(name, text)
+                else:
+                    self._apply_value(name, str(value))
+        finally:
+            self._applying_model = False
+
     def _with_link_picker(self, field: Field, widget: QWidget) -> QWidget:
         """Поле связи и кнопка «…» со списком пользователей."""
         row = QWidget()
@@ -555,6 +703,12 @@ class EntityDialog(QDialog):
                 values = [value for value in values if value]
             else:
                 values = field_values(self.services, self.ENTITY, field)
+            if field.name == "model" and self.ENTITY in DEVICE_TYPES:
+                try:
+                    catalog = self.services.models.model_names(self.ENTITY)
+                except Exception:  # noqa: BLE001 - подсказки не ломают форму
+                    catalog = []
+                values = _unique_values(list(catalog) + list(values))
             text = widget.currentText()
             widget.blockSignals(True)
             widget.clear()
@@ -661,6 +815,19 @@ class EntityDialog(QDialog):
                 for user in self.services.users.list_current("", "", 1000)
             ]
 
+        if field.name == "model" and self.ENTITY in DEVICE_TYPES:
+            known = field_values(
+                self.services, self.ENTITY, field, limit=1000
+            )
+            try:
+                catalog = self.services.models.model_names(self.ENTITY)
+            except Exception:  # noqa: BLE001 - подсказки не ломают форму
+                catalog = []
+            return [
+                {"value": value, "title": value, "total": None}
+                for value in _unique_values(list(catalog) + list(known))
+            ]
+
         if field.source:
             return [
                 {"value": value, "title": value, "total": None}
@@ -688,6 +855,8 @@ class EntityDialog(QDialog):
             self._values_filled = False
             self._fill_values()
             self._apply_value(name, dialog.selected_value())
+            if name == "model":
+                self._on_model_changed()
 
     def _add_value(self, field: Field, parent) -> str:
         """Добавляет новое значение в БД и возвращает его.
@@ -776,6 +945,8 @@ class EntityDialog(QDialog):
             widget.setEditText(value)
             return
         widget.setText(value)
+        if name == "model":
+            self._on_model_changed()
 
     # ------------------------------------------------------------------ #
     #  Мягкая подсказка существующего значения
@@ -874,6 +1045,7 @@ class EntityDialog(QDialog):
                     widget.setDate(parsed)
                 else:
                     widget.setDate(QDate.currentDate())
+                    self._default_values[field.name] = widget.text().strip()
             elif isinstance(widget, QComboBox) and not widget.isEditable():
                 # Статус по умолчанию — active, справочное поле — пусто.
                 default = "active" if field.kind == "combo" else ""
@@ -1048,6 +1220,7 @@ class EntityDialog(QDialog):
                 if "user_login" in self.widgets:
                     widget = self.widgets["user_login"]
                     if isinstance(widget, QComboBox):
+                        self._fill_responsible()
                         widget.setEditText(
                             self._responsible_display(data.get("user_login"))
                         )

@@ -111,7 +111,8 @@ class ITSMService:
         )
         return [dict(row) for row in rows]
 
-    def create_group(self, code: str, name: str, description: str = "") -> int:
+    def create_group(self, code: str, name: str, description: str = "",
+                     support_line: str = "", default_sla_rule_id=None) -> int:
         text_code = str(code or "").strip().upper()
         title = str(name or "").strip()
         if not text_code or not title:
@@ -123,10 +124,20 @@ class ITSMService:
             ).fetchone()
             if exists:
                 raise ConflictError("Группа с таким кодом уже есть")
+            duplicate_name = any(
+                str(row["name"]).strip().casefold() == title.casefold()
+                for row in conn.execute(
+                    "SELECT name FROM assignment_groups WHERE deleted = 0"
+                ).fetchall()
+            )
+            if duplicate_name:
+                raise ConflictError("Группа с таким названием уже есть")
             cursor = conn.execute(
-                "INSERT INTO assignment_groups(code, name, description, deleted)"
-                " VALUES (?,?,?,0)",
-                (text_code, title, str(description or "").strip()),
+                "INSERT INTO assignment_groups(code, name, description, "
+                "support_line, default_sla_rule_id, deleted) VALUES (?,?,?,?,?,0)",
+                (text_code, title, str(description or "").strip(),
+                 str(support_line or "").strip(),
+                 int(default_sla_rule_id) if default_sla_rule_id not in (None, "") else None),
             )
             group_id = int(cursor.lastrowid)
             AuditRepository.write(
@@ -136,7 +147,9 @@ class ITSMService:
         return group_id
 
     def update_group(self, group_id: int, name: str,
-                     description: str | None = None) -> None:
+                     description: str | None = None,
+                     support_line: str | None = None,
+                     default_sla_rule_id=None) -> None:
         with self.db.transaction() as conn:
             row = conn.execute(
                 "SELECT * FROM assignment_groups WHERE group_id = ? AND deleted = 0",
@@ -147,16 +160,36 @@ class ITSMService:
             title = str(name or "").strip()
             if not title:
                 raise ValidationError("name", "Укажите название группы")
+            duplicate_name = any(
+                int(row["group_id"]) != int(group_id)
+                and str(row["name"]).strip().casefold() == title.casefold()
+                for row in conn.execute(
+                    "SELECT group_id, name FROM assignment_groups WHERE deleted = 0"
+                ).fetchall()
+            )
+            if duplicate_name:
+                raise ConflictError("Группа с таким названием уже есть")
             desc = row["description"] if description is None else str(description).strip()
+            line = row["support_line"] if support_line is None else str(support_line or "").strip()
+            sla = row["default_sla_rule_id"] if default_sla_rule_id is None else (
+                int(default_sla_rule_id) if default_sla_rule_id not in (None, "") else None
+            )
             conn.execute(
-                "UPDATE assignment_groups SET name = ?, description = ?"
-                " WHERE group_id = ?",
-                (title, desc, int(group_id)),
+                "UPDATE assignment_groups SET name = ?, description = ?, "
+                "support_line = ?, default_sla_rule_id = ? WHERE group_id = ?",
+                (title, desc, line, sla, int(group_id)),
             )
             AuditRepository.write(
                 conn, "assignment_groups", str(row["code"]), "UPDATE",
                 now_utc(), self.user, {"name": [row["name"], title]},
             )
+
+    def rename_group(self, group_id: int, name: str,
+                    description: str | None = None, **kwargs) -> None:
+        self.update_group(group_id, name, description, **kwargs)
+
+    def archive_group(self, group_id: int) -> None:
+        self.delete_group(group_id)
 
     def delete_group(self, group_id: int) -> None:
         with self.db.transaction() as conn:
@@ -213,7 +246,7 @@ class ITSMService:
     def group_members(self, group_id: int) -> list[dict]:
         rows = self.db.query(
             "SELECT m.group_id, m.app_user_id, m.is_lead, u.login,"
-            " u.full_name, u.role"
+            " u.full_name, u.role, u.department"
             " FROM assignment_group_members m"
             " JOIN app_users u ON u.id = m.app_user_id"
             " WHERE m.group_id = ? ORDER BY m.is_lead DESC, u.login",
@@ -786,11 +819,16 @@ class ITSMService:
                     raise NotFoundError(
                         f"Учётная запись «{assignee_login}» не найдена"
                     )
-                if current.get("assignment_group_id"):
+                check_group_id = None
+                if group_id is not None:
+                    check_group_id = int(group_id)
+                elif current.get("assignment_group_id"):
+                    check_group_id = int(current["assignment_group_id"])
+                if check_group_id:
                     member = conn.execute(
                         "SELECT 1 FROM assignment_group_members"
                         " WHERE group_id = ? AND app_user_id = ?",
-                        (int(current["assignment_group_id"]), ident),
+                        (check_group_id, ident),
                     ).fetchone()
                     if member is None:
                         raise ConflictError(
@@ -1294,11 +1332,15 @@ class ITSMService:
         for row in self.db.query(
             "SELECT d.device_id, d.inventory_no, d.name, d.device_type"
             " FROM workplaces_data wd"
+            " JOIN attr_workplace_code awc ON awc.id = wd.code_attr_id"
             " JOIN workplace_equipment_data we ON we.workplace_id = wd.workplace_id"
             "  AND we.valid_to IS NULL"
             " JOIN devices d ON d.device_id = we.device_id AND d.valid_to IS NULL"
-            " WHERE wd.valid_to IS NULL AND wd.user_id = ?",
-            (int(user_id),),
+            " WHERE wd.valid_to IS NULL AND (wd.user_id = ?"
+            "   OR awc.value_text IN ("
+            "       SELECT workplace_code FROM workplace_users WHERE user_id = ?"
+            "   ))",
+            (int(user_id), int(user_id)),
         ):
             item = dict(row)
             item["source"] = "Ваше рабочее место"

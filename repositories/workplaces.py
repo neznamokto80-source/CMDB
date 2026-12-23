@@ -38,10 +38,25 @@ class WorkplaceRepository(VersionedRepository):
             ):
                 fio_by_login[str(user_row["login"])] = str(user_row["fio"] or "")
 
+        users_by_code: dict[str, list[dict]] = {}
+        if codes:
+            for row in self.db.query(
+                "SELECT wu.workplace_code, u.user_id, u.login, u.fio,"
+                " u.department, u.position"
+                " FROM workplace_users wu"
+                " JOIN users u ON u.user_id = wu.user_id AND u.valid_to IS NULL"
+                " WHERE wu.workplace_code IN ("
+                + ", ".join("?" for _ in codes) + ")",
+                codes,
+            ):
+                users_by_code.setdefault(str(row["workplace_code"]), []).append(
+                    dict(row)
+                )
         for row in rows:
             login = str(row.get("user_login") or "")
             row["user_fio"] = fio_by_login.get(login, login)
             row["devices"] = devices.get(str(row["code"]), "")
+            row["users"] = users_by_code.get(str(row["code"]), [])
         return rows
 
     def _labeled_devices(self, codes: list[str]) -> dict[str, str]:
@@ -72,6 +87,18 @@ class WorkplaceRepository(VersionedRepository):
         }
 
     # --- карточка -----------------------------------------------------
+    def _workplace_users(self, code: str) -> list[dict]:
+        code = self.normalize_key(code)
+        rows = self.db.query(
+            "SELECT u.user_id, u.login, u.fio, u.department, u.position"
+            " FROM workplace_users wu"
+            " JOIN users u ON u.user_id = wu.user_id AND u.valid_to IS NULL"
+            " WHERE wu.workplace_code = ?"
+            " ORDER BY u.fio, u.login",
+            (code,),
+        )
+        return [dict(row) for row in rows]
+
     def devices(self, code: str) -> list[dict]:
         """Вся техника, размещённая на РМ (активные связи), с моделью.
 
@@ -130,6 +157,7 @@ class WorkplaceRepository(VersionedRepository):
                 (str(current["user_login"]),),
             )
             card["user"] = dict(row) if row else None
+        card["users"] = self._workplace_users(code)
         card["devices"] = self.devices(code)
         return card
 

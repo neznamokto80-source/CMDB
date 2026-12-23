@@ -245,10 +245,14 @@ class AttributeValueRepository:
         table = attr_table(code)
         moment = now_utc()
         with self.db.transaction() as conn:
-            row = conn.execute(
-                f"SELECT id FROM {table} WHERE value_text = ? AND valid_to IS NULL",
-                (text,),
-            ).fetchone()
+            existing_rows = conn.execute(
+                f"SELECT id, value_text FROM {table} WHERE valid_to IS NULL"
+            ).fetchall()
+            row = None
+            for existing in existing_rows:
+                if str(existing["value_text"] or "").strip().casefold() == text.casefold():
+                    row = existing
+                    break
             if row is not None:
                 attr_id = int(row[0])
                 if applies is not None:
@@ -328,33 +332,37 @@ class AttributeValueRepository:
                     conn, table, code, "UPDATE", moment, user, changes,
                 )
                 return True
-            duplicate = conn.execute(
-                f"SELECT id FROM {table}"
-                " WHERE value_text = ? AND valid_to IS NULL AND id <> ?",
-                (text, int(attr_id)),
-            ).fetchone()
+            duplicate = None
+            for existing in conn.execute(
+                f"SELECT id, value_text FROM {table} WHERE valid_to IS NULL"
+            ).fetchall():
+                if int(existing["id"]) == int(attr_id):
+                    continue
+                if str(existing["value_text"] or "").strip().casefold() == text.casefold():
+                    duplicate = existing
+                    break
             if duplicate is not None:
                 raise ValidationError("value", "Такое значение уже есть в справочнике")
+            update_columns = ["value_text = ?"] + [
+                f"{column} = ?" for column in extras
+            ]
+            update_params: list = [text] + [
+                new_details.get(column) or None for column in extras
+            ] + [int(attr_id)]
             conn.execute(
-                f"UPDATE {table} SET valid_to = ? WHERE id = ?",
-                (_closing_moment(moment, str(row["valid_from"])), int(attr_id)),
+                f"UPDATE {table} SET {', '.join(update_columns)} "
+                f"WHERE id = ? AND valid_to IS NULL",
+                update_params,
             )
-            insert_columns = ["value_text", "valid_from", "created_by"]
-            insert_params: list = [text, moment, user or None]
-            for column in extras:
-                insert_columns.append(column)
-                insert_params.append(new_details.get(column) or None)
-            cursor = conn.execute(
-                f"INSERT INTO {table}({', '.join(insert_columns)})"
-                f" VALUES ({', '.join('?' for _ in insert_columns)})",
-                insert_params,
-            )
-            new_id = int(cursor.lastrowid)
-            self._set_applies(conn, code, new_id, new_types)
-            moved = self._repoint_records(conn, code, int(attr_id), new_id)
+            if applies is not None and sorted(new_types) != sorted(old_types):
+                self._set_applies(conn, code, int(attr_id), new_types)
+            changes: dict = {"value": [old_text, text]}
+            if sorted(new_types) != sorted(old_types):
+                changes["applies"] = [old_types, new_types]
+            if details_changed:
+                changes["details"] = [old_details, new_details]
             AuditRepository.write(
-                conn, table, code, "UPDATE", moment, user,
-                {"value": [old_text, text], "records": [None, moved]},
+                conn, table, code, "UPDATE", moment, user, changes,
             )
         logger.info("Справочник %s: %s → %s", code, old_text, text)
         return True
@@ -460,10 +468,14 @@ class AttributeValueRepository:
         table = attr_table(code)
         moment = now_utc()
         with self.db.transaction() as conn:
-            row = conn.execute(
-                f"SELECT id FROM {table} WHERE value_text = ? AND valid_to IS NULL",
-                (text,),
-            ).fetchone()
+            existing_rows = conn.execute(
+                f"SELECT id, value_text FROM {table} WHERE valid_to IS NULL"
+            ).fetchall()
+            row = None
+            for existing in existing_rows:
+                if str(existing["value_text"] or "").strip().casefold() == text.casefold():
+                    row = existing
+                    break
             if row is None:
                 return False
             attr_id = int(row[0])

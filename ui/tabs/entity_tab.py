@@ -31,6 +31,7 @@ from services import AppServices
 from ui.dialogs.bulk_action_dialog import BulkActionDialog
 from ui.dialogs.bulk_edit_dialog import BulkEditDialog
 from ui.dialogs.card_dialog import CardDialog
+from ui.dialogs.column_settings_dialog import ColumnSettingsDialog
 from ui.dialogs.history_dialog import HistoryDialog
 from ui.dialogs.import_dialog import ImportDialog
 from ui.dialogs.state_at_date_dialog import StateAtDateDialog
@@ -46,6 +47,12 @@ from ui.design.widgets import (
     make_button,
 )
 from ui.widgets.status_delegate import StatusChipDelegate
+from utils.column_settings import (
+    apply_column_settings,
+    load_column_settings,
+    reset_column_settings as reset_columns_setting,
+    save_column_settings,
+)
 from utils.documents import build_record_document, write_document
 from utils.errors import CmdbError
 from utils.export import (
@@ -55,6 +62,7 @@ from utils.export import (
     export_excel,
 )
 from utils.fields import (
+    ENTITY_EQUIPMENT_TYPE,
     ENTITY_KEYS,
     ENTITY_LABELS,
     ENTITY_LABELS_PLURAL,
@@ -88,6 +96,13 @@ class EntityTab(QWidget):
         self.key_field = ENTITY_KEYS[self.ENTITY]
         self.model: DictTableModel = self.create_model()
         self.proxy = QSortFilterProxyModel(self)
+        # Своя настройка видимости и порядка столбцов у каждой вкладки.
+        self._columns = [
+            (column.attr, column.header) for column in self.model.COLUMNS
+        ]
+        self.column_settings = load_column_settings(
+            self.config, self.ENTITY, self._columns
+        )
         self._build_ui()
         # Условия прошлого поиска по этому разделу: они хранятся в базе.
         self._restore_filters()
@@ -158,6 +173,19 @@ class EntityTab(QWidget):
         self.date_button = make_button("Состояние на дату", "secondary", parent=self)
         self.date_button.clicked.connect(self.open_at_date)
 
+        # Заполнение пустых характеристик уже созданных устройств по
+        # справочнику моделей.
+        self.fill_models_button = None
+        if self.ENTITY in ENTITY_EQUIPMENT_TYPE:
+            self.fill_models_button = make_button(
+                "Заполнить по моделям", "secondary", parent=self
+            )
+            self.fill_models_button.setToolTip(
+                "Заполнить пустые диагональ, процессор, диск, дату производства "
+                "и гарантию по справочнику моделей"
+            )
+            self.fill_models_button.clicked.connect(self.open_fill_models)
+
         # Массовые действия — одно меню вместо двух кнопок.
         self.bulk_button = make_button("Массовые", "secondary", parent=self)
         self.bulk_button.setToolTip("Действия сразу для нескольких записей")
@@ -168,6 +196,18 @@ class EntityTab(QWidget):
         bulk_many.triggered.connect(self.open_bulk_action)
         self.bulk_button.setMenu(bulk_menu)
         self.bulk_action_button = self.bulk_button
+
+        # Кнопка массового изменения появляется при выделении 2 и более записей.
+        self.mass_edit_button = make_button("Массовое изменение", "primary", parent=self)
+        self.mass_edit_button.setToolTip("Изменить одно поле у всех выделенных записей")
+        self.mass_edit_button.clicked.connect(self.open_bulk_edit)
+        self.mass_edit_button.setVisible(False)
+
+        # Кнопка формирования акта по выделенным устройствам.
+        self.act_button = make_button("Сформировать акт", "secondary", parent=self)
+        self.act_button.setToolTip("Акт приёма-передачи для выделенных устройств")
+        self.act_button.clicked.connect(self.open_act)
+        self.act_button.setVisible(False)
 
         # Печать — одно меню вместо двух кнопок.
         self.doc_button = make_button("Печать", "secondary", parent=self)
@@ -196,6 +236,12 @@ class EntityTab(QWidget):
         self.create_accounts_button.clicked.connect(self.open_create_accounts)
         self.create_accounts_button.setVisible(self.ENTITY == "users")
 
+        self.columns_button = make_button("Столбцы", "secondary", parent=self)
+        self.columns_button.setToolTip(
+            "Показать, скрыть и изменить порядок столбцов"
+        )
+        self.columns_button.clicked.connect(self.open_column_settings)
+
         self.export_button = make_button("Экспорт", "secondary", parent=self)
         self.export_button.setMenu(self._build_export_menu())
 
@@ -208,13 +254,19 @@ class EntityTab(QWidget):
             self.history_button,
             self.date_button,
             self.bulk_button,
+            self.mass_edit_button,
+            self.act_button,
+            self.act_button,
             self.import_button,
+            self.fill_models_button,
             self.doc_button,
             self.transfer_button,
             self.create_accounts_button,
+            self.columns_button,
             self.export_button,
         ):
-            actions.addWidget(button)
+            if button is not None:
+                actions.addWidget(button)
         actions.addStretch(1)
         root.addLayout(actions)
 
@@ -236,7 +288,13 @@ class EntityTab(QWidget):
         self.view.verticalHeader().setVisible(False)
         self.view.horizontalHeader().setStretchLastSection(True)
         self.view.horizontalHeader().setSectionResizeMode(QHeaderView.Interactive)
+        self.view.horizontalHeader().setContextMenuPolicy(Qt.CustomContextMenu)
+        self.view.horizontalHeader().customContextMenuRequested.connect(
+            self._show_columns_menu
+        )
         self.view.doubleClicked.connect(self._on_double_click)
+        if self.view.selectionModel() is not None:
+            self.view.selectionModel().selectionChanged.connect(self._update_mass_edit_button)
         # Статусы — цветными компактными метками.
         self.status_delegate = StatusChipDelegate(self.view)
         for column_index, column in enumerate(self.model.COLUMNS):
@@ -342,7 +400,57 @@ class EntityTab(QWidget):
         fit_columns(self.view)
         for index, column in enumerate(self.model.COLUMNS):
             self.view.setColumnWidth(index, max(column.width, self.view.columnWidth(index)))
+        # Скрытие и порядок применяются и после перечитывания таблицы.
+        self._apply_column_settings()
         self._update_hint()
+
+    # ------------------------------------------------------------------ #
+    #  Настройка столбцов
+    # ------------------------------------------------------------------ #
+    def _apply_column_settings(self) -> None:
+        """Применяет к таблице скрытие и порядок столбцов."""
+        self.column_settings = apply_column_settings(
+            self.view, self._columns, self.column_settings
+        )
+
+    def set_column_settings(self, settings: dict, save: bool = True) -> dict:
+        """Задаёт настройку столбцов, при необходимости сохраняет её."""
+        if save:
+            self.column_settings = save_column_settings(
+                self.config, self.ENTITY, self._columns, settings
+            )
+        else:
+            self.column_settings = apply_column_settings(
+                self.view, self._columns, settings
+            )
+            return self.column_settings
+        self._apply_column_settings()
+        return self.column_settings
+
+    def reset_column_settings(self) -> dict:
+        """Сбрасывает настройку столбцов вкладки к умолчанию."""
+        self.column_settings = reset_columns_setting(
+            self.config, self.ENTITY, self._columns
+        )
+        self._apply_column_settings()
+        return self.column_settings
+
+    def open_column_settings(self) -> None:
+        """Открывает окно настройки столбцов."""
+        dialog = ColumnSettingsDialog(
+            self._columns, self.column_settings, self
+        )
+        if dialog.exec_() == QDialog.Accepted:
+            self.set_column_settings(dialog.result_settings())
+
+    def _show_columns_menu(self, pos) -> None:
+        """Контекстное меню по заголовку таблицы."""
+        menu = QMenu(self)
+        setup = menu.addAction("Настройка столбцов…")
+        setup.triggered.connect(self.open_column_settings)
+        reset = menu.addAction("Сбросить настройку столбцов")
+        reset.triggered.connect(self.reset_column_settings)
+        menu.exec_(self.view.horizontalHeader().mapToGlobal(pos))
 
     def _update_hint(self) -> None:
         total = self.service.count_current()
@@ -374,6 +482,13 @@ class EntityTab(QWidget):
     # ------------------------------------------------------------------ #
     #  Массовая правка, условия, наклейки
     # ------------------------------------------------------------------ #
+    def _update_mass_edit_button(self) -> None:
+        keys = self.selected_keys()
+        self.mass_edit_button.setVisible(len(keys) >= 2)
+        from utils.fields import ENTITY_EQUIPMENT_TYPE
+        is_equipment = self.ENTITY in ENTITY_EQUIPMENT_TYPE
+        self.act_button.setVisible(is_equipment and len(keys) >= 1)
+
     def selected_keys(self) -> list[str]:
         """Ключи всех выбранных строк."""
         keys: list[str] = []
@@ -384,6 +499,58 @@ class EntityTab(QWidget):
                 if key:
                     keys.append(key)
         return keys
+
+    def open_act(self) -> None:
+        from PyQt5.QtWidgets import QInputDialog
+        from utils.documents import create_act_document_multi
+
+        keys = self.selected_keys()
+        if not keys:
+            QMessageBox.information(self, "Акт", "Выберите устройства в таблице.")
+            return
+        if not getattr(self.services, "can_edit", True):
+            QMessageBox.warning(self, "Акт", "Недостаточно прав для формирования акта.")
+            return
+        info = []
+        for key in keys:
+            device = self.service.get_current(key) or {}
+            users = device.get("users") or []
+            login = str(users[0].get("user_login") or "") if users else ""
+            name = "—"
+            if login:
+                card = self.services.users.get_current(login) or {}
+                name = str(card.get("fio") or login)
+            info.append((key, name))
+        names = {item[1] for item in info}
+        if len(names) > 1:
+            lines = "\n".join(f"{k}: {n}" for k, n in info)
+            QMessageBox.warning(
+                self, "Акт",
+                "У выделенных устройств разные ответственные. "
+                "Акт не сформирован.\n\n" + lines,
+            )
+            return
+
+        choice, ok = QInputDialog.getItem(
+            self, "Тип акта", "Тип акта:", ["Выдача", "Возврат"], 0, False
+        )
+        if not ok:
+            return
+        act_type = "issue" if choice == "Выдача" else "return"
+
+        folder = self._export_folder() if hasattr(self, "_export_folder") else None
+        if folder is None:
+            from pathlib import Path
+            folder = Path(".")
+        try:
+            path = create_act_document_multi(
+                self.services, self.ENTITY, keys, act_type, folder
+            )
+        except Exception as exc:
+            QMessageBox.warning(self, "Акт", "Не удалось подготовить акт:\n" + str(exc))
+        from PyQt5.QtCore import QUrl
+        from PyQt5.QtGui import QDesktopServices
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
 
     def open_bulk_edit(self) -> None:
         """Ставит одно значение всем выбранным записям."""
@@ -396,6 +563,34 @@ class EntityTab(QWidget):
                 "Можно выделить несколько строк: Ctrl или Shift.",
             )
             return
+        if not getattr(self.services, "can_edit", True):
+            QMessageBox.warning(
+                self, "Массовая правка", "Недостаточно прав для изменения."
+            )
+            return
+        # Отфильтровать записи, которые менять нельзя.
+        allowed: list[str] = []
+        blocked = 0
+        for key in keys:
+            item = self.service.get_current(key)
+            status = str((item or {}).get("status") or "")
+            if status in ("written_off", "deleted"):
+                blocked += 1
+            else:
+                allowed.append(key)
+        if blocked:
+            answer = QMessageBox.question(
+                self,
+                "Массовая правка",
+                f"В выделении {blocked} записей, которые менять нельзя. "
+                f"Изменить только допустимые ({len(allowed)})?",
+            )
+            if answer != QMessageBox.Yes:
+                return
+        if not allowed:
+            QMessageBox.information(self, "Массовая правка", "Нет записей для изменения.")
+            return
+        keys = allowed
         dialog = BulkEditDialog(self.ENTITY, self.fields, self.services, len(keys), self)
         if dialog.exec_() != QDialog.Accepted:
             return
@@ -404,22 +599,17 @@ class EntityTab(QWidget):
             QMessageBox.information(self, "Массовая правка", "Введите значение.")
             return
         field_name, value = result
-        changed = 0
-        errors: list[str] = []
-        for key in keys:
-            try:
-                _row_id, updated = self.service.update(key, {field_name: value},
-                                                       self.services.user)
-            except CmdbError as exc:
-                errors.append(f"{key}: {exc}")
-                continue
-            if updated:
-                changed += 1
+        try:
+            results = self.service.mass_update(keys, {field_name: value}, self.services.user)
+        except Exception as exc:  # noqa: BLE001
+            self.refresh()
+            QMessageBox.warning(self, "Массовая правка", str(exc))
+            return
+        changed = sum(1 for _k, ok in results if ok)
         self.refresh()
         self.recordsChanged.emit()
-        text = f"Изменено записей: {changed} из {len(keys)}."
-        if errors:
-            text += "\n\nОшибки:\n" + "\n".join(errors[:10])
+        self.view.clearSelection()
+        text = f"Изменений: {changed} из {len(keys)} устройств."
         QMessageBox.information(self, "Массовая правка", text)
 
     def print_record_document(self) -> None:
@@ -516,10 +706,13 @@ class EntityTab(QWidget):
             self.delete_button,
             self.bulk_button,
             self.bulk_action_button,
+            self.mass_edit_button,
             self.transfer_button,
             self.create_accounts_button,
         ):
             button.setEnabled(editable)
+        if self.fill_models_button is not None:
+            self.fill_models_button.setEnabled(editable)
         if not editable:
             self.add_button.setToolTip("Роль «Просмотр»: действия недоступны")
 
@@ -534,6 +727,7 @@ class EntityTab(QWidget):
                 "delete_button", "history_button", "date_button", "bulk_button",
                 "bulk_action_button", "doc_button", "transfer_button",
                 "labels_button", "export_button", "more_button",
+                "fill_models_button", "columns_button",
                 "save_filter_button", "filters_button",
             )
         ):
@@ -726,6 +920,43 @@ class EntityTab(QWidget):
             self.refresh()
             self.recordsChanged.emit()
             self.select_record(str(getattr(dialog, "saved_key", "") or ""))
+
+    def open_fill_models(self) -> None:
+        """Заполняет пустые характеристики устройств по справочнику моделей."""
+        try:
+            report = self.services.models.fill_devices_from_models(
+                [self.ENTITY], user=self.services.user
+            )
+        except CmdbError as exc:
+            QMessageBox.warning(self, "Заполнить по моделям", str(exc))
+            return
+        field_labels = {
+            "diagonal": "диагональ",
+            "cpu": "процессор",
+            "disk_gb": "диск",
+            "manufacture_date": "дата производства",
+            "warranty_until": "дата гарантии",
+        }
+        lines = [
+            f"Проверено устройств с моделью: {report['checked']}",
+            f"Обновлено устройств: {report['updated']}",
+        ]
+        if report["fields"]:
+            parts = [
+                f"{field_labels.get(name, name)} — {count}"
+                for name, count in report["fields"].items()
+            ]
+            lines.append("Заполнены поля: " + ", ".join(parts))
+        else:
+            lines.append("Пустых полей для заполнения нет.")
+        if report.get("errors"):
+            lines.append("Ошибки: " + "; ".join(report["errors"]))
+        QMessageBox.information(
+            self, "Заполнить по моделям", "\n".join(lines)
+        )
+        if report["updated"]:
+            self.refresh()
+            self.recordsChanged.emit()
 
     def open_import(self) -> None:
         """Импорт записей из CSV или Excel для этого раздела."""

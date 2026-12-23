@@ -70,6 +70,8 @@ REQUIRED_TABLES = (
     "license_devices",
     "cartridges",
     "printer_cartridges",
+    "device_models",
+    "device_model_cartridges",
     "saved_filters",
     "ci_relation_types",
     "ci_relationships_data",
@@ -132,6 +134,7 @@ REQUIRED_INDEXES = (
     "ux_ci_rel_pair_active",
     "ux_tickets_number_active",
     "ux_ticket_devices_active",
+    "ux_device_models_active",
 )
 REQUIRED_OBJECTS = REQUIRED_TABLES + REQUIRED_VIEWS + REQUIRED_INDEXES
 

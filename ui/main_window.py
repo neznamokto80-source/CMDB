@@ -53,6 +53,7 @@ from ui.tabs.drafts_tab import DraftsTab
 from ui.tabs.laptops_tab import LaptopsTab
 from ui.tabs.inventory_tab import InventoryTab
 from ui.tabs.links_tab import LinksTab
+from ui.tabs.models_tab import ModelsTab
 from ui.tabs.monitors_tab import MonitorsTab
 from ui.tabs.overview_tab import OverviewTab
 from ui.tabs.phones_tab import PhonesTab
@@ -215,11 +216,14 @@ class MainWindow(QMainWindow):
         self.audit_tab = AuditTab(self.services, self.config, self)
         self.quality_tab = QualityTab(self.services, self.config, self)
         self.cartridges_tab = CartridgesTab(self.services, self.config, self)
+        # Справочник моделей техники — свой раздел со своими полями.
+        self.models_tab = ModelsTab(self.services, self.config, self)
         # Свой раздел-справочник для значений, которые не правятся в
-        # карточках пользователей и техники (модели, помещения, ОС…).
+        # карточках пользователей и техники (помещения, ОС…).
         self.dictionary_tabs = [
             DictionaryTab(self.services, code, self.config, self)
             for code in DICT_MENU_CODES
+            if code != "model"
         ]
         self.inventory_tab = InventoryTab(self.services, self.config, self)
         self.reports_tab = ReportsTab(self.services, self.config, self)
@@ -294,12 +298,12 @@ class MainWindow(QMainWindow):
         add_item("Подразделения и локации", self.org_tab, dictionaries_group, "globe")
         add_item("Рабочие группы и SLA", self.groups_tab, dictionaries_group, "users")
         add_item("Картриджи", self.cartridges_tab, dictionaries_group, "package")
+        add_item("Модели", self.models_tab, dictionaries_group, "book")
+        # Статусы — сразу под Моделями.
+        add_item("Статусы", self.statuses_tab, dictionaries_group, "tag")
         for tab in self.dictionary_tabs:
             title = DICT_TITLES.get(tab.code, ATTRS.get(tab.code, tab.code))
             add_item(title, tab, dictionaries_group, "book")
-            # Статусы — сразу под Моделями.
-            if tab.code == "model":
-                add_item("Статусы", self.statuses_tab, dictionaries_group, "tag")
         dictionaries_group.setExpanded(True)
 
         add_item("Настройки", self.settings_tab, icon_name="settings")
@@ -326,6 +330,7 @@ class MainWindow(QMainWindow):
         self.search_tab.openRequested.connect(self.open_record)
         self.quality_tab.openRequested.connect(self.open_record)
         self.cartridges_tab.recordsChanged.connect(self._on_values_changed)
+        self.models_tab.recordsChanged.connect(self._on_values_changed)
         for tab in self.dictionary_tabs:
             tab.recordsChanged.connect(self._on_values_changed)
 
@@ -779,6 +784,7 @@ class MainWindow(QMainWindow):
         self.audit_tab.refresh()
         self.quality_tab.refresh()
         self.cartridges_tab.refresh()
+        self.models_tab.refresh()
         for tab in self.dictionary_tabs:
             tab.refresh()
         self.inventory_tab.refresh()
@@ -900,7 +906,11 @@ class MainWindow(QMainWindow):
         if hasattr(self.overview_tab, "add_button"):
             self.overview_tab.add_button.setEnabled(editable)
         self._update_topbar_user()
+        role_apply = getattr(self.models_tab, "apply_role", None)
+        if callable(role_apply):
+            role_apply()
         for widget in (
+            self.models_tab,
             self.statuses_tab,
             self.cartridges_tab,
             *self.dictionary_tabs,

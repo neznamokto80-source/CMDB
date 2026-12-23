@@ -24,6 +24,7 @@ from services.inventory_service import InventoryService
 from services.kit_service import KitService
 from services.laptop_service import LaptopService
 from services.maintenance_service import MaintenanceService
+from services.model_service import ModelService
 from services.license_service import LicenseService
 from services.ci_relationships import CIRelationshipService
 from services.itsm_service import ITSMService
@@ -35,6 +36,7 @@ from services.printer_service import PrinterService
 from services.quality_service import QualityService
 from services.reminder_service import ReminderService
 from services.report_service import ReportService
+from services.scanner_exchange import ScannerExchangeService
 from services.search_service import SearchService
 from services.session_service import SessionService
 from services.status_service import StatusService
@@ -110,6 +112,13 @@ class AppServices:
         # Обслуживание, инвентаризация и отчёты: только чтение и журнал работ.
         self.maintenance = MaintenanceService(database, self.user,
                                                 role=self.role)
+        # Справочник моделей: характеристики для автозаполнения техники.
+        self.models = ModelService(database, self.user, role=self.role)
+        # Обмен данными с Android-сканером: выгрузка и загрузка .cmdb.json.
+        self.scanner_exchange = ScannerExchangeService(self)
+        self.scanner = self.scanner_exchange
+        self.scanner_sync = self.scanner_exchange
+        self.scanner_data = self.scanner_exchange
         self.inventory = InventoryService(database, self.user)
         self.reports = ReportService(database, self.maintenance)
         # Напоминания о сроках: гарантия, ТО, инвентаризация.
@@ -224,6 +233,7 @@ __all__ = [
     "InventoryService",
     "ITSMService",
     "MaintenanceService",
+    "ModelService",
     "KitService",
     "LaptopService",
     "LicenseService",
@@ -235,6 +245,7 @@ __all__ = [
     "QualityService",
     "ReminderService",
     "ReportService",
+    "ScannerExchangeService",
     "SearchService",
     "SessionService",
     "TransferService",

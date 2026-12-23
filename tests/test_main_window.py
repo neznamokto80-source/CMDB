@@ -96,6 +96,7 @@ def _expected_sections(window) -> list[tuple[str, object]]:
         ("Отчёты", window.reports_tab),
         ("Качество данных", window.quality_tab),
         ("Картриджи", window.cartridges_tab),
+        ("Модели", window.models_tab),
     ]
     expected.append(("Подразделения и локации", window.org_tab))
     expected.append(("Рабочие группы и SLA", window.groups_tab))
@@ -122,7 +123,7 @@ def test_start_page_and_saved_object_names(window):
         "overview_tab", "search_tab", "workplaces_tab", "users_tab",
         "computers_tab", "laptops_tab", "printers_tab", "monitors_tab",
         "phones_tab", "assignments_tab", "links_tab", "statuses_tab",
-        "audit_tab", "quality_tab", "cartridges_tab", "inventory_tab",
+        "audit_tab", "quality_tab", "cartridges_tab", "models_tab", "inventory_tab",
         "reports_tab", "software_tab", "settings_tab", "drafts_tab",
     ):
         assert hasattr(window, name), f"нет атрибута {name}"

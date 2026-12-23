@@ -17,7 +17,7 @@ class ComputersModel(DictTableModel):
         Column("disk_gb", "Диск, ГБ", 90),
         Column("os", "ОС", 140),
         Column("ip", "IP-адрес", 120),
-        Column("mac", "MAC", 150),
+        Column("mac", "MAC-адрес", 150),
         Column("serial_no", "Серийный №", 150),
         Column("former_owner", "Бывший ответственный", 170),
         Column("cabinet", "Кабинет", 100),

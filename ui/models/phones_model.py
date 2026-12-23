@@ -13,6 +13,7 @@ class PhonesModel(DictTableModel):
         Column("model", "Модель", 190),
         Column("phone_number", "Номер", 150),
         Column("imei", "IMEI", 150),
+        Column("mac", "MAC-адрес", 150),
         Column("serial_no", "Серийный №", 150),
         Column("former_owner", "Бывший ответственный", 170),
         Column("cabinet", "Кабинет", 100),

@@ -290,6 +290,44 @@ CREATE INDEX IF NOT EXISTS ix_printer_cartridges_device
 CREATE INDEX IF NOT EXISTS ix_printer_cartridges_cartridge
     ON printer_cartridges(cartridge_id);
 
+-- 14c. Справочник моделей техники ----------------------------------------
+-- Модель уникальна среди активных записей. Тип определяет раздел техники,
+-- к которому относится модель. Дата гарантии вычисляется как дата
+-- производства плюс срок гарантии в месяцах.
+CREATE TABLE IF NOT EXISTS device_models (
+    model_id       INTEGER PRIMARY KEY AUTOINCREMENT,
+    model          TEXT NOT NULL,
+    device_type    TEXT NOT NULL
+                   CHECK (device_type IN ('pc','laptop','printer','monitor','phone')),
+    diagonal       REAL,
+    cpu            TEXT,
+    disk_gb        INTEGER,
+    manufacture_date TEXT,
+    warranty_months INTEGER NOT NULL DEFAULT 12,
+    comment        TEXT,
+    created_at     TEXT NOT NULL DEFAULT '',
+    created_by     TEXT,
+    deleted        INTEGER NOT NULL DEFAULT 0,
+    CHECK (diagonal IS NULL OR diagonal > 0),
+    CHECK (disk_gb IS NULL OR disk_gb > 0),
+    CHECK (warranty_months IS NULL OR warranty_months >= 0)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_device_models_active
+    ON device_models(model) WHERE deleted = 0;
+CREATE INDEX IF NOT EXISTS ix_device_models_type
+    ON device_models(device_type, deleted);
+
+-- 14d. Совместимые картриджи модели принтера ------------------------------
+CREATE TABLE IF NOT EXISTS device_model_cartridges (
+    model_id      INTEGER NOT NULL,
+    cartridge_id  INTEGER NOT NULL,
+    created_at    TEXT NOT NULL DEFAULT '',
+    created_by    TEXT,
+    PRIMARY KEY (model_id, cartridge_id)
+);
+CREATE INDEX IF NOT EXISTS ix_device_model_cartridges_cartridge
+    ON device_model_cartridges(cartridge_id);
+
 -- 15. Инвентаризация -----------------------------------------------------
 -- Сессия — одна проверка (кабинет, кабинет и этаж или вся база). Отметка
 -- проверки говорит, что устройство нашли на месте, не нашли или нашли
@@ -753,11 +791,13 @@ CREATE INDEX IF NOT EXISTS ix_locations_parent ON locations(parent_id);
 
 -- 17. ITSM-контур: Interactions / Incidents / Changes ----------------------
 CREATE TABLE IF NOT EXISTS assignment_groups (
-    group_id    INTEGER PRIMARY KEY AUTOINCREMENT,
-    code        TEXT NOT NULL UNIQUE,
-    name        TEXT NOT NULL,
-    description TEXT,
-    deleted     INTEGER NOT NULL DEFAULT 0
+    group_id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    code                TEXT NOT NULL UNIQUE,
+    name                TEXT NOT NULL,
+    description         TEXT,
+    support_line        TEXT NOT NULL DEFAULT '',
+    default_sla_rule_id INTEGER,
+    deleted             INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS assignment_group_members (
     group_id    INTEGER NOT NULL,
@@ -878,7 +918,7 @@ CREATE TABLE IF NOT EXISTS device_acts (
     act_id      INTEGER PRIMARY KEY AUTOINCREMENT,
     device_id   INTEGER NOT NULL,
     act_type    TEXT NOT NULL CHECK (act_type IN ('issue', 'return')),
-    act_no      TEXT NOT NULL UNIQUE,
+    act_no      TEXT NOT NULL,
     act_date    TEXT NOT NULL,
     created_at  TEXT NOT NULL,
     created_by  TEXT NOT NULL DEFAULT ''
@@ -890,3 +930,12 @@ CREATE TABLE IF NOT EXISTS act_sequence (
     year         INTEGER PRIMARY KEY,
     last_number  INTEGER NOT NULL DEFAULT 0
 );
+
+CREATE TABLE IF NOT EXISTS workplace_users (
+    workplace_code TEXT NOT NULL,
+    user_id        INTEGER NOT NULL,
+    created_at     TEXT NOT NULL DEFAULT (datetime('now')),
+    PRIMARY KEY (workplace_code, user_id)
+);
+CREATE INDEX IF NOT EXISTS ix_workplace_users_code ON workplace_users(workplace_code);
+CREATE INDEX IF NOT EXISTS ix_workplace_users_user ON workplace_users(user_id);

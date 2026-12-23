@@ -72,7 +72,9 @@ def _admin(client: TestClient) -> None:
 
 
 def test_schema_version_33(services):
-    assert services.database.schema_version() == 33
+    from db.migrations import SCHEMA_VERSION
+
+    assert services.database.schema_version() == SCHEMA_VERSION
     assert services.database.query("SELECT COUNT(*) FROM tickets")[0][0] == 0
     assert services.database.query("SELECT COUNT(*) FROM sla_rules")[0][0] > 0
 
