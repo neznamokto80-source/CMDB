@@ -91,27 +91,21 @@ ACTION_LABELS = {
 # Заголовки файла приложения «CMDB Сканер».
 
 SCANNER_HEADERS: tuple[str, ...] = (
-
     "Дата",
-
     "Время",
-
     "Сканированный код",
-
     "Серийный номер",
-
     "Инвентарный номер",
-
     "Ответственный",
-
     "Кабинет",
-
     "ОС",
-
     "IP",
-
     "Имя хоста",
+)
 
+#: Необязательные колонки сканера: их может не быть в старом экспорте.
+SCANNER_OPTIONAL_HEADERS: tuple[str, ...] = (
+    "MAC-адрес",
 )
 
 
@@ -321,11 +315,11 @@ def _read_xlsx_sheets(path: Path) -> list[tuple[str, list[list]]]:
         ) from exc
 
     try:
-
-        workbook = load_workbook(str(path), read_only=True, data_only=True)
-
+        # read_only=False: openpyxl сам собирает размер листа по ячейкам.
+        # В read_only он доверяет тегу dimension, а файлы сканера бывают
+        # с dimension="A1" — тогда видна только первая колонка.
+        workbook = load_workbook(str(path), read_only=False, data_only=True)
     except Exception as exc:  # noqa: BLE001 - openpyxl бросает разные ошибки
-
         raise ImportFileError(f"Не удалось прочитать Excel: {exc}") from exc
 
     try:
@@ -1043,43 +1037,43 @@ def _scanner_header_index(headers: list) -> dict[str, int] | None:
     """
 
     cleaned = [_clean_header(header) for header in headers]
-
-    if sum(1 for item in cleaned if item) != len(SCANNER_HEADERS):
-
+    present = [item for item in cleaned if item]
+    minimum = len(SCANNER_HEADERS)
+    maximum = minimum + len(SCANNER_OPTIONAL_HEADERS)
+    if not minimum <= len(present) <= maximum:
         return None
 
     mapping: dict[str, int] = {}
-
     used: set[int] = set()
-
     for canonical in SCANNER_HEADERS:
-
         target = _title(canonical)
-
         found = None
-
         for index, header in enumerate(cleaned):
-
             if index in used:
-
                 continue
-
             if _title(header) == target:
-
                 found = index
-
                 break
-
         if found is None:
-
             return None
-
         mapping[canonical] = found
-
         used.add(found)
 
-    if len(used) != len(SCANNER_HEADERS):
+    # Остальные колонки допустимы только из необязательных.
+    for index, header in enumerate(cleaned):
+        if index in used or not header:
+            continue
+        matched = None
+        for canonical in SCANNER_OPTIONAL_HEADERS:
+            if _title(header) == _title(canonical):
+                matched = canonical
+                break
+        if matched is None or matched in mapping:
+            return None
+        mapping[matched] = index
+        used.add(index)
 
+    if not minimum <= len(used) <= maximum:
         return None
 
     return mapping
@@ -1205,10 +1199,10 @@ def prepare_scanner_rows(
     idx_cabinet = header_index["Кабинет"]
 
     idx_os = header_index["ОС"]
-
     idx_ip = header_index["IP"]
-
     idx_host = header_index["Имя хоста"]
+    idx_mac = header_index.get("MAC-адрес")
+
 
 
 
@@ -1233,29 +1227,19 @@ def prepare_scanner_rows(
         os_value = _cell(raw, idx_os)
 
         ip_value = _cell(raw, idx_ip)
-
         host_value = _cell(raw, idx_host)
-
-
+        mac_value = _cell(raw, idx_mac) if idx_mac is not None else ""
 
         values: dict = {
-
             "serial_no": serial,
-
             "inventory_no": inventory,
-
             "owner": owner,
-
             "cabinet": cabinet,
-
             "os": os_value,
-
             "ip": ip_value,
-
             "host_name": host_value,
-
+            "mac": mac_value,
             "scanned_code": scanned_code,
-
         }
 
         if not any(str(v).strip() for v in values.values()):
@@ -1419,9 +1403,9 @@ def prepare_scanner_rows(
             candidate_changes["os"] = os_value
 
         if ip_value:
-
             candidate_changes["ip"] = ip_value
-
+        if mac_value:
+            candidate_changes["mac"] = mac_value
         if host_value:
 
             if "host_name" in columns:

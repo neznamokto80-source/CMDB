@@ -24,6 +24,7 @@ from services.inventory_service import InventoryService
 from services.kit_service import KitService
 from services.laptop_service import LaptopService
 from services.maintenance_service import MaintenanceService
+from services.model_service import ModelService
 from services.license_service import LicenseService
 from services.ci_relationships import CIRelationshipService
 from services.itsm_service import ITSMService
@@ -110,6 +111,8 @@ class AppServices:
         # Обслуживание, инвентаризация и отчёты: только чтение и журнал работ.
         self.maintenance = MaintenanceService(database, self.user,
                                                 role=self.role)
+        # Справочник моделей: характеристики для автозаполнения техники.
+        self.models = ModelService(database, self.user, role=self.role)
         self.inventory = InventoryService(database, self.user)
         self.reports = ReportService(database, self.maintenance)
         # Напоминания о сроках: гарантия, ТО, инвентаризация.
@@ -224,6 +227,7 @@ __all__ = [
     "InventoryService",
     "ITSMService",
     "MaintenanceService",
+    "ModelService",
     "KitService",
     "LaptopService",
     "LicenseService",

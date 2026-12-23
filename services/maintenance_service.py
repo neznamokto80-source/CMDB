@@ -488,7 +488,7 @@ class MaintenanceService:
         result: list[dict] = []
         for equipment_type, table in EQUIPMENT_TABLES.items():
             rows = self.db.query(
-                f"SELECT inventory_no, model, cabinet, warranty_until"
+                f"SELECT inventory_no, model, mac, cabinet, warranty_until"
                 f" FROM {table} WHERE valid_to IS NULL"
                 " AND warranty_until IS NOT NULL AND TRIM(warranty_until) <> ''"
                 " AND warranty_until <= ? ORDER BY warranty_until LIMIT ?",
@@ -508,6 +508,7 @@ class MaintenanceService:
                         "type_label": LABELS[equipment_type],
                         "equipment_no": str(row["inventory_no"]),
                         "model": str(row["model"] or ""),
+                        "mac": str(row["mac"] or ""),
                         "cabinet": str(row["cabinet"] or ""),
                         "warranty_until": stamp,
                         "days_left": days_left,

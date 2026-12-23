@@ -43,6 +43,9 @@
 Версия 27 — иерархия подразделений и локаций: departments, locations.
 Версия 28 — ITSM-контур: рабочие группы, SLA, тикеты HD/INC/CHG.
 Версия 29 — роль заявителя requester, привязка к users_data и шаблоны портала.
+Версия 36 — MAC-адрес у всей техники: единый формат хранения AA:BB:CC:DD:EE:FF.
+Версия 37 — справочник моделей device_models и совместимые картриджи модели
+принтера device_model_cartridges.
 
 Каждый шаг — либо SQL-текст, либо функция(conn). Функции нужны там, где
 решение зависит от состояния БД: добавить колонку только при её отсутствии,
@@ -51,12 +54,15 @@
 from __future__ import annotations
 
 import logging
+import re
 import sqlite3
 from typing import Callable
 
+from utils.timeutil import next_after
+
 logger = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 35
+SCHEMA_VERSION = 37
 
 
 def current_version(conn: sqlite3.Connection) -> int:
@@ -1785,6 +1791,94 @@ def _migrate_v34(conn: sqlite3.Connection) -> None:
     logger.info("Миграция v34: линии и SLA групп портала")
 
 
+def _migrate_v36(conn: sqlite3.Connection) -> None:
+    """MAC-адрес у всей техники и единый формат его хранения."""
+    if _table_exists(conn, "devices_data"):
+        columns = _columns(conn, "devices_data")
+        if "mac_attr_id" not in columns:
+            conn.execute("ALTER TABLE devices_data ADD COLUMN mac_attr_id INTEGER")
+    if not _table_exists(conn, "attr_mac"):
+        return
+    # Приводим корректные MAC-адреса к виду AA:BB:CC:DD:EE:FF. Некорректные
+    # старые значения не трогаем: они могли быть свободным текстом.
+    rows = conn.execute(
+        "SELECT id, value_text, valid_from FROM attr_mac WHERE valid_to IS NULL"
+    ).fetchall()
+    for row in rows:
+        attr_id = int(row[0])
+        raw = str(row[1] or "").strip()
+        candidate = raw.upper().replace("-", ":")
+        if not re.fullmatch(r"([0-9A-F]{2}:){5}[0-9A-F]{2}", candidate):
+            continue
+        if candidate == row[1]:
+            continue
+        duplicate = conn.execute(
+            "SELECT id FROM attr_mac WHERE value_text = ? AND valid_to IS NULL"
+            " AND id <> ?",
+            (candidate, attr_id),
+        ).fetchone()
+        if duplicate is not None:
+            existing_id = int(duplicate[0])
+            if _table_exists(conn, "devices_data"):
+                conn.execute(
+                    "UPDATE devices_data SET mac_attr_id = ?"
+                    " WHERE mac_attr_id = ?",
+                    (existing_id, attr_id),
+                )
+            moment = next_after(str(row[2] or ""))
+            conn.execute(
+                "UPDATE attr_mac SET valid_to = ? WHERE id = ?",
+                (moment, attr_id),
+            )
+        else:
+            conn.execute(
+                "UPDATE attr_mac SET value_text = ? WHERE id = ?",
+                (candidate, attr_id),
+            )
+    logger.info("Миграция v36: MAC-адрес техники")
+
+
+def _migrate_v37(conn: sqlite3.Connection) -> None:
+    """Справочник моделей техники и совместимые картриджи моделей принтеров."""
+    conn.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS device_models (
+            model_id       INTEGER PRIMARY KEY AUTOINCREMENT,
+            model          TEXT NOT NULL,
+            device_type    TEXT NOT NULL
+                           CHECK (device_type IN ('pc','laptop','printer','monitor','phone')),
+            diagonal       REAL,
+            cpu            TEXT,
+            disk_gb        INTEGER,
+            manufacture_date TEXT,
+            warranty_months INTEGER NOT NULL DEFAULT 12,
+            comment        TEXT,
+            created_at     TEXT NOT NULL DEFAULT '',
+            created_by     TEXT,
+            deleted        INTEGER NOT NULL DEFAULT 0,
+            CHECK (diagonal IS NULL OR diagonal > 0),
+            CHECK (disk_gb IS NULL OR disk_gb > 0),
+            CHECK (warranty_months IS NULL OR warranty_months >= 0)
+        );
+        CREATE UNIQUE INDEX IF NOT EXISTS ux_device_models_active
+            ON device_models(model) WHERE deleted = 0;
+        CREATE INDEX IF NOT EXISTS ix_device_models_type
+            ON device_models(device_type, deleted);
+
+        CREATE TABLE IF NOT EXISTS device_model_cartridges (
+            model_id      INTEGER NOT NULL,
+            cartridge_id  INTEGER NOT NULL,
+            created_at    TEXT NOT NULL DEFAULT '',
+            created_by    TEXT,
+            PRIMARY KEY (model_id, cartridge_id)
+        );
+        CREATE INDEX IF NOT EXISTS ix_device_model_cartridges_cartridge
+            ON device_model_cartridges(cartridge_id);
+        """
+    )
+    logger.info("Миграция v37: справочник моделей и совместимые картриджи")
+
+
 def _migrate_v33(conn: sqlite3.Connection) -> None:
     """Шаблоны портала заявителя: сброс пароля, неработоспособность, картридж."""
     if _table_exists(conn, "service_catalog_items"):
@@ -1843,6 +1937,8 @@ MIGRATIONS: dict[int, str | Callable[[sqlite3.Connection], None]] = {
     33: _migrate_v33,
     34: _migrate_v34,
     35: _migrate_v35,
+    36: _migrate_v36,
+    37: _migrate_v37,
 }
 
 

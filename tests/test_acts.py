@@ -29,7 +29,9 @@ def test_tables_exist(database):
 
 
 def test_schema_version_33(database):
-    assert database.schema_version() == 35
+    from db.migrations import SCHEMA_VERSION
+
+    assert database.schema_version() == SCHEMA_VERSION
 
 
 def test_act_number_format(services):

@@ -11,7 +11,8 @@ from __future__ import annotations
 import ipaddress
 import re
 import sqlite3
-from datetime import datetime, timedelta, timezone
+from calendar import monthrange
+from datetime import date, datetime, timedelta, timezone
 
 from utils.errors import ValidationError
 from utils.timeutil import parse_iso, to_utc_iso
@@ -268,9 +269,47 @@ def validate_mac(value: str, field: str = "mac") -> str | None:
         return None
     if not _MAC_RE.match(text):
         raise ValidationError(
-            field, "MAC: шесть групп по две шестнадцатеричные цифры (AA:BB:CC:DD:EE:FF)"
+            field,
+            "MAC-адрес: шесть групп по две шестнадцатеричные цифры "
+            "(AA:BB:CC:DD:EE:FF)",
         )
     return text
+
+
+def warranty_until_from(manufacture_date: str | None,
+                        warranty_months) -> str | None:
+    """Дата гарантии: дата производства плюс срок гарантии в месяцах.
+
+    Дата производства хранится как месяц и год (2026-12). День берётся
+    первым числом месяца: 2026-12 + 12 месяцев → 2027-12-01.
+    """
+    text = str(manufacture_date or "").strip()
+    if not text or warranty_months in (None, ""):
+        return None
+    try:
+        months = int(warranty_months)
+    except (TypeError, ValueError):
+        return None
+    if months < 0:
+        return None
+    if re.fullmatch(r"\d{4}", text):
+        year, month, day = int(text), 1, 1
+    else:
+        match = re.fullmatch(r"(\d{4})-(\d{1,2})(?:-(\d{1,2}))?", text)
+        if not match:
+            return None
+        year, month = int(match.group(1)), int(match.group(2))
+        day = int(match.group(3) or 1)
+    if not 1 <= month <= 12:
+        return None
+    total = year * 12 + (month - 1) + months
+    new_year, new_month = divmod(total, 12)
+    new_month += 1
+    last_day = monthrange(new_year, new_month)[1]
+    try:
+        return date(new_year, new_month, min(day, last_day)).isoformat()
+    except ValueError:
+        return None
 
 
 def validate_phone_number(value: str, field: str = "phone") -> str | None:

@@ -55,6 +55,7 @@ from utils.export import (
     export_excel,
 )
 from utils.fields import (
+    ENTITY_EQUIPMENT_TYPE,
     ENTITY_KEYS,
     ENTITY_LABELS,
     ENTITY_LABELS_PLURAL,
@@ -158,6 +159,19 @@ class EntityTab(QWidget):
         self.date_button = make_button("Состояние на дату", "secondary", parent=self)
         self.date_button.clicked.connect(self.open_at_date)
 
+        # Заполнение пустых характеристик уже созданных устройств по
+        # справочнику моделей.
+        self.fill_models_button = None
+        if self.ENTITY in ENTITY_EQUIPMENT_TYPE:
+            self.fill_models_button = make_button(
+                "Заполнить по моделям", "secondary", parent=self
+            )
+            self.fill_models_button.setToolTip(
+                "Заполнить пустые диагональ, процессор, диск, дату производства "
+                "и гарантию по справочнику моделей"
+            )
+            self.fill_models_button.clicked.connect(self.open_fill_models)
+
         # Массовые действия — одно меню вместо двух кнопок.
         self.bulk_button = make_button("Массовые", "secondary", parent=self)
         self.bulk_button.setToolTip("Действия сразу для нескольких записей")
@@ -224,12 +238,14 @@ class EntityTab(QWidget):
             self.act_button,
             self.act_button,
             self.import_button,
+            self.fill_models_button,
             self.doc_button,
             self.transfer_button,
             self.create_accounts_button,
             self.export_button,
         ):
-            actions.addWidget(button)
+            if button is not None:
+                actions.addWidget(button)
         actions.addStretch(1)
         root.addLayout(actions)
 
@@ -620,6 +636,8 @@ class EntityTab(QWidget):
             self.create_accounts_button,
         ):
             button.setEnabled(editable)
+        if self.fill_models_button is not None:
+            self.fill_models_button.setEnabled(editable)
         if not editable:
             self.add_button.setToolTip("Роль «Просмотр»: действия недоступны")
 
@@ -634,7 +652,7 @@ class EntityTab(QWidget):
                 "delete_button", "history_button", "date_button", "bulk_button",
                 "bulk_action_button", "doc_button", "transfer_button",
                 "labels_button", "export_button", "more_button",
-                "save_filter_button", "filters_button",
+                "fill_models_button", "save_filter_button", "filters_button",
             )
         ):
             if button is not None and hasattr(button, "refresh_theme"):
@@ -826,6 +844,43 @@ class EntityTab(QWidget):
             self.refresh()
             self.recordsChanged.emit()
             self.select_record(str(getattr(dialog, "saved_key", "") or ""))
+
+    def open_fill_models(self) -> None:
+        """Заполняет пустые характеристики устройств по справочнику моделей."""
+        try:
+            report = self.services.models.fill_devices_from_models(
+                [self.ENTITY], user=self.services.user
+            )
+        except CmdbError as exc:
+            QMessageBox.warning(self, "Заполнить по моделям", str(exc))
+            return
+        field_labels = {
+            "diagonal": "диагональ",
+            "cpu": "процессор",
+            "disk_gb": "диск",
+            "manufacture_date": "дата производства",
+            "warranty_until": "дата гарантии",
+        }
+        lines = [
+            f"Проверено устройств с моделью: {report['checked']}",
+            f"Обновлено устройств: {report['updated']}",
+        ]
+        if report["fields"]:
+            parts = [
+                f"{field_labels.get(name, name)} — {count}"
+                for name, count in report["fields"].items()
+            ]
+            lines.append("Заполнены поля: " + ", ".join(parts))
+        else:
+            lines.append("Пустых полей для заполнения нет.")
+        if report.get("errors"):
+            lines.append("Ошибки: " + "; ".join(report["errors"]))
+        QMessageBox.information(
+            self, "Заполнить по моделям", "\n".join(lines)
+        )
+        if report["updated"]:
+            self.refresh()
+            self.recordsChanged.emit()
 
     def open_import(self) -> None:
         """Импорт записей из CSV или Excel для этого раздела."""

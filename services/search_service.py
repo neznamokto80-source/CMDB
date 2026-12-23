@@ -39,24 +39,26 @@ SEARCH_COLUMNS: tuple[tuple[str, str], ...] = (
 DEVICE_SEARCH: dict[str, tuple[str, tuple[str, ...]]] = {
     "computers": (
         "ПК",
-        ("inventory_no", "name", "model", "cpu", "os", "ip", "serial_no", "owner"),
+        ("inventory_no", "name", "model", "cpu", "os", "ip", "mac",
+         "serial_no", "owner"),
     ),
     "laptops": (
         "Ноутбук",
-        ("inventory_no", "name", "model", "cpu", "os", "ip", "serial_no", "owner"),
+        ("inventory_no", "name", "model", "cpu", "os", "ip", "mac",
+         "serial_no", "owner"),
     ),
     "printers": (
         "Принтер",
-        ("inventory_no", "name", "model", "host_name", "ip", "serial_no",
-         "cartridge_model"),
+        ("inventory_no", "name", "model", "host_name", "ip", "mac",
+         "serial_no", "cartridge_model"),
     ),
     "monitors": (
         "Монитор",
-        ("inventory_no", "name", "model", "serial_no", "owner"),
+        ("inventory_no", "name", "model", "mac", "serial_no", "owner"),
     ),
     "phones": (
         "Телефон",
-        ("inventory_no", "model", "phone_number", "imei", "serial_no"),
+        ("inventory_no", "model", "phone_number", "imei", "mac", "serial_no"),
     ),
 }
 
@@ -77,6 +79,13 @@ class SearchService:
         """
         query = (text or "").strip()
         like = f"%{query.casefold()}%" if query else None
+        # MAC-адрес ищется в любом виде: с двоеточиями, дефисами или без них.
+        mac_like = None
+        if query and all(ch in "0123456789abcdefABCDEF:-" for ch in query) \
+                and any(ch.isdigit() or ch.lower() in "abcdef" for ch in query):
+            compact = query.replace(":", "").replace("-", "")
+            if compact:
+                mac_like = f"%{compact.casefold()}%"
         results: list[dict] = []
 
         if kind in ("all", "workplaces"):
@@ -85,7 +94,9 @@ class SearchService:
             results.extend(self._users(like, limit))
         for entity, (label, fields) in DEVICE_SEARCH.items():
             if kind in ("all", entity):
-                results.extend(self._devices(entity, label, fields, like, limit))
+                results.extend(
+                    self._devices(entity, label, fields, like, limit, mac_like)
+                )
         if kind in ("all", "placements"):
             results.extend(self._placements(like, limit))
         if kind in ("all", "assignments"):
@@ -160,7 +171,8 @@ class SearchService:
         ]
 
     def _devices(self, entity: str, label: str, fields: tuple[str, ...],
-                 like: str | None, limit: int) -> list[dict]:
+                 like: str | None, limit: int,
+                 mac_like: str | None = None) -> list[dict]:
         sql = (
             f"SELECT * FROM {entity} WHERE valid_to IS NULL"
             " AND IFNULL(is_draft, 0) = 0"
@@ -170,8 +182,13 @@ class SearchService:
             conditions = " OR ".join(
                 f"cf({name}) LIKE ?" for name in fields
             )
-            sql += f" AND ({conditions})"
             params.extend([like] * len(fields))
+            if mac_like and "mac" in fields:
+                conditions += (
+                    " OR REPLACE(REPLACE(cf(mac), ':', ''), '-', '') LIKE ?"
+                )
+                params.append(mac_like)
+            sql += f" AND ({conditions})"
         sql += " ORDER BY inventory_no LIMIT ?"
         params.append(int(limit))
         rows = self.db.query(sql, params)
@@ -193,6 +210,8 @@ class SearchService:
                 details.append(f"картридж {row['cartridge_model']}")
             if "diagonal" in keys and row["diagonal"]:
                 details.append(f"{row['diagonal']}\"")
+            if "mac" in keys and row["mac"]:
+                details.append(f"MAC {row['mac']}")
             if "serial_no" in keys and row["serial_no"]:
                 details.append(f"S/N {row['serial_no']}")
             if "cabinet" in keys and row["cabinet"]:

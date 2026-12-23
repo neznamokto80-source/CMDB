@@ -1,5 +1,5 @@
 -- Полная схема CMDB для внешних СУБД.
--- Сгенерировано tools/make_external_schema.py (схема v31).
+-- Сгенерировано tools/make_external_schema.py (схема v37).
 -- Не правьте вручную: пересоберите скриптом.
 
 CREATE TABLE workplaces_data (
@@ -163,6 +163,33 @@ CREATE TABLE printer_cartridges (
     created_at    TEXT NOT NULL DEFAULT '',
     created_by    TEXT,
     UNIQUE (device_id, cartridge_id)
+);
+
+CREATE TABLE device_models (
+    model_id       INTEGER PRIMARY KEY AUTOINCREMENT,
+    model          TEXT NOT NULL,
+    device_type    TEXT NOT NULL
+                   CHECK (device_type IN ('pc','laptop','printer','monitor','phone')),
+    diagonal       REAL,
+    cpu            TEXT,
+    disk_gb        INTEGER,
+    manufacture_date TEXT,
+    warranty_months INTEGER NOT NULL DEFAULT 12,
+    comment        TEXT,
+    created_at     TEXT NOT NULL DEFAULT '',
+    created_by     TEXT,
+    deleted        INTEGER NOT NULL DEFAULT 0,
+    CHECK (diagonal IS NULL OR diagonal > 0),
+    CHECK (disk_gb IS NULL OR disk_gb > 0),
+    CHECK (warranty_months IS NULL OR warranty_months >= 0)
+);
+
+CREATE TABLE device_model_cartridges (
+    model_id      INTEGER NOT NULL,
+    cartridge_id  INTEGER NOT NULL,
+    created_at    TEXT NOT NULL DEFAULT '',
+    created_by    TEXT,
+    PRIMARY KEY (model_id, cartridge_id)
 );
 
 CREATE TABLE inventory_sessions (
@@ -594,6 +621,13 @@ CREATE TABLE act_sequence (
     last_number  INTEGER NOT NULL DEFAULT 0
 );
 
+CREATE TABLE workplace_users (
+    workplace_code TEXT NOT NULL,
+    user_id        INTEGER NOT NULL,
+    created_at     TEXT NOT NULL DEFAULT (datetime('now')),
+    PRIMARY KEY (workplace_code, user_id)
+);
+
 CREATE TABLE attr_name (
     id          INTEGER PRIMARY KEY,
     value_text  TEXT NOT NULL,
@@ -757,10 +791,9 @@ CREATE TABLE licenses (
     purchase_date TEXT,
     notes         TEXT,
     is_active     INTEGER NOT NULL DEFAULT 1,
-    deleted       INTEGER NOT NULL DEFAULT 0,
     created_at    TEXT NOT NULL,
     created_by    TEXT
-);
+, deleted INTEGER NOT NULL DEFAULT 0);
 
 CREATE TABLE license_devices (
     license_device_id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -891,6 +924,15 @@ CREATE INDEX ix_printer_cartridges_device
 
 CREATE INDEX ix_printer_cartridges_cartridge
     ON printer_cartridges(cartridge_id);
+
+CREATE UNIQUE INDEX ux_device_models_active
+    ON device_models(model) WHERE deleted = 0;
+
+CREATE INDEX ix_device_models_type
+    ON device_models(device_type, deleted);
+
+CREATE INDEX ix_device_model_cartridges_cartridge
+    ON device_model_cartridges(cartridge_id);
 
 CREATE UNIQUE INDEX ux_inventory_check
     ON inventory_checks_data(session_id, device_id);
@@ -1059,6 +1101,10 @@ CREATE INDEX ix_ticket_activities_ticket
 CREATE INDEX ix_device_acts_device ON device_acts(device_id, act_type, created_at DESC);
 
 CREATE INDEX ix_device_acts_no ON device_acts(act_no);
+
+CREATE INDEX ix_workplace_users_code ON workplace_users(workplace_code);
+
+CREATE INDEX ix_workplace_users_user ON workplace_users(user_id);
 
 CREATE UNIQUE INDEX ux_attr_name_current_value
     ON attr_name(value_text) WHERE valid_to IS NULL;
@@ -1431,12 +1477,3 @@ CREATE VIEW ticket_devices AS
     LEFT JOIN tickets_data t ON t.ticket_id = td.ticket_id
          AND t.valid_to IS NULL
     LEFT JOIN devices d ON d.device_id = td.device_id AND d.valid_to IS NULL;
-
-CREATE TABLE IF NOT EXISTS workplace_users (
-    workplace_code TEXT NOT NULL,
-    user_id        INTEGER NOT NULL,
-    created_at     TEXT NOT NULL DEFAULT (datetime('now')),
-    PRIMARY KEY (workplace_code, user_id)
-);
-CREATE INDEX IF NOT EXISTS ix_workplace_users_code ON workplace_users(workplace_code);
-CREATE INDEX IF NOT EXISTS ix_workplace_users_user ON workplace_users(user_id);

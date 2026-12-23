@@ -13,6 +13,7 @@ class MonitorsModel(DictTableModel):
         Column("name", "Название монитора", 180),
         Column("model", "Модель", 220),
         Column("diagonal", "Диагональ, \"", 110, "float"),
+        Column("mac", "MAC-адрес", 150),
         Column("serial_no", "Серийный №", 160),
         Column("former_owner", "Бывший ответственный", 170),
         Column("cabinet", "Кабинет", 100),

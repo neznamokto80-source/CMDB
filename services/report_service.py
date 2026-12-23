@@ -260,6 +260,7 @@ class ReportService:
             ("type_label", "Тип"),
             ("equipment_no", "Инвентарный №"),
             ("model", "Модель"),
+            ("mac", "MAC-адрес"),
             ("status", "Статус"),
             ("storage_place", "Место хранения"),
             ("cabinet", "Кабинет"),
@@ -267,7 +268,7 @@ class ReportService:
         result = []
         for equipment_type, table in EQUIPMENT_TABLES.items():
             rows = self.db.query(
-                f"SELECT x.inventory_no, x.model, x.status, x.storage_place, x.cabinet"
+                f"SELECT x.inventory_no, x.model, x.mac, x.status, x.storage_place, x.cabinet"
                 f" FROM {table} x WHERE x.valid_to IS NULL"
                 " AND IFNULL(x.is_draft, 0) = 0"
                 " AND NOT EXISTS (SELECT 1 FROM workplace_equipment e"
@@ -288,6 +289,7 @@ class ReportService:
             ("type_label", "Тип"),
             ("equipment_no", "Инвентарный №"),
             ("model", "Модель"),
+            ("mac", "MAC-адрес"),
             ("storage_place", "Место хранения"),
             ("reserved_for", "Зарезервировано"),
             ("status", "Статус"),
@@ -295,7 +297,7 @@ class ReportService:
         result = []
         for equipment_type, table in EQUIPMENT_TABLES.items():
             rows = self.db.query(
-                f"SELECT x.inventory_no, x.model, x.storage_place, x.reserved_for,"
+                f"SELECT x.inventory_no, x.model, x.mac, x.storage_place, x.reserved_for,"
                 " x.status, u.fio AS reserved_fio"
                 f" FROM {table} x"
                 " LEFT JOIN users u ON u.login = x.reserved_for AND u.valid_to IS NULL"
@@ -326,6 +328,7 @@ class ReportService:
             ("type_label", "Тип"),
             ("equipment_no", "Инвентарный №"),
             ("model", "Модель"),
+            ("mac", "MAC-адрес"),
             ("warranty_until", "Гарантия до"),
             ("days_left", "Дней осталось"),
             ("cabinet", "Кабинет"),
