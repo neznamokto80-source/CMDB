@@ -19,6 +19,7 @@ from PyQt5.QtWidgets import (
     QHeaderView,
     QLabel,
     QLineEdit,
+    QMenu,
     QMessageBox,
     QPushButton,
     QTableWidget,
@@ -28,6 +29,7 @@ from PyQt5.QtWidgets import (
 )
 
 from ui.design.widgets import Card, EmptyState, PageHeader, make_button
+from ui.dialogs.column_settings_dialog import ColumnSettingsDialog
 from ui.dialogs.changes_dialog import (
     ReviewField,
     diff_fields,
@@ -36,9 +38,21 @@ from ui.dialogs.changes_dialog import (
 )
 from ui.tablefit import fit_columns
 from ui.widgets.search_widget import SearchLineEdit
+from utils.column_settings import (
+    apply_column_settings,
+    load_column_settings,
+    reset_column_settings as reset_columns_setting,
+    save_column_settings,
+)
 from utils.errors import CmdbError
 
-COLUMNS = ("Модель картриджа", "Принтеры", "Принтеров", "Комментарий")
+COLUMN_DEFS = (
+    ("model", "Модель картриджа"),
+    ("printers", "Принтеры"),
+    ("usage", "Принтеров"),
+    ("comment", "Комментарий"),
+)
+COLUMNS = tuple(label for _key, label in COLUMN_DEFS)
 
 
 class CartridgeDialog(QDialog):
@@ -284,6 +298,10 @@ class CartridgesTab(QWidget):
         self.services = services
         self.config = config
         self.items: list[dict] = []
+        self._columns = list(COLUMN_DEFS)
+        self.column_settings = load_column_settings(
+            self.config, "cartridges", self._columns
+        )
         self._build_ui()
         self.refresh()
 
@@ -322,8 +340,14 @@ class CartridgesTab(QWidget):
         self.edit_button.clicked.connect(self.open_edit)
         self.delete_button = make_button("Удалить", "danger", parent=self)
         self.delete_button.clicked.connect(self.open_delete)
+        self.columns_button = make_button("Столбцы", "secondary", parent=self)
+        self.columns_button.setToolTip(
+            "Показать, скрыть и изменить порядок столбцов"
+        )
+        self.columns_button.clicked.connect(self.open_column_settings)
         for button in (
-            self.add_button, self.edit_button, self.delete_button
+            self.add_button, self.edit_button, self.delete_button,
+            self.columns_button,
         ):
             actions.addWidget(button)
         actions.addStretch(1)
@@ -350,6 +374,8 @@ class CartridgesTab(QWidget):
         header.setSectionResizeMode(1, QHeaderView.Interactive)
         header.setSectionResizeMode(2, QHeaderView.ResizeToContents)
         header.setSectionResizeMode(3, QHeaderView.Stretch)
+        header.setContextMenuPolicy(Qt.CustomContextMenu)
+        header.customContextMenuRequested.connect(self._show_columns_menu)
         self.table.setColumnWidth(0, 200)
         self.table.setColumnWidth(1, 280)
         self.table.doubleClicked.connect(lambda _index: self.open_edit())
@@ -407,6 +433,55 @@ class CartridgesTab(QWidget):
         )
         if hasattr(self, "empty_state"):
             self.empty_state.setVisible(len(self.items) == 0)
+        self._apply_column_settings()
+
+    # ------------------------------------------------------------------ #
+    #  Настройка столбцов
+    # ------------------------------------------------------------------ #
+    def _apply_column_settings(self) -> None:
+        """Применяет к таблице скрытие и порядок столбцов."""
+        self.column_settings = apply_column_settings(
+            self.table, self._columns, self.column_settings
+        )
+
+    def set_column_settings(self, settings: dict, save: bool = True) -> dict:
+        """Задаёт настройку столбцов, при необходимости сохраняет её."""
+        if save:
+            self.column_settings = save_column_settings(
+                self.config, "cartridges", self._columns, settings
+            )
+        else:
+            self.column_settings = apply_column_settings(
+                self.table, self._columns, settings
+            )
+            return self.column_settings
+        self._apply_column_settings()
+        return self.column_settings
+
+    def reset_column_settings(self) -> dict:
+        """Сбрасывает настройку столбцов вкладки к умолчанию."""
+        self.column_settings = reset_columns_setting(
+            self.config, "cartridges", self._columns
+        )
+        self._apply_column_settings()
+        return self.column_settings
+
+    def open_column_settings(self) -> None:
+        """Открывает окно настройки столбцов."""
+        dialog = ColumnSettingsDialog(
+            self._columns, self.column_settings, self
+        )
+        if dialog.exec_() == QDialog.Accepted:
+            self.set_column_settings(dialog.result_settings())
+
+    def _show_columns_menu(self, pos) -> None:
+        """Контекстное меню по заголовку таблицы."""
+        menu = QMenu(self)
+        setup = menu.addAction("Настройка столбцов…")
+        setup.triggered.connect(self.open_column_settings)
+        reset = menu.addAction("Сбросить настройку столбцов")
+        reset.triggered.connect(self.reset_column_settings)
+        menu.exec_(self.table.horizontalHeader().mapToGlobal(pos))
 
     def refresh_theme(self) -> None:
         """Обновляет элементы после смены темы."""
@@ -416,6 +491,7 @@ class CartridgesTab(QWidget):
             getattr(self, "add_button", None),
             getattr(self, "edit_button", None),
             getattr(self, "delete_button", None),
+            getattr(self, "columns_button", None),
         ):
             if button is not None and hasattr(button, "refresh_theme"):
                 button.refresh_theme()

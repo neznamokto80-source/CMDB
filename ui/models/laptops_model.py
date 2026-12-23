@@ -20,6 +20,7 @@ class LaptopsModel(DictTableModel):
         Column("ip", "IP-адрес", 120),
         Column("mac", "MAC-адрес", 150),
         Column("serial_no", "Серийный №", 140),
+        Column("owner", "Ответственный", 180),
         Column("former_owner", "Бывший ответственный", 170),
         Column("cabinet", "Кабинет", 100),
         Column("is_draft", "Черновик", 90, "bool"),

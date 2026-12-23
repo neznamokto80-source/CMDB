@@ -31,6 +31,7 @@ from services import AppServices
 from ui.dialogs.bulk_action_dialog import BulkActionDialog
 from ui.dialogs.bulk_edit_dialog import BulkEditDialog
 from ui.dialogs.card_dialog import CardDialog
+from ui.dialogs.column_settings_dialog import ColumnSettingsDialog
 from ui.dialogs.history_dialog import HistoryDialog
 from ui.dialogs.import_dialog import ImportDialog
 from ui.dialogs.state_at_date_dialog import StateAtDateDialog
@@ -46,6 +47,12 @@ from ui.design.widgets import (
     make_button,
 )
 from ui.widgets.status_delegate import StatusChipDelegate
+from utils.column_settings import (
+    apply_column_settings,
+    load_column_settings,
+    reset_column_settings as reset_columns_setting,
+    save_column_settings,
+)
 from utils.documents import build_record_document, write_document
 from utils.errors import CmdbError
 from utils.export import (
@@ -89,6 +96,13 @@ class EntityTab(QWidget):
         self.key_field = ENTITY_KEYS[self.ENTITY]
         self.model: DictTableModel = self.create_model()
         self.proxy = QSortFilterProxyModel(self)
+        # Своя настройка видимости и порядка столбцов у каждой вкладки.
+        self._columns = [
+            (column.attr, column.header) for column in self.model.COLUMNS
+        ]
+        self.column_settings = load_column_settings(
+            self.config, self.ENTITY, self._columns
+        )
         self._build_ui()
         # Условия прошлого поиска по этому разделу: они хранятся в базе.
         self._restore_filters()
@@ -222,6 +236,12 @@ class EntityTab(QWidget):
         self.create_accounts_button.clicked.connect(self.open_create_accounts)
         self.create_accounts_button.setVisible(self.ENTITY == "users")
 
+        self.columns_button = make_button("Столбцы", "secondary", parent=self)
+        self.columns_button.setToolTip(
+            "Показать, скрыть и изменить порядок столбцов"
+        )
+        self.columns_button.clicked.connect(self.open_column_settings)
+
         self.export_button = make_button("Экспорт", "secondary", parent=self)
         self.export_button.setMenu(self._build_export_menu())
 
@@ -242,6 +262,7 @@ class EntityTab(QWidget):
             self.doc_button,
             self.transfer_button,
             self.create_accounts_button,
+            self.columns_button,
             self.export_button,
         ):
             if button is not None:
@@ -267,6 +288,10 @@ class EntityTab(QWidget):
         self.view.verticalHeader().setVisible(False)
         self.view.horizontalHeader().setStretchLastSection(True)
         self.view.horizontalHeader().setSectionResizeMode(QHeaderView.Interactive)
+        self.view.horizontalHeader().setContextMenuPolicy(Qt.CustomContextMenu)
+        self.view.horizontalHeader().customContextMenuRequested.connect(
+            self._show_columns_menu
+        )
         self.view.doubleClicked.connect(self._on_double_click)
         if self.view.selectionModel() is not None:
             self.view.selectionModel().selectionChanged.connect(self._update_mass_edit_button)
@@ -375,7 +400,57 @@ class EntityTab(QWidget):
         fit_columns(self.view)
         for index, column in enumerate(self.model.COLUMNS):
             self.view.setColumnWidth(index, max(column.width, self.view.columnWidth(index)))
+        # Скрытие и порядок применяются и после перечитывания таблицы.
+        self._apply_column_settings()
         self._update_hint()
+
+    # ------------------------------------------------------------------ #
+    #  Настройка столбцов
+    # ------------------------------------------------------------------ #
+    def _apply_column_settings(self) -> None:
+        """Применяет к таблице скрытие и порядок столбцов."""
+        self.column_settings = apply_column_settings(
+            self.view, self._columns, self.column_settings
+        )
+
+    def set_column_settings(self, settings: dict, save: bool = True) -> dict:
+        """Задаёт настройку столбцов, при необходимости сохраняет её."""
+        if save:
+            self.column_settings = save_column_settings(
+                self.config, self.ENTITY, self._columns, settings
+            )
+        else:
+            self.column_settings = apply_column_settings(
+                self.view, self._columns, settings
+            )
+            return self.column_settings
+        self._apply_column_settings()
+        return self.column_settings
+
+    def reset_column_settings(self) -> dict:
+        """Сбрасывает настройку столбцов вкладки к умолчанию."""
+        self.column_settings = reset_columns_setting(
+            self.config, self.ENTITY, self._columns
+        )
+        self._apply_column_settings()
+        return self.column_settings
+
+    def open_column_settings(self) -> None:
+        """Открывает окно настройки столбцов."""
+        dialog = ColumnSettingsDialog(
+            self._columns, self.column_settings, self
+        )
+        if dialog.exec_() == QDialog.Accepted:
+            self.set_column_settings(dialog.result_settings())
+
+    def _show_columns_menu(self, pos) -> None:
+        """Контекстное меню по заголовку таблицы."""
+        menu = QMenu(self)
+        setup = menu.addAction("Настройка столбцов…")
+        setup.triggered.connect(self.open_column_settings)
+        reset = menu.addAction("Сбросить настройку столбцов")
+        reset.triggered.connect(self.reset_column_settings)
+        menu.exec_(self.view.horizontalHeader().mapToGlobal(pos))
 
     def _update_hint(self) -> None:
         total = self.service.count_current()
@@ -652,7 +727,8 @@ class EntityTab(QWidget):
                 "delete_button", "history_button", "date_button", "bulk_button",
                 "bulk_action_button", "doc_button", "transfer_button",
                 "labels_button", "export_button", "more_button",
-                "fill_models_button", "save_filter_button", "filters_button",
+                "fill_models_button", "columns_button",
+                "save_filter_button", "filters_button",
             )
         ):
             if button is not None and hasattr(button, "refresh_theme"):
