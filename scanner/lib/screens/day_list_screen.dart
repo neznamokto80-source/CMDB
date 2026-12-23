@@ -31,13 +31,16 @@ class _DayListScreenState extends State<DayListScreen> {
     final oses = await DatabaseHelper.instance.distinctValues('os');
     final models = await DatabaseHelper.instance.distinctValues('model');
     final inventories = await DatabaseHelper.instance.distinctValues('inventory_number');
+    final cmdbUsers = await DatabaseHelper.instance.getCmdbUsers();
+    final cmdbRooms = await DatabaseHelper.instance.getCmdbRooms();
+    final cmdbModels = await DatabaseHelper.instance.getCmdbModelNames();
     if (!mounted) return;
     setState(() {
       _entries = entries;
-      _responsibleHints = resp;
-      _roomHints = rooms;
+      _responsibleHints = {...resp, ...cmdbUsers}.toList()..sort();
+      _roomHints = {...rooms, ...cmdbRooms}.toList()..sort();
       _osHints = oses;
-      _modelHints = models;
+      _modelHints = {...models, ...cmdbModels}.toList()..sort();
       _inventoryHints = inventories;
     });
   }
