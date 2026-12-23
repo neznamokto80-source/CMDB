@@ -4,6 +4,8 @@ import 'package:mobile_scanner/mobile_scanner.dart';
 
 import '../db/database_helper.dart';
 import '../models/entry.dart';
+import '../models/cmdb_exchange.dart';
+import '../services/model_autofill.dart';
 import '../utils/code_parser.dart';
 import '../utils/validators.dart';
 
@@ -40,10 +42,17 @@ class _ScannerScreenState extends State<ScannerScreen> {
     _processing = true;
     try {
       final parsed = CodeParser.parse(trimmed);
+      CmdbDevice? cmdb;
+      try {
+        cmdb = await DatabaseHelper.instance.findCmdbDevice(parsed.serialNumber);
+        if (cmdb == null) {
+          cmdb = await DatabaseHelper.instance.findCmdbDevice(trimmed);
+        }
+      } catch (_) {}
       final saved = await showDialog<bool>(
         context: context,
         barrierDismissible: false,
-        builder: (ctx) => _ReviewEntryDialog(parsed: parsed),
+        builder: (ctx) => _ReviewEntryDialog(parsed: parsed, cmdbDevice: cmdb),
       );
       if (saved == true) {
         _lastCode = trimmed;
@@ -126,7 +135,6 @@ class _ScannerScreenState extends State<ScannerScreen> {
                   if (code != null) _handleCode(code);
                 },
               ),
-              // Dimmed overlay with a clear scan window.
               Positioned.fill(
                 child: IgnorePointer(
                   child: CustomPaint(
@@ -190,8 +198,9 @@ class _ScanWindowPainter extends CustomPainter {
 
 class _ReviewEntryDialog extends StatefulWidget {
   final ParsedCode parsed;
+  final CmdbDevice? cmdbDevice;
 
-  const _ReviewEntryDialog({required this.parsed});
+  const _ReviewEntryDialog({required this.parsed, this.cmdbDevice});
 
   @override
   State<_ReviewEntryDialog> createState() => _ReviewEntryDialogState();
@@ -209,19 +218,34 @@ class _ReviewEntryDialogState extends State<_ReviewEntryDialog> {
   late final TextEditingController _ip;
   late final TextEditingController _host;
 
+  CmdbDevice? get _cmdb => widget.cmdbDevice;
+
   @override
   void initState() {
     super.initState();
     _scanned = TextEditingController(text: widget.parsed.scannedCode);
-    _serial = TextEditingController(text: widget.parsed.serialNumber);
-    _model = TextEditingController(text: widget.parsed.model);
+    final cmdb = _cmdb;
+    _serial = TextEditingController(text: (cmdb?.serialNo != null && cmdb!.serialNo!.trim().isNotEmpty) ? cmdb.serialNo! : widget.parsed.serialNumber);
+    _model = TextEditingController(text: (cmdb?.model != null && cmdb!.model!.trim().isNotEmpty) ? cmdb.model! : widget.parsed.model);
     _prefix = widget.parsed.suggestedPrefix;
-    _number = TextEditingController();
-    _resp = TextEditingController();
-    _room = TextEditingController();
-    _os = TextEditingController();
-    _ip = TextEditingController();
-    _host = TextEditingController();
+    if (_prefix == null && cmdb != null) {
+      // try detect from inventory
+      final inv = cmdb.inventoryNo ?? '';
+      if (inv.contains('-')) {
+        final p = inv.split('-').first;
+        if (Validators.inventoryPrefixes.contains(p)) _prefix = p;
+      }
+    }
+    String numberText = '';
+    if (cmdb?.inventoryNo != null && cmdb!.inventoryNo!.contains('-')) {
+      numberText = cmdb.inventoryNo!.split('-').last;
+    }
+    _number = TextEditingController(text: numberText);
+    _resp = TextEditingController(text: cmdb?.owner ?? '');
+    _room = TextEditingController(text: cmdb?.cabinet ?? '');
+    _os = TextEditingController(text: cmdb?.os ?? '');
+    _ip = TextEditingController(text: cmdb?.ip ?? '');
+    _host = TextEditingController(text: cmdb?.name ?? '');
   }
 
   @override
@@ -254,16 +278,53 @@ class _ReviewEntryDialogState extends State<_ReviewEntryDialog> {
       );
       return;
     }
+    final cmdb = _cmdb;
+    // autofill from model
+    String cpu = cmdb?.cpu ?? '';
+    int? diskGb = cmdb?.diskGb;
+    String manufactureDate = cmdb?.manufactureDate ?? '';
+    String warrantyUntil = cmdb?.warrantyUntil ?? '';
+    final modelName = _model.text.trim();
+    if (modelName.isNotEmpty) {
+      final m = await DatabaseHelper.instance.getCmdbModelByName(modelName);
+      if (m != null) {
+        final fields = <String, String?>{
+          'cpu': cpu,
+          'disk_gb': diskGb?.toString(),
+          'manufacture_date': manufactureDate,
+          'warranty_until': warrantyUntil,
+        };
+        final filled = ModelAutofill.apply(m, fields);
+        cpu = filled['cpu'] ?? cpu;
+        final d = filled['disk_gb'];
+        if (d != null && d.trim().isNotEmpty) diskGb = int.tryParse(d);
+        manufactureDate = filled['manufacture_date'] ?? manufactureDate;
+        warrantyUntil = filled['warranty_until'] ?? warrantyUntil;
+      }
+    }
+
     final entry = Entry(
       scannedCode: _scanned.text.trim(),
       serialNumber: _serial.text.trim(),
-      model: _model.text.trim(),
+      model: modelName,
       inventoryNumber: Validators.buildInventoryNumber(prefix ?? '', number),
       responsible: _resp.text.trim(),
       room: _room.text.trim(),
       os: _os.text.trim(),
       ip: ip,
       hostname: _host.text.trim(),
+      mac: cmdb?.mac ?? '',
+      cpu: cpu,
+      ramGb: cmdb?.ramGb,
+      diskGb: diskGb,
+      location: cmdb?.location ?? '',
+      department: '',
+      status: cmdb?.status ?? '',
+      comment: cmdb?.comment ?? '',
+      manufactureDate: manufactureDate,
+      warrantyUntil: warrantyUntil,
+      cmdbDeviceId: cmdb?.id,
+      validFrom: cmdb?.validFrom,
     );
     await DatabaseHelper.instance.insertEntry(entry);
     if (!mounted) return;
@@ -330,6 +391,11 @@ class _ReviewEntryDialogState extends State<_ReviewEntryDialog> {
               },
             ),
             TextField(controller: _host, decoration: const InputDecoration(labelText: 'Имя хоста')),
+            if (_cmdb != null)
+              const Padding(
+                padding: EdgeInsets.only(top: 8),
+                child: Text('Найдено в базе CMDB', style: TextStyle(color: Colors.green)),
+              ),
           ],
         ),
       ),

@@ -13,14 +13,22 @@ class AboutScreen extends StatelessWidget {
           children: const [
             Text('CMDB Сканер', style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold)),
             SizedBox(height: 8),
-            Text('Версия: 1.2.1 (сборка 4)'),
+            Text('Версия: 1.3.0 (сборка 5)'),
             SizedBox(height: 16),
             Text('Офлайн Android-приложение для учёта оборудования. '
                 'Сканирует коды, заполняет серийный номер и модель, '
                 'позволяет вручную ввести инвентарный номер и другие поля, '
-                'ведёт список за день и экспортирует данные в CSV/XLSX.'),
+                'ведёт список за день и экспортирует данные в CSV/XLSX. '
+                'Поддерживает обмен с CMDB через файлы .cmdb.json.'),
             SizedBox(height: 16),
             Text('Список изменений', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+            SizedBox(height: 8),
+            Text('1.3.0:'),
+            Text('• Загрузка базы CMDB из файла .cmdb.json.'),
+            Text('• Поиск карточки по серийному/инвентарному номеру при сканировании.'),
+            Text('• Автоподстановка полей по модели.'),
+            Text('• Выгрузка правок обратно в CMDB.'),
+            Text('• Хранение MAC-адреса без редактирования.'),
             SizedBox(height: 8),
             Text('1.2.1:'),
             Text('• Автоопределение типа устройства и модели.'),
