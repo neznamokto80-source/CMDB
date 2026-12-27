@@ -267,6 +267,7 @@ def services_for(request: Request, account: dict) -> AppServices:
         request.app.state.database,
         user=str(account["login"]),
         role=str(account["role"]),
+        itsm_database=getattr(request.app.state, "itsm_database", None),
     )
 
 
@@ -1238,6 +1239,24 @@ def create_app(path: str | None = None,
         database.target if getattr(database, "is_external", False)
         else database_path(path)
     )
+    # itsm.db: миграция и открытие.
+    try:
+        from db.itsm_migration import migrate_itsm
+        from db.connection import Database as _Db
+        import os
+        if os.environ.get("CMDB_ITSM_DB"):
+            itsm_path = Path(os.environ.get("CMDB_ITSM_DB"))
+        elif path is not None or os.environ.get("CMDB_WEB_DB"):
+            itsm_path = application.state.db_path.parent / "itsm.db"
+        else:
+            itsm_path = config.itsm_db_path
+        migrate_itsm(application.state.db_path, itsm_path)
+        application.state.itsm_database = _Db(itsm_path)
+        application.state.itsm_db_path = itsm_path
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Миграция ITSM не выполнена: %s", exc)
+        application.state.itsm_database = database
+        application.state.itsm_db_path = application.state.db_path
     sessions = WebSessionService(
         database, settings.secret, settings.idle_minutes,
         settings.admin_idle_minutes, settings.absolute_hours,

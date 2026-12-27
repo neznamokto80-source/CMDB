@@ -511,6 +511,18 @@ def main(argv: list[str] | None = None) -> int:
             created = seed_demo(database, current_user, args.seed_demo)
             logger.info("Демо-данные: %s", created)
 
+        # Миграция ITSM-таблиц в отдельную базу itsm.db (разовая, повторяемая).
+        try:
+            from db.itsm_migration import migrate_itsm
+            from db.connection import Database as _Db
+
+            itsm_path = config.itsm_db_path
+            migrate_itsm(config.db_path, itsm_path)
+            itsm_database = _Db(itsm_path)
+        except Exception as exc:  # noqa: BLE001 - портал не должен ломать запуск
+            logger.warning("Миграция ITSM не выполнена: %s", exc)
+            itsm_database = database
+
         services = AppServices(
             database,
             user=current_user,
@@ -518,6 +530,7 @@ def main(argv: list[str] | None = None) -> int:
             table_limit=config.table_limit,
             config=config,
             role=role,
+            itsm_database=itsm_database,
         )
 
         splash.set_step(55, "Загрузка разделов…")

@@ -70,7 +70,8 @@ CHANGE_EXTRA = {"new": ("approval",), "in_progress": ("approval",),
 
 TICKET_COLUMNS = (
     "ticket_id", "ticket_number", "ticket_type", "title", "description",
-    "status", "priority", "requester_user_id", "assignment_group_id",
+    "status", "priority", "requester_user_id", "requester_fio",
+    "requester_login", "assignment_group_id",
     "cartridge_id", "assignee_app_user_id", "parent_ticket_id", "sla_due_at",
     "sla_paused_at", "resolution_summary", "change_risk", "rollback_plan",
     "created_by",
@@ -96,9 +97,282 @@ def _fmt(moment: datetime) -> str:
 class ITSMService:
     """Рабочие группы, SLA, тикеты, эскалация и цепочка HD → INC → CHG."""
 
-    def __init__(self, database: Database, user: str = ""):
+    def __init__(self, database: Database, user: str = "",
+                 core_database: Database | None = None):
         self.db = database
+        self.core = core_database if core_database is not None else database
         self.user = user or "system"
+    def refresh_directories(self) -> None:
+        """Обновляет копии справочников ядра в itsm.db."""
+        try:
+            from db.itsm_migration import refresh_directory_copies
+            refresh_directory_copies(self.core.path, self.db.path)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Обновление копий справочников не выполнено: %s", exc)
+
+    def user_stats_list(self, department: str = "") -> list[dict]:
+        try:
+            conn = self.db.connection()
+            self._ensure_stats_tables(conn)
+        except Exception:
+            return []
+        sql = ("SELECT p.user_id, p.login, p.fio, p.department, "
+               "COALESCE(s.total_tickets, 0) AS total_tickets, "
+               "COALESCE(s.active_tickets, 0) AS active_tickets, "
+               "COALESCE(s.past_tickets, 0) AS past_tickets, "
+               "s.last_ticket_number, s.last_ticket_at "
+               "FROM people p LEFT JOIN itsm_user_stats s ON s.user_id = p.user_id")
+        params = []
+        if department:
+            sql += " WHERE p.department = ?"
+            params.append(department)
+        sql += " ORDER BY p.fio"
+        return [dict(r) for r in conn.execute(sql, params).fetchall()]
+
+    def user_stats_detail(self, user_id: int) -> dict:
+        conn = self.db.connection()
+        self._ensure_stats_tables(conn)
+        row = conn.execute("SELECT * FROM itsm_user_stats WHERE user_id = ?", (int(user_id),)).fetchone()
+        stats = dict(row) if row is not None else {
+            "user_id": int(user_id), "total_tickets": 0,
+            "active_tickets": 0, "past_tickets": 0,
+            "last_ticket_number": None, "last_ticket_at": None,
+        }
+        tickets = self.db.query(
+            "SELECT ticket_number, ticket_type, title, status, valid_from "
+            "FROM tickets_data WHERE valid_to IS NULL AND requester_user_id = ? "
+            "ORDER BY valid_from DESC LIMIT 5", (int(user_id),),
+        )
+        stats["tickets"] = tickets
+        return stats
+
+    def period_stats(self) -> list[dict]:
+        try:
+            conn = self.db.connection()
+            self._ensure_stats_tables(conn)
+            return [dict(r) for r in conn.execute("SELECT * FROM itsm_period_stats ORDER BY period").fetchall()]
+        except Exception:
+            return []
+
+    def user_stats_list(self, department: str = "") -> list[dict]:
+        try:
+            conn = self.db.connection()
+            self._ensure_stats_tables(conn)
+        except Exception:
+            return []
+        sql = ("SELECT p.user_id, p.login, p.fio, p.department, "
+               "COALESCE(s.total_tickets, 0) AS total_tickets, "
+               "COALESCE(s.active_tickets, 0) AS active_tickets, "
+               "COALESCE(s.past_tickets, 0) AS past_tickets, "
+               "s.last_ticket_number, s.last_ticket_at "
+               "FROM people p LEFT JOIN itsm_user_stats s ON s.user_id = p.user_id")
+        params = []
+        if department:
+            sql += " WHERE p.department = ?"
+            params.append(department)
+        sql += " ORDER BY p.fio"
+        return [dict(r) for r in conn.execute(sql, params).fetchall()]
+
+    def user_stats_detail(self, user_id: int) -> dict:
+        conn = self.db.connection()
+        self._ensure_stats_tables(conn)
+        row = conn.execute("SELECT * FROM itsm_user_stats WHERE user_id = ?", (int(user_id),)).fetchone()
+        stats = dict(row) if row is not None else {
+            "user_id": int(user_id), "total_tickets": 0,
+            "active_tickets": 0, "past_tickets": 0,
+            "last_ticket_number": None, "last_ticket_at": None,
+        }
+        tickets = self.db.query(
+            "SELECT ticket_number, ticket_type, title, status, valid_from "
+            "FROM tickets_data WHERE valid_to IS NULL AND requester_user_id = ? "
+            "ORDER BY valid_from DESC LIMIT 5", (int(user_id),),
+        )
+        stats["tickets"] = tickets
+        return stats
+
+    def period_stats(self) -> list[dict]:
+        try:
+            conn = self.db.connection()
+            self._ensure_stats_tables(conn)
+            return [dict(r) for r in conn.execute("SELECT * FROM itsm_period_stats ORDER BY period").fetchall()]
+        except Exception:
+            return []
+
+    def user_stats_list(self, department: str = "") -> list[dict]:
+        try:
+            conn = self.db.connection()
+            self._ensure_stats_tables(conn)
+        except Exception:
+            return []
+        sql = ("SELECT p.user_id, p.login, p.fio, p.department, "
+               "COALESCE(s.total_tickets, 0) AS total_tickets, "
+               "COALESCE(s.active_tickets, 0) AS active_tickets, "
+               "COALESCE(s.past_tickets, 0) AS past_tickets, "
+               "s.last_ticket_number, s.last_ticket_at "
+               "FROM people p LEFT JOIN itsm_user_stats s ON s.user_id = p.user_id")
+        params = []
+        if department:
+            sql += " WHERE p.department = ?"
+            params.append(department)
+        sql += " ORDER BY p.fio"
+        return [dict(r) for r in conn.execute(sql, params).fetchall()]
+
+    def user_stats_detail(self, user_id: int) -> dict:
+        conn = self.db.connection()
+        self._ensure_stats_tables(conn)
+        row = conn.execute("SELECT * FROM itsm_user_stats WHERE user_id = ?", (int(user_id),)).fetchone()
+        stats = dict(row) if row is not None else {
+            "user_id": int(user_id), "total_tickets": 0,
+            "active_tickets": 0, "past_tickets": 0,
+            "last_ticket_number": None, "last_ticket_at": None,
+        }
+        tickets = self.db.query(
+            "SELECT ticket_number, ticket_type, title, status, valid_from "
+            "FROM tickets_data WHERE valid_to IS NULL AND requester_user_id = ? "
+            "ORDER BY valid_from DESC LIMIT 5", (int(user_id),),
+        )
+        stats["tickets"] = tickets
+        return stats
+
+    def period_stats(self) -> list[dict]:
+        try:
+            conn = self.db.connection()
+            self._ensure_stats_tables(conn)
+            return [dict(r) for r in conn.execute("SELECT * FROM itsm_period_stats ORDER BY period").fetchall()]
+        except Exception:
+            return []
+
+    def _ensure_stats_tables(self, conn) -> None:
+        conn.execute("""CREATE TABLE IF NOT EXISTS itsm_user_stats (
+            user_id INTEGER PRIMARY KEY, total_tickets INTEGER NOT NULL DEFAULT 0,
+            active_tickets INTEGER NOT NULL DEFAULT 0, past_tickets INTEGER NOT NULL DEFAULT 0,
+            last_ticket_number TEXT, last_ticket_at TEXT)""")
+        conn.execute("""CREATE TABLE IF NOT EXISTS itsm_device_stats (
+            device_id INTEGER PRIMARY KEY, total_tickets INTEGER NOT NULL DEFAULT 0,
+            active_tickets INTEGER NOT NULL DEFAULT 0, last_ticket_number TEXT,
+            last_ticket_at TEXT)""")
+        conn.execute("""CREATE TABLE IF NOT EXISTS itsm_group_stats (
+            group_id INTEGER PRIMARY KEY, group_name TEXT, department TEXT,
+            active_tickets INTEGER NOT NULL DEFAULT 0, closed_tickets INTEGER NOT NULL DEFAULT 0,
+            overdue_tickets INTEGER NOT NULL DEFAULT 0)""")
+        conn.execute("""CREATE TABLE IF NOT EXISTS itsm_period_stats (
+            period TEXT PRIMARY KEY, created_count INTEGER NOT NULL DEFAULT 0,
+            closed_count INTEGER NOT NULL DEFAULT 0, active_count INTEGER NOT NULL DEFAULT 0)""")
+
+    def _is_past_status(self, status) -> bool:
+        return str(status) in ("closed", "cancelled")
+
+    def _recompute_user_stats(self, conn, user_id) -> None:
+        if user_id is None:
+            return
+        self._ensure_stats_tables(conn)
+        conn.execute("DELETE FROM itsm_user_stats WHERE user_id = ?", (int(user_id),))
+        rows = conn.execute(
+            "SELECT ticket_number, status, valid_from FROM tickets_data WHERE valid_to IS NULL AND requester_user_id = ?",
+            (int(user_id),),
+        ).fetchall()
+        if not rows:
+            return
+        total = len(rows)
+        active = sum(1 for r in rows if not self._is_past_status(r["status"]))
+        past = total - active
+        last = max(rows, key=lambda r: str(r["valid_from"] or ""))
+        conn.execute(
+            "INSERT INTO itsm_user_stats (user_id, total_tickets, active_tickets, past_tickets, last_ticket_number, last_ticket_at) VALUES (?,?,?,?,?,?)",
+            (int(user_id), total, active, past, last["ticket_number"], last["valid_from"]),
+        )
+
+    def _recompute_device_stats(self, conn, device_id) -> None:
+        if device_id is None:
+            return
+        self._ensure_stats_tables(conn)
+        conn.execute("DELETE FROM itsm_device_stats WHERE device_id = ?", (int(device_id),))
+        rows = conn.execute(
+            "SELECT t.ticket_number, t.status, t.valid_from FROM tickets_data t JOIN ticket_devices_data td ON td.ticket_id = t.ticket_id AND td.valid_to IS NULL WHERE t.valid_to IS NULL AND td.device_id = ?",
+            (int(device_id),),
+        ).fetchall()
+        if not rows:
+            return
+        total = len(rows)
+        active = sum(1 for r in rows if not self._is_past_status(r["status"]))
+        last = max(rows, key=lambda r: str(r["valid_from"] or ""))
+        conn.execute(
+            "INSERT INTO itsm_device_stats (device_id, total_tickets, active_tickets, last_ticket_number, last_ticket_at) VALUES (?,?,?,?,?)",
+            (int(device_id), total, active, last["ticket_number"], last["valid_from"]),
+        )
+
+    def _recompute_group_stats(self, conn, group_id) -> None:
+        if group_id is None:
+            return
+        self._ensure_stats_tables(conn)
+        conn.execute("DELETE FROM itsm_group_stats WHERE group_id = ?", (int(group_id),))
+        gname = None
+        g = conn.execute("SELECT name FROM assignment_groups WHERE group_id = ?", (int(group_id),)).fetchone()
+        if g is not None:
+            gname = g["name"]
+        rows = conn.execute(
+            "SELECT status, sla_due_at FROM tickets_data WHERE valid_to IS NULL AND assignment_group_id = ?",
+            (int(group_id),),
+        ).fetchall()
+        if not rows:
+            return
+        active = sum(1 for r in rows if not self._is_past_status(r["status"]))
+        closed = sum(1 for r in rows if self._is_past_status(r["status"]))
+        overdue = 0
+        now = datetime.now(timezone.utc)
+        for r in rows:
+            if self._is_past_status(r["status"]) or str(r["status"]) == "resolved":
+                continue
+            due = r["sla_due_at"]
+            if due:
+                try:
+                    if _parse(str(due)) < now:
+                        overdue += 1
+                except ValueError:
+                    pass
+        conn.execute(
+            "INSERT INTO itsm_group_stats (group_id, group_name, department, active_tickets, closed_tickets, overdue_tickets) VALUES (?,?,?,?,?,?)",
+            (int(group_id), gname, "", active, closed, overdue),
+        )
+
+    def _recompute_period_stats(self, conn) -> None:
+        self._ensure_stats_tables(conn)
+        conn.execute("DELETE FROM itsm_period_stats")
+        now = datetime.now(timezone.utc)
+        past_statuses = ("closed", "cancelled")
+        windows = {"day": timedelta(days=1), "week": timedelta(days=7), "month": timedelta(days=30)}
+        for key, delta in windows.items():
+            start = now - delta
+            created = closed = active = 0
+            for r in conn.execute("SELECT status, valid_from FROM tickets_data WHERE valid_to IS NULL").fetchall():
+                try:
+                    dt = _parse(str(r["valid_from"]))
+                except ValueError:
+                    continue
+                if dt >= start:
+                    created += 1
+                    if str(r["status"]) in past_statuses:
+                        closed += 1
+                    else:
+                        active += 1
+            conn.execute(
+                "INSERT INTO itsm_period_stats (period, created_count, closed_count, active_count) VALUES (?,?,?,?)",
+                (key, created, closed, active),
+            )
+
+    def _recompute_ticket_stats(self, conn, ticket) -> None:
+        if not ticket:
+            return
+        self._ensure_stats_tables(conn)
+        self._recompute_user_stats(conn, ticket.get("requester_user_id"))
+        self._recompute_group_stats(conn, ticket.get("assignment_group_id"))
+        rows = conn.execute(
+            "SELECT device_id FROM ticket_devices_data WHERE ticket_id = ? AND valid_to IS NULL",
+            (int(ticket["ticket_id"]),),
+        ).fetchall()
+        for r in rows:
+            self._recompute_device_stats(conn, r["device_id"])
+        self._recompute_period_stats(conn)
 
     # ------------------------------------------------------------------ #
     #  Рабочие группы
@@ -210,13 +484,11 @@ class ITSMService:
 
     def add_member(self, group_id: int, app_user_id: int,
                    is_lead: bool = False) -> None:
+        if self.core.query_one(
+                "SELECT id FROM app_users WHERE id = ?", (int(app_user_id),)
+        ) is None:
+            raise NotFoundError("Учётная запись не найдена")
         with self.db.transaction() as conn:
-            user = conn.execute(
-                "SELECT id FROM app_users WHERE id = ?",
-                (int(app_user_id),),
-            ).fetchone()
-            if user is None:
-                raise NotFoundError("Учётная запись не найдена")
             conn.execute(
                 "INSERT INTO assignment_group_members(group_id, app_user_id,"
                 " is_lead) VALUES (?,?,?)"
@@ -244,32 +516,47 @@ class ITSMService:
             )
 
     def group_members(self, group_id: int) -> list[dict]:
-        rows = self.db.query(
-            "SELECT m.group_id, m.app_user_id, m.is_lead, u.login,"
-            " u.full_name, u.role, u.department"
-            " FROM assignment_group_members m"
-            " JOIN app_users u ON u.id = m.app_user_id"
-            " WHERE m.group_id = ? ORDER BY m.is_lead DESC, u.login",
+        members = self.db.query(
+            "SELECT group_id, app_user_id, is_lead"
+            " FROM assignment_group_members WHERE group_id = ?",
             (int(group_id),),
         )
-        return [dict(row) for row in rows]
+        result = []
+        for m in members:
+            u = self.core.query_one(
+                "SELECT login, full_name, role, department"
+                " FROM app_users WHERE id = ?",
+                (int(m["app_user_id"]),),
+            )
+            if u is None:
+                continue
+            item = dict(m)
+            item.update(dict(u))
+            result.append(item)
+        result.sort(key=lambda x: (not bool(x.get("is_lead")), str(x.get("login") or "")))
+        return result
 
     def available_users(self) -> list[dict]:
         """Учётные записи, которых можно включить в группу."""
-        rows = self.db.query(
+        rows = self.core.query(
             "SELECT id AS app_user_id, login, full_name, role, department"
             " FROM app_users WHERE is_active = 1 ORDER BY login"
         )
         return [dict(row) for row in rows]
 
     def groups_for_user(self, login: str) -> list[dict]:
+        account = self.core.query_one(
+            "SELECT id FROM app_users WHERE login = ?",
+            (str(login or "").strip().lower(),),
+        )
+        if account is None:
+            return []
         rows = self.db.query(
             "SELECT g.group_id, g.code, g.name, m.is_lead"
             " FROM assignment_group_members m"
             " JOIN assignment_groups g ON g.group_id = m.group_id"
-            " JOIN app_users u ON u.id = m.app_user_id"
-            " WHERE u.login = ? AND g.deleted = 0 ORDER BY g.name",
-            (str(login or "").strip().lower(),),
+            " WHERE m.app_user_id = ? AND g.deleted = 0 ORDER BY g.name",
+            (int(account["id"]),),
         )
         return [dict(row) for row in rows]
 
@@ -384,10 +671,10 @@ class ITSMService:
     #  Служебные чтения
     # ------------------------------------------------------------------ #
     def _app_user(self, conn: sqlite3.Connection, login: str) -> dict | None:
-        row = conn.execute(
+        row = self.core.query_one(
             "SELECT * FROM app_users WHERE login = ?",
             (str(login or "").strip().lower(),),
-        ).fetchone()
+        )
         return dict(row) if row else None
 
     def _current_row(self, conn: sqlite3.Connection, ticket_number: str) -> dict:
@@ -425,7 +712,7 @@ class ITSMService:
 
     def requester_user_id_for(self, login: str) -> int | None:
         """Пользователь CMDB (users_data.user_id) для учётной записи."""
-        account = self.db.query_one(
+        account = self.core.query_one(
             "SELECT * FROM app_users WHERE login = ?",
             (str(login or "").strip().lower(),),
         )
@@ -433,7 +720,7 @@ class ITSMService:
             return None
         if account["user_id"]:
             return int(account["user_id"])
-        row = self.db.query_one(
+        row = self.core.query_one(
             "SELECT user_id FROM users WHERE login = ? AND valid_to IS NULL",
             (str(account["login"]),),
         )
@@ -447,7 +734,7 @@ class ITSMService:
         return self.requester_user_id_for(str(value))
 
     def _app_user_id(self, conn: sqlite3.Connection, login: str) -> int | None:
-        account = self._app_user(conn, login)
+        account = self._app_user(None, login)
         return int(account["id"]) if account else None
 
     def _next_number(self, conn: sqlite3.Connection, ticket_type: str) -> str:
@@ -477,6 +764,15 @@ class ITSMService:
     # ------------------------------------------------------------------ #
     #  Создание и версии
     # ------------------------------------------------------------------ #
+
+    def _has_column(self, table: str, column: str) -> bool:
+        try:
+            cols = {r[1] for r in self.db.connection().execute(
+                f"PRAGMA table_info({table})").fetchall()}
+            return column in cols
+        except Exception:  # noqa: BLE001
+            return False
+
     def _insert_ticket(
         self,
         conn: sqlite3.Connection,
@@ -507,21 +803,36 @@ class ITSMService:
         ticket_number = self._next_number(conn, ticket_type)
         created = moment or now_utc()
         author = str(author or self.user)
+        requester_fio = None
+        requester_login = None
+        if requester_user_id is not None:
+            row = self.core.query_one(
+                "SELECT fio, login FROM users WHERE user_id = ? AND valid_to IS NULL",
+                (int(requester_user_id),),
+            )
+            if row is not None:
+                requester_fio = row["fio"]
+                requester_login = row["login"]
+        columns = ["ticket_id", "ticket_number", "ticket_type", "title",
+                   "description", "status", "priority", "requester_user_id"]
+        values = [0, ticket_number, ticket_type, text_title,
+                  str(description or ""), status, priority, requester_user_id]
+        if self._has_column("tickets_data", "requester_fio"):
+            columns += ["requester_fio", "requester_login"]
+            values += [requester_fio, requester_login]
+        columns += ["assignment_group_id", "cartridge_id", "assignee_app_user_id",
+                    "parent_ticket_id", "sla_due_at", "sla_paused_at",
+                    "resolution_summary", "change_risk", "rollback_plan",
+                    "created_by", "valid_from", "valid_to"]
+        values += [assignment_group_id, cartridge_id, assignee_app_user_id,
+                   parent_ticket_id,
+                   self.calculate_due(ticket_type, priority, _parse(created)),
+                   None, "", str(change_risk or ""), str(rollback_plan or ""),
+                   author, created, None]
         cursor = conn.execute(
-            "INSERT INTO tickets_data"
-            " (ticket_id, ticket_number, ticket_type, title, description,"
-            "  status, priority, requester_user_id, assignment_group_id,"
-            "  cartridge_id, assignee_app_user_id, parent_ticket_id, sla_due_at,"
-            "  sla_paused_at, resolution_summary, change_risk, rollback_plan,"
-            "  created_by, valid_from, valid_to)"
-            " VALUES (0,?,?,?,?,?,?,?,?,?,?,?,?,NULL,'',?,?,?,?,NULL)",
-            (ticket_number, ticket_type, text_title, str(description or ""),
-             status, priority, requester_user_id, assignment_group_id,
-             cartridge_id,
-             assignee_app_user_id, parent_ticket_id,
-             self.calculate_due(ticket_type, priority, _parse(created)),
-             str(change_risk or ""), str(rollback_plan or ""),
-             author, created),
+            f"INSERT INTO tickets_data ({', '.join(columns)}) "
+            f"VALUES ({', '.join('?' for _ in columns)})",
+            tuple(values),
         )
         row_id = int(cursor.lastrowid)
         conn.execute(
@@ -534,11 +845,25 @@ class ITSMService:
             resolved = self._device_id(conn, device_id)
             if resolved is None:
                 continue
-            conn.execute(
-                "INSERT OR IGNORE INTO ticket_devices_data"
-                " (ticket_id, device_id, valid_from, valid_to) VALUES (?,?,?,NULL)",
-                (ticket_id, resolved, created),
+            title = None
+            row = self.core.query_one(
+                "SELECT name, inventory_no FROM devices WHERE device_id = ? AND valid_to IS NULL",
+                (int(resolved),),
             )
+            if row is not None:
+                title = row["name"] or row["inventory_no"]
+            if self._has_column("ticket_devices_data", "device_title"):
+                conn.execute(
+                    "INSERT OR IGNORE INTO ticket_devices_data"
+                    " (ticket_id, device_id, device_title, valid_from, valid_to) VALUES (?,?,?,?,NULL)",
+                    (ticket_id, resolved, title, created),
+                )
+            else:
+                conn.execute(
+                    "INSERT OR IGNORE INTO ticket_devices_data"
+                    " (ticket_id, device_id, valid_from, valid_to) VALUES (?,?,?,NULL)",
+                    (ticket_id, resolved, created),
+                )
         AuditRepository.write(
             conn, "tickets", ticket_number, "CREATE", created, author,
             {"ticket_type": ticket_type, "title": text_title,
@@ -553,25 +878,27 @@ class ITSMService:
         row = conn.execute(
             "SELECT * FROM tickets_data WHERE row_id = ?", (row_id,)
         ).fetchone()
-        return dict(row)
+        created_row = dict(row)
+        self._recompute_ticket_stats(conn, created_row)
+        return created_row
 
     def _device_id(self, conn: sqlite3.Connection, value) -> int | None:
         text = str(value or "").strip()
         if not text:
             return None
         if text.isdigit():
-            row = conn.execute(
+            row = self.core.query_one(
                 "SELECT device_id FROM devices_data WHERE device_id = ?"
                 " AND valid_to IS NULL",
                 (int(text),),
-            ).fetchone()
+            )
             if row is not None:
                 return int(row["device_id"])
-        row = conn.execute(
+        row = self.core.query_one(
             "SELECT device_id FROM devices WHERE inventory_no = ?"
             " AND valid_to IS NULL",
             (text.upper(),),
-        ).fetchone()
+        )
         return int(row["device_id"]) if row else None
 
     def _activity(self, conn: sqlite3.Connection, ticket_id: int,
@@ -594,12 +921,26 @@ class ITSMService:
             moment = next_after(str(current["valid_from"]))
         merged = dict(current)
         merged.update(changes)
+        if "requester_user_id" in changes:
+            rid = merged.get("requester_user_id")
+            if rid is not None:
+                row = self.core.query_one(
+                    "SELECT fio, login FROM users WHERE user_id = ? AND valid_to IS NULL",
+                    (int(rid),),
+                )
+                merged["requester_fio"] = row["fio"] if row is not None else None
+                merged["requester_login"] = row["login"] if row is not None else None
+            else:
+                merged["requester_fio"] = None
+                merged["requester_login"] = None
         conn.execute(
             "UPDATE tickets_data SET valid_to = ?"
             " WHERE row_id = ? AND valid_to IS NULL",
             (moment, int(current["row_id"])),
         )
-        cols = [name for name in TICKET_COLUMNS]
+        available = {r[1] for r in conn.execute(
+            "PRAGMA table_info(tickets_data)").fetchall()}
+        cols = [name for name in TICKET_COLUMNS if name in available]
         placeholders = ", ".join("?" for _ in cols)
         values = [merged.get(name) for name in cols]
         values += [author, moment]
@@ -613,6 +954,8 @@ class ITSMService:
         merged["valid_from"] = moment
         merged["valid_to"] = None
         merged["created_by"] = author
+        self._recompute_ticket_stats(conn, current)
+        self._recompute_ticket_stats(conn, merged)
         diff = {
             key: [current.get(key), merged.get(key)]
             for key in changes if current.get(key) != merged.get(key)
@@ -920,11 +1263,26 @@ class ITSMService:
             ).fetchone()
             if exists:
                 return False
-            conn.execute(
-                "INSERT INTO ticket_devices_data"
-                " (ticket_id, device_id, valid_from, valid_to) VALUES (?,?,?,NULL)",
-                (int(current["ticket_id"]), ident, now_utc()),
-            )
+            if self._has_column("ticket_devices_data", "device_title"):
+                title = None
+                row = self.core.query_one(
+                    "SELECT name, inventory_no FROM devices WHERE device_id = ? AND valid_to IS NULL",
+                    (int(ident),),
+                )
+                if row is not None:
+                    title = row["name"] or row["inventory_no"]
+                conn.execute(
+                    "INSERT INTO ticket_devices_data"
+                    " (ticket_id, device_id, device_title, valid_from, valid_to) VALUES (?,?,?,?,NULL)",
+                    (int(current["ticket_id"]), ident, title, now_utc()),
+                )
+            else:
+                conn.execute(
+                    "INSERT INTO ticket_devices_data"
+                    " (ticket_id, device_id, valid_from, valid_to) VALUES (?,?,?,NULL)",
+                    (int(current["ticket_id"]), ident, now_utc()),
+                )
+            self._recompute_ticket_stats(conn, current)
             AuditRepository.write(
                 conn, "tickets", str(current["ticket_number"]), "ATTACH",
                 now_utc(), self.user, {"device_id": ident},
@@ -944,6 +1302,7 @@ class ITSMService:
                 (moment, int(current["ticket_id"]), ident),
             )
             if cursor.rowcount:
+                self._recompute_ticket_stats(conn, current)
                 AuditRepository.write(
                     conn, "tickets", str(current["ticket_number"]), "DETACH",
                     moment, self.user, {"device_id": ident},
@@ -958,10 +1317,21 @@ class ITSMService:
             "SELECT * FROM ticket_devices WHERE ticket_id = ? AND valid_to IS NULL",
             (int(ticket["ticket_id"]),),
         )
-        return [dict(row) for row in rows]
+        result = []
+        for row in rows:
+            item = dict(row)
+            if not item.get("inventory_no"):
+                core_row = self.core.query_one(
+                    "SELECT inventory_no FROM devices WHERE device_id = ? AND valid_to IS NULL",
+                    (int(item["device_id"]),),
+                )
+                if core_row is not None:
+                    item["inventory_no"] = core_row["inventory_no"]
+            result.append(item)
+        return result
 
     def tickets_for_device(self, inventory_no: str) -> list[dict]:
-        row = self.db.query_one(
+        row = self.core.query_one(
             "SELECT device_id FROM devices WHERE inventory_no = ?"
             " AND valid_to IS NULL",
             (str(inventory_no or "").strip().upper(),),
@@ -1308,14 +1678,14 @@ class ITSMService:
         user_id = self.requester_user_id_for(login)
         if user_id is None:
             return []
-        user_row = self.db.query_one(
+        user_row = self.core.query_one(
             "SELECT login FROM users WHERE user_id = ? AND valid_to IS NULL",
             (int(user_id),),
         )
         user_login = str(user_row["login"]) if user_row else ""
         result: dict[int, dict] = {}
         if user_login:
-            for row in self.db.query(
+            for row in self.core.query(
                 "SELECT d.device_id, d.inventory_no, d.name, d.device_type"
                 " FROM user_equipment_data ue"
                 " JOIN users_data ud ON ud.user_id = ue.user_id"
@@ -1329,7 +1699,7 @@ class ITSMService:
                 item = dict(row)
                 item["source"] = "Выдано вам"
                 result[int(item["device_id"])] = item
-        for row in self.db.query(
+        for row in self.core.query(
             "SELECT d.device_id, d.inventory_no, d.name, d.device_type"
             " FROM workplaces_data wd"
             " JOIN attr_workplace_code awc ON awc.id = wd.code_attr_id"
@@ -1354,7 +1724,7 @@ class ITSMService:
         ставится linked=True: в форме она отмечена заранее.
         """
         linked = {int(item["device_id"]) for item in self.requester_devices(login)}
-        rows = self.db.query(
+        rows = self.core.query(
             "SELECT DISTINCT d.device_id, d.inventory_no, d.name, d.device_type"
             " FROM devices d WHERE d.valid_to IS NULL"
             " ORDER BY d.inventory_no"

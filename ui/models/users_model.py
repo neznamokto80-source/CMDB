@@ -8,7 +8,7 @@ from ui.models.base import Column, DictTableModel
 class UsersModel(DictTableModel):
     """Актуальные записи справочника пользователей."""
 
-    COLUMNS = (
+    BASE_COLUMNS = (
         Column("login", "Логин", 110),
         Column("fio", "ФИО", 220),
         Column("position", "Должность", 180),
@@ -22,11 +22,33 @@ class UsersModel(DictTableModel):
         Column("valid_from", "Действует с", 150, "datetime"),
     )
 
-    def __init__(self, service: UserService, limit: int = 500, parent=None):
+    def __init__(self, service: UserService, limit: int = 500, parent=None,
+                 show_tickets: bool = False, itsm_service=None):
         super().__init__(parent)
         self.service = service
         self.limit = int(limit)
+        self.show_tickets = bool(show_tickets)
+        self.itsm_service = itsm_service
+        cols = list(self.BASE_COLUMNS)
+        if self.show_tickets:
+            cols.append(Column("tickets", "Заявки: активные/всего", 150))
+        self.COLUMNS = tuple(cols)
 
     def load_rows(self, search: str = "", status: str = "",
                   filters: dict | None = None) -> list[dict]:
-        return self.service.list_current(search, status, self.limit, filters)
+        rows = self.service.list_current(search, status, self.limit, filters)
+        if not self.show_tickets or self.itsm_service is None:
+            return rows
+        try:
+            stats = {int(r["user_id"]): r
+                     for r in self.itsm_service.user_stats_list()}
+        except Exception:
+            stats = {}
+        for row in rows:
+            uid = row.get("user_id")
+            st = stats.get(int(uid)) if uid is not None else None
+            if st is not None:
+                row["tickets"] = f"{st.get('active_tickets', 0)}/{st.get('total_tickets', 0)}"
+            else:
+                row["tickets"] = "0/0"
+        return rows
