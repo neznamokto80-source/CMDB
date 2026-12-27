@@ -1492,13 +1492,14 @@ def create_app(path: str | None = None,
     async def login(request: Request):
         """Вход: проверка пароля, блокировка перебора и серверный сеанс."""
         form = await request.form()
-        login_text = str(form.get("login") or "").strip().lower()
+        login_text = str(form.get("login") or "").replace("\x00", "").replace(" ", "").strip().lower()
         password = str(form.get("password") or "")
         next_url = str(form.get("next") or "")
+        totp_code = str(form.get("totp_code") or form.get("code") or form.get("otp") or "")
         address = _client_address(request)
         # Хеш и пауза — в отдельном потоке: вход не блокирует других.
         account = await asyncio.to_thread(
-            auth.authenticate, login_text, password, address, True
+            auth.authenticate, login_text, password, address, True, totp_code=totp_code
         )
         if account is None:
             nonce = str(getattr(request.state, "nonce", "") or "")

@@ -62,7 +62,7 @@ from utils.timeutil import next_after
 
 logger = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 37
+SCHEMA_VERSION = 38
 
 
 def current_version(conn: sqlite3.Connection) -> int:
@@ -1902,6 +1902,36 @@ def _migrate_v33(conn: sqlite3.Connection) -> None:
 
 
 
+def _migrate_v38(conn: sqlite3.Connection) -> None:
+    """Двухфакторная аутентификация TOTP: поля и таблицы."""
+    if _table_exists(conn, "app_users"):
+        cols = _columns(conn, "app_users")
+        for name, ddl in (
+            ("totp_enabled", "INTEGER NOT NULL DEFAULT 0"),
+            ("totp_secret", "TEXT"),
+            ("totp_confirmed_at", "TEXT"),
+            ("totp_failed_count", "INTEGER NOT NULL DEFAULT 0"),
+            ("totp_locked_until", "TEXT"),
+        ):
+            if name not in cols:
+                conn.execute(f"ALTER TABLE app_users ADD COLUMN {name} {ddl}")
+    conn.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS user_recovery_codes (
+            code_id    INTEGER PRIMARY KEY AUTOINCREMENT,
+            login      TEXT NOT NULL,
+            code_hash  TEXT NOT NULL,
+            used       INTEGER NOT NULL DEFAULT 0,
+            used_at    TEXT,
+            created_at TEXT NOT NULL DEFAULT ''
+        );
+        CREATE INDEX IF NOT EXISTS ix_user_recovery_codes_login
+            ON user_recovery_codes(login, used);
+        """
+    )
+    logger.info("Миграция v38: 2FA TOTP")
+
+
 MIGRATIONS: dict[int, str | Callable[[sqlite3.Connection], None]] = {
     2: _migrate_v2,
     3: _SCHEMA_V3_STATUSES,
@@ -1939,7 +1969,9 @@ MIGRATIONS: dict[int, str | Callable[[sqlite3.Connection], None]] = {
     35: _migrate_v35,
     36: _migrate_v36,
     37: _migrate_v37,
+    38: _migrate_v38,
 }
+
 
 
 def apply_migrations(conn: sqlite3.Connection) -> list[int]:

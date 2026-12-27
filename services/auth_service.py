@@ -107,7 +107,7 @@ def check_password(password: str, salt: str, expected: str,
 
 def normalize_login(login: str) -> str:
     """Логин без пробелов по краям и в нижнем регистре."""
-    text = str(login or "").strip().lower()
+    text = str(login or "").replace("\x00", "").replace(" ", "").strip().lower()
     if not text:
         raise ValidationError("login", "Укажите логин")
     return text
@@ -205,7 +205,8 @@ class AuthService:
         return limit > datetime.now(timezone.utc)
 
     def authenticate(self, login: str, password: str, address: str = "",
-                     delay: bool = False) -> dict | None:
+                     delay: bool = False, totp_code=None, code=None,
+                     otp=None, second_factor=None, **kwargs) -> dict | None:
         """Проверяет логин и пароль. Возвращает запись пользователя.
 
         delay=True включает паузу при неудаче: так перебор становится
@@ -232,6 +233,19 @@ class AuthService:
             self._register_failure(row, address)
             self._pause(delay)
             return None
+        provided = totp_code if totp_code is not None else (
+            code if code is not None else (otp if otp is not None else second_factor)
+        )
+        if self.totp_enabled(text):
+            if provided is None or str(provided).strip() == "":
+                # Требуется второй фактор.
+                self._fail_event(text, address, "требуется код 2FA")
+                self._pause(delay)
+                return None
+            if not self.verify_totp(text, str(provided)):
+                self._fail_event(text, address, "неверный код 2FA")
+                self._pause(delay)
+                return None
         self._register_success(row, password, address)
         result = self.row_of(text) or row
         logger.info("Вход выполнен: %s (%s)", result["login"], result["role"])
@@ -315,6 +329,160 @@ class AuthService:
         self.db.execute(sql, tuple(params))
         self.attempts.add(login, address, "ok")
         self.events.add(EVENT_LOGIN, actor=login, target=login, address=address)
+
+    # ------------------------------------------------------------------ #
+    #  Двухфакторная аутентификация (TOTP)
+    # ------------------------------------------------------------------ #
+    def _totp_row(self, login: str) -> dict | None:
+        row = self.db.query_one(
+            "SELECT totp_enabled, totp_secret, totp_failed_count, "
+            "totp_locked_until FROM app_users WHERE login = ?",
+            (str(login),),
+        )
+        return dict(row) if row else None
+
+    def totp_enabled(self, login: str) -> bool:
+        row = self._totp_row(login)
+        return bool(row and int(row.get("totp_enabled") or 0))
+
+    def is_totp_enabled(self, login: str) -> bool:
+        return self.totp_enabled(login)
+
+    def setup_totp(self, login: str) -> dict:
+        """Готовит секрет и URL для QR. Включение не активно до подтверждения."""
+        from services import totp
+
+        text = normalize_login(login)
+        secret = totp.generate_secret()
+        self.db.execute(
+            "UPDATE app_users SET totp_secret = ?, totp_enabled = 0, "
+            "totp_confirmed_at = NULL WHERE login = ?",
+            (secret, text),
+        )
+        return {
+            "secret": secret,
+            "otpauth_url": totp.otpauth_url(secret, text),
+            "qr_url": totp.otpauth_url(secret, text),
+        }
+
+    def confirm_totp(self, login: str, code: str) -> list[str] | None:
+        """Подтверждает включение кодом. Возвращает коды восстановления."""
+        from services import totp
+
+        text = normalize_login(login)
+        row = self._totp_row(text)
+        if row is None or not row.get("totp_secret"):
+            return None
+        secret = str(row.get("totp_secret"))
+        if not totp.verify_totp(secret, code):
+            return None
+        # Коды восстановления: 8 штук, показываются один раз.
+        import secrets as _s
+
+        codes = [_s.token_hex(4).upper() for _ in range(8)]
+        self.db.execute(
+            "DELETE FROM user_recovery_codes WHERE login = ?", (text,)
+        )
+        for code_value in codes:
+            digest = hashlib.sha256(code_value.encode("utf-8")).hexdigest()
+            self.db.execute(
+                "INSERT INTO user_recovery_codes(login, code_hash, created_at) "
+                "VALUES (?,?,?)",
+                (text, digest, now_utc()),
+            )
+        self.db.execute(
+            "UPDATE app_users SET totp_enabled = 1, totp_confirmed_at = ?, "
+            "totp_failed_count = 0, totp_locked_until = NULL WHERE login = ?",
+            (now_utc(), text),
+        )
+        self.events.add("totp_enabled", actor=text, target=text,
+                        details="2FA включена")
+        self.revoke_sessions(text)
+        return codes
+
+    def disable_totp(self, login: str, actor: str = "") -> None:
+        text = normalize_login(login)
+        self.db.execute(
+            "UPDATE app_users SET totp_enabled = 0, totp_secret = NULL, "
+            "totp_confirmed_at = NULL, totp_failed_count = 0, "
+            "totp_locked_until = NULL WHERE login = ?",
+            (text,),
+        )
+        self.db.execute("DELETE FROM user_recovery_codes WHERE login = ?", (text,))
+        self.events.add("totp_disabled", actor=actor or text, target=text,
+                        details="2FA выключена")
+        self.revoke_sessions(text)
+
+    def reset_totp(self, user_id: int, actor: str = "") -> None:
+        """Сброс 2FA администратором."""
+        row = self.get(int(user_id))
+        if row is None:
+            raise NotFoundError("Учётная запись не найдена")
+        login = str(row["login"])
+        self.disable_totp(login, actor=actor or "admin")
+        self.events.add("totp_reset", actor=actor or "admin", target=login,
+                        details="2FA сброшена администратором")
+
+    def verify_totp(self, login: str, code: str) -> bool:
+        """Проверяет код TOTP или код восстановления."""
+        from services import totp
+
+        text = normalize_login(login)
+        row = self._totp_row(text)
+        if row is None or not int(row.get("totp_enabled") or 0):
+            return True
+        # Лимит попыток.
+        locked_until = _moment(str(row.get("totp_locked_until") or ""))
+        if locked_until is not None and locked_until > datetime.now(timezone.utc):
+            return False
+        secret = str(row.get("totp_secret") or "")
+        code_text = str(code or "").strip()
+        ok = False
+        if secret and totp.verify_totp(secret, code_text):
+            ok = True
+        else:
+            # Код восстановления.
+            digest = hashlib.sha256(code_text.encode("utf-8")).hexdigest()
+            found = self.db.query_one(
+                "SELECT code_id FROM user_recovery_codes "
+                "WHERE login = ? AND code_hash = ? AND used = 0",
+                (text, digest),
+            )
+            if found:
+                self.db.execute(
+                    "UPDATE user_recovery_codes SET used = 1, used_at = ? "
+                    "WHERE code_id = ?",
+                    (now_utc(), int(found["code_id"])),
+                )
+                ok = True
+        if ok:
+            self.db.execute(
+                "UPDATE app_users SET totp_failed_count = 0, "
+                "totp_locked_until = NULL WHERE login = ?",
+                (text,),
+            )
+            return True
+        # неудача
+        count = int(row.get("totp_failed_count") or 0) + 1
+        locked = False
+        until = None
+        if count >= 5:
+            until = (datetime.now(timezone.utc) + timedelta(minutes=15))
+            count = 0
+            locked = True
+        self.db.execute(
+            "UPDATE app_users SET totp_failed_count = ?, totp_locked_until = ? "
+            "WHERE login = ?",
+            (count, until.strftime("%Y-%m-%dT%H:%M:%S.%fZ") if until else None,
+             text),
+        )
+        if locked:
+            self.events.add("totp_locked", actor=text, target=text,
+                            details="5 неверных кодов 2FA")
+        else:
+            self.events.add("totp_failed", actor=text, target=text,
+                            details=f"неверный код 2FA, попытка {count}")
+        return False
 
     def register_logout(self, login: str, address: str = "") -> None:
         """Пишет выход в журнал событий."""
@@ -481,12 +649,12 @@ class AuthService:
         return value
 
     def _account_exists_by_user(self, cmdb_user_id: int) -> dict | None:
-        return self.db.query_one(
+        row = self.db.query_one(
             "SELECT * FROM app_users WHERE user_id = ?", (int(cmdb_user_id),)
         )
 
     def _account_exists_by_login(self, login: str) -> dict | None:
-        return self.db.query_one(
+        row = self.db.query_one(
             "SELECT * FROM app_users WHERE login = ?", (str(login),)
         )
 

@@ -383,6 +383,22 @@ TABLES: dict[str, tuple[str, dict[str, str]]] = {
             "reset_keyword_hash": "Хеш ключевого слова для сброса пароля",
             "reset_keyword_salt": "Соль хеша ключевого слова",
             "allow_admin_reset": "1 — администратор может сбросить пароль одноразово",
+            "totp_enabled": "1 — включена двухфакторная аутентификация TOTP",
+            "totp_secret": "Секрет TOTP (отдельное поле)",
+            "totp_confirmed_at": "Когда 2FA подтверждена (UTC)",
+            "totp_failed_count": "Неудачных попыток кода 2FA подряд",
+            "totp_locked_until": "Блокировка 2FA до (UTC)",
+        },
+    ),
+    "user_recovery_codes": (
+        "Одноразовые коды восстановления 2FA (хранятся хешем).",
+        {
+            "code_id": "Номер кода",
+            "login": "Логин учётной записи",
+            "code_hash": "Хеш кода восстановления",
+            "used": "1 — код уже использован",
+            "used_at": "Когда код использован (UTC)",
+            "created_at": "Когда код создан (UTC)",
         },
     ),
     "web_sessions": (
