@@ -53,3 +53,28 @@ PostgreSQL (psycopg2), Oracle (oracledb), MSSQL (pyodbc + ODBC Driver).
 1. Программа запускается и открывает базу.
 2. Веб-версия отвечает на `/health`.
 3. Импорт и печать актов работают.
+
+
+## 7. Антивирус (ClamAV)
+
+На Linux встроенного Microsoft Defender нет. Программа ищет ClamAV:
+сначала `clamdscan`, затем `clamscan` (`shutil.which` и пути `/usr/bin`,
+`/usr/local/bin`).
+
+Установка:
+
+```bash
+# Debian/Ubuntu
+apt install clamav-daemon   # демон clamd + clamdscan
+# или
+apt install clamav          # только clamscan
+```
+
+После установки перезапустите программу/веб-сервер, чтобы сканер был
+найден. Без ClamAV вложения сохраняются со статусом `pending`
+(«не проверен»): в веб-версии их могут скачать только автор и
+администратор, остальным — 403.
+
+Повторная проверка уже загруженных файлов: кнопка «Проверить снова»
+(только для администратора) или `AttachmentService.rescan()`. Ручная
+проверка через `clamscan -r` статусы в базе не меняет.
