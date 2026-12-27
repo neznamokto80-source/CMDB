@@ -57,8 +57,10 @@ class AppServices:
         table_limit: int = 500,
         config=None,
         role: str | None = None,
+        itsm_database: Database | None = None,
     ):
         self.database = database
+        self.itsm_database = itsm_database if itsm_database is not None else database
         self.user = user or "system"
         self.table_limit = int(table_limit)
         # Настройки приложения: формы берут из них префикс номера записи.
@@ -97,7 +99,7 @@ class AppServices:
         # Граф связей КЕ, иерархия подразделений и ITSM-контур.
         self.ci_relationships = CIRelationshipService(database, self.user)
         self.organization = OrganizationService(database, self.user)
-        self.itsm = ITSMService(database, self.user)
+        self.itsm = ITSMService(self.itsm_database, self.user)
         self.search = SearchService(database)
         self.audit = AuditRepository(database)
         # Последние условия фильтра: раздел + логин, общие для программы и веба.

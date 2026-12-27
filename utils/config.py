@@ -250,6 +250,20 @@ class AppConfig:
         return raw if raw.is_absolute() else data_dir() / raw
 
     @property
+    def itsm_db_path(self) -> Path:
+        """Файл базы портала ITSM (itsm.db), рядом с cmdb.db."""
+        import os
+        override = str(os.environ.get("CMDB_ITSM_DB") or "").strip()
+        if override:
+            return Path(override)
+        raw = self.value("portal", "db", None)
+        if raw:
+            path = Path(str(raw))
+            return path if path.is_absolute() else data_dir() / path
+        base = self.db_path.parent
+        return base / "itsm.db"
+
+    @property
     def log_dir(self) -> Path:
         raw = Path(str(self.value("logging", "dir", "logs")))
         base = raw if raw.is_absolute() else data_dir() / raw
