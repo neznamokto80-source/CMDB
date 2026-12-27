@@ -10,8 +10,17 @@ from PyQt5.QtWidgets import QLabel, QSizePolicy, QStatusBar
 class AppStatusBar(QStatusBar):
     """Строка состояния в стиле BO_API: слева БД, справа счётчики и автор."""
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, services=None):
         super().__init__(parent)
+        self._services = services
+        if services is None and parent is not None and hasattr(parent, "services"):
+            services = parent.services
+            self._services = services
+        self._admin = True
+        if services is not None:
+            self._admin = bool(getattr(services, "can_admin", True))
+        self._last_path = None
+        self._last_version = None
         self.setObjectName("app_status")
         self.setSizeGripEnabled(False)
         self.setFixedHeight(26)
@@ -33,10 +42,25 @@ class AppStatusBar(QStatusBar):
         self.addPermanentWidget(self.stats_label)
         self.addPermanentWidget(self.user_label)
 
-    def set_database(self, path: Path | str, version: int) -> None:
-        """Показывает путь к БД и версию схемы."""
-        self._db_text = f"БД: {path}  ·  схема v{version}"
-        self.db_label.setToolTip(str(path))
+    def set_admin(self, admin: bool) -> None:
+        """Обновляет признак администратора и перерисовывает строку."""
+        self._admin = bool(admin)
+        if self._last_path is not None:
+            self.set_database(self._last_path, self._last_version)
+
+    def set_database(self, path: Path | str, version: int,
+                     admin: bool | None = None) -> None:
+        """Показывает путь к БД и версию схемы (путь — только админу)."""
+        if admin is not None:
+            self._admin = bool(admin)
+        self._last_path = path
+        self._last_version = version
+        if self._admin:
+            self._db_text = f"БД: {path}  ·  схема v{version}"
+            self.db_label.setToolTip(str(path))
+        else:
+            self._db_text = f"схема v{version}"
+            self.db_label.setToolTip("")
         if not self._flash_timer.isActive():
             self.db_label.setText(self._db_text)
 

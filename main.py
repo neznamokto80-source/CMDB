@@ -140,6 +140,46 @@ def serve_web(args: argparse.Namespace) -> int:
     Так собранный EXE запускает веб-версию: sys.executable — это сам
     CMDB.exe, поэтому `-m uvicorn` не подходит.
     """
+    from utils.config import load_config
+    from utils.access import can_admin as _can_admin
+
+    # Запуск веб-сервера разрешён только администратору. Не-админ не
+    # получает работающий сервер и слушающий порт — проверка на уровне кода.
+    try:
+        config = load_config()
+    except Exception as exc:  # noqa: BLE001 - причина важнее типа
+        print(f"Веб-сервер не запущен: {exc}", file=sys.stderr)
+        return 2
+    role = getattr(config, "role", "admin")
+    login = ""
+    try:
+        login = str(getattr(config, "current_user", "") or "").strip()
+    except Exception:  # noqa: BLE001
+        login = ""
+    if login:
+        try:
+            from db.connection import Database
+
+            db = Database(config.db_path)
+            try:
+                row = db.query_one(
+                    "SELECT role FROM app_users WHERE login = ? AND is_active = 1",
+                    (login.lower(),),
+                )
+                if row is not None:
+                    role = str(row["role"])
+            finally:
+                db.close()
+        except Exception:  # noqa: BLE001
+            pass
+    if not _can_admin(str(role)):
+        print(
+            "Веб-сервер не запущен: запускать веб-сервер может только "
+            "администратор.",
+            file=sys.stderr,
+        )
+        return 1
+
     try:
         import uvicorn
     except ModuleNotFoundError:
@@ -151,13 +191,12 @@ def serve_web(args: argparse.Namespace) -> int:
             return 2
         import uvicorn
 
-    from utils.config import load_config
     from web.main import app as web_app
     from web.security import load_settings
 
     # Ключ и настройки читаются так же, как при `python -m uvicorn`.
     try:
-        load_settings(load_config())
+        load_settings(config)
     except Exception as exc:  # noqa: BLE001 - причина важнее типа
         print(f"Веб-сервер не запущен: {exc}", file=sys.stderr)
         return 2

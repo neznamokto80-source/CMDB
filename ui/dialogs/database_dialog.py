@@ -55,9 +55,16 @@ ENGINES = (
 class DatabaseDialog(QDialog):
     """Диалог выбора файла базы данных или параметров внешней СУБД."""
 
-    def __init__(self, config, parent=None):
+    def __init__(self, config, parent=None, services=None):
         super().__init__(parent)
         self.config = config
+        self.services = services
+        if services is None and parent is not None and hasattr(parent, "services"):
+            services = parent.services
+            self.services = services
+        self._admin = True
+        if services is not None:
+            self._admin = bool(getattr(services, "can_admin", True))
         self.changed_fields: list[str] = []
         self.setWindowTitle("Смена базы данных")
         self.resize(700, 560)
@@ -66,10 +73,10 @@ class DatabaseDialog(QDialog):
         layout.setContentsMargins(16, 16, 16, 16)
         layout.setSpacing(12)
 
-        current = QLabel(f"Текущая база: {config.db_target}")
-        current.setWordWrap(True)
-        current.setObjectName("hint")
-        layout.addWidget(current)
+        self.current_label = QLabel(f"Текущая база: {config.db_target}")
+        self.current_label.setWordWrap(True)
+        self.current_label.setObjectName("hint")
+        layout.addWidget(self.current_label)
 
         self.tabs = QTabWidget(self)
         self.tabs.addTab(self._build_sqlite_tab(), "SQLite")
@@ -93,6 +100,20 @@ class DatabaseDialog(QDialog):
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
 
+        if not self._admin:
+            if hasattr(self, "current_label"):
+                self.current_label.setVisible(False)
+            if hasattr(self, "path_edit"):
+                self.path_edit.setVisible(False)
+            if hasattr(self, "browse_button"):
+                self.browse_button.setVisible(False)
+            if hasattr(self, "open_test_button"):
+                self.open_test_button.setVisible(False)
+            if hasattr(self, "recreate_button"):
+                self.recreate_button.setVisible(False)
+            if hasattr(self, "hint"):
+                self.hint.setVisible(False)
+
         self._load_values()
         self._on_engine_changed()
         self.show_engine_warning(self.selected_engine())
@@ -114,22 +135,22 @@ class DatabaseDialog(QDialog):
         path_row = QHBoxLayout()
         self.path_edit = QLineEdit(str(self.config.db_path))
         self.path_edit.setPlaceholderText("Путь к файлу .db")
-        browse_button = QPushButton("Обзор…")
-        browse_button.setObjectName("secondary")
-        browse_button.clicked.connect(self._browse)
+        self.browse_button = QPushButton("Обзор…")
+        self.browse_button.setObjectName("secondary")
+        self.browse_button.clicked.connect(self._browse)
         path_row.addWidget(self.path_edit, 1)
-        path_row.addWidget(browse_button)
+        path_row.addWidget(self.browse_button)
         form.addRow("Файл БД", path_row)
 
         test_row = QHBoxLayout()
-        open_test_button = QPushButton("Открыть тестовую БД")
-        open_test_button.setObjectName("secondary")
-        open_test_button.clicked.connect(self._open_test)
-        recreate_button = QPushButton("Пересоздать тестовую БД")
-        recreate_button.setObjectName("secondary")
-        recreate_button.clicked.connect(self._recreate_test)
-        test_row.addWidget(open_test_button)
-        test_row.addWidget(recreate_button)
+        self.open_test_button = QPushButton("Открыть тестовую БД")
+        self.open_test_button.setObjectName("secondary")
+        self.open_test_button.clicked.connect(self._open_test)
+        self.recreate_button = QPushButton("Пересоздать тестовую БД")
+        self.recreate_button.setObjectName("secondary")
+        self.recreate_button.clicked.connect(self._recreate_test)
+        test_row.addWidget(self.open_test_button)
+        test_row.addWidget(self.recreate_button)
         test_row.addStretch(1)
         form.addRow("Тестовая БД", test_row)
         layout.addWidget(group)
