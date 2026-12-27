@@ -1270,7 +1270,6 @@ def create_app(path: str | None = None,
     try:
         from db.itsm_migration import migrate_itsm
         from db.connection import Database as _Db
-        import os
         if os.environ.get("CMDB_ITSM_DB"):
             itsm_path = Path(os.environ.get("CMDB_ITSM_DB"))
         elif path is not None or os.environ.get("CMDB_WEB_DB"):

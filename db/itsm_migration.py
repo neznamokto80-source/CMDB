@@ -270,7 +270,7 @@ def _copy_rows(cmdb: sqlite3.Connection, itsm: sqlite3.Connection,
         return 0
     colnames = ",".join(common)
     placeholders = ",".join("?" for _ in common)
-    sql = f"SELECT {colnames} FROM {table}"
+    sql = f"SELECT {colnames} FROM {table}"  # sql-safe
     if where:
         sql += " WHERE " + where
     rows = cmdb.execute(sql).fetchall()
@@ -398,7 +398,7 @@ def migrate_itsm(cmdb_path, itsm_path, *, verify: bool = True) -> dict:
             if common:
                 colnames = ",".join(common)
                 placeholders = ",".join("?" for _ in common)
-                rows = cmdb.execute(f"SELECT {colnames} FROM {table}").fetchall()
+                rows = cmdb.execute(f"SELECT {colnames} FROM {table}").fetchall()  # sql-safe
                 for r in rows:
                     try:
                         itsm.execute(

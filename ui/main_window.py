@@ -872,11 +872,6 @@ class MainWindow(QMainWindow):
     def open_web_server(self) -> None:
         """Запуск и остановка веб-версии кнопкой (только администратор)."""
         if not self.services.can_admin:
-            QMessageBox.information(
-                self, "Веб-сервер",
-                "Запускать и останавливать веб-версию может только "
-                "администратор.",
-            )
             return
         WebServerDialog(self.services, self).exec_()
         self.apply_roles()
