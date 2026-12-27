@@ -1,8 +1,11 @@
+import 'dart:convert';
+import 'package:archive/archive.dart';
 import 'dart:typed_data';
 
 import 'package:excel/excel.dart';
 
 import 'xls_biff_parser.dart';
+import 'spreadsheet_parsers.dart';
 
 
 import '../models/device.dart';
@@ -189,20 +192,48 @@ class DeviceXlsxImportService {
   }
 
   static Excel _decode(Uint8List bytes) {
-    // Detect format by content: OLE2 compound file -> legacy .xls (BIFF8).
+    // OLE2 compound file -> legacy .xls (BIFF8).
     if (bytes.length >= 4 &&
         bytes[0] == 0xD0 && bytes[1] == 0xCF && bytes[2] == 0x11 && bytes[3] == 0xE0) {
       try {
         return XlsBiffParser.parse(bytes);
       } catch (e) {
-        throw FormatException('Не удалось прочитать Excel-файл .xls: $e');
+        throw FormatException('Не удалось прочитать файл .xls: $e');
       }
     }
-    // ZIP -> .xlsx
+    // ZIP container -> xlsx / xlsb / ods
+    if (bytes.length >= 4 && bytes[0] == 0x50 && bytes[1] == 0x4B && bytes[2] == 0x03 && bytes[3] == 0x04) {
+      try {
+        final zip = ZipDecoder().decodeBytes(bytes);
+        final names = zip.files.map((f) => f.name).toList();
+        final isOds = names.contains('mimetype') &&
+            zip.files.firstWhere((f) => f.name == 'mimetype', orElse: () => throw Exception()).content != null &&
+            utf8.decode(zip.files.firstWhere((f) => f.name == 'mimetype').content as List<int>).contains('opendocument.spreadsheet');
+        final isXlsb = names.contains('xl/workbook.bin');
+        if (isOds) {
+          return OdsParser.parse(bytes);
+        }
+        if (isXlsb) {
+          return XlsbParser.parse(bytes);
+        }
+        return Excel.decodeBytes(bytes);
+      } catch (e) {
+        throw FormatException('Не удалось прочитать Excel-файл: $e');
+      }
+    }
+    // Text -> CSV
+    try {
+      // Heuristic: treat as text if no NUL bytes in first chunk.
+      final sample = bytes.length > 512 ? bytes.sublist(0, 512) : bytes;
+      if (!sample.contains(0)) {
+        return CsvTableParser.parse(bytes);
+      }
+    } catch (_) {}
+    // Fallback
     try {
       return Excel.decodeBytes(bytes);
     } catch (e) {
-      throw FormatException('Не удалось прочитать Excel-файл: $e');
+      throw FormatException('Не удалось прочитать файл: $e');
     }
   }
 

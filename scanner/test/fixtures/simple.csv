@@ -1,0 +1,4 @@
+Type;Model;SerialNumber;InventoryNumber;OS;IP;Hostname
+PC;Dell;SN-1;PC-001;Windows 10;10.0.0.1;host1
+MON;HP24;SN-2;MON-002;;;
+PC;HP;;;Linux;;host2
