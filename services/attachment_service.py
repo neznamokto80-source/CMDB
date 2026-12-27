@@ -317,6 +317,7 @@ class AttachmentService:
             " WHERE av_status = ?", (antivirus.STATUS_PENDING,),
         )
         checked = 0
+        clean = 0
         infected = 0
         for row in rows:
             path = self.folder / str(row["stored_name"])
@@ -328,13 +329,36 @@ class AttachmentService:
             checked += 1
             if result.infected:
                 infected += 1
-            self.db.execute(
-                "UPDATE attachments SET av_status = ?, av_checked_at = ?,"
-                " av_details = ? WHERE attachment_id = ?",
-                (result.status, now_utc(), result.details[:500] or None,
-                 int(row["attachment_id"])),
-            )
-        return {"checked": checked, "infected": infected}
+                self.db.execute(
+                    "DELETE FROM attachments WHERE attachment_id = ?",
+                    (int(row["attachment_id"]),),
+                )
+                try:
+                    path.unlink()
+                except OSError:
+                    logger.warning("Файл вложения %s не удалён",
+                                   row["attachment_id"])
+            else:
+                clean += 1
+                self.db.execute(
+                    "UPDATE attachments SET av_status = ?, av_checked_at = ?,"
+                    " av_details = ? WHERE attachment_id = ?",
+                    (result.status, now_utc(), result.details[:500] or None,
+                     int(row["attachment_id"])),
+                )
+        remaining_row = self.db.query_one(
+            "SELECT COUNT(*) AS c FROM attachments WHERE av_status = ?",
+            (antivirus.STATUS_PENDING,),
+        )
+        remaining_count = int(remaining_row["c"]) if remaining_row else 0
+        return {
+            "checked": checked,
+            "clean": clean,
+            "infected": infected,
+            "pending": remaining_count,
+            "remaining": remaining_count,
+            "unchecked": remaining_count,
+        }
 
     def remove(self, attachment_id: int) -> None:
         """Удаляет вложение: строку в базе и файл."""

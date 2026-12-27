@@ -94,6 +94,11 @@ class AttachmentsDialog(QDialog):
         buttons.addWidget(add_button)
         buttons.addWidget(open_button)
         buttons.addWidget(remove_button)
+        if getattr(self.services, "can_admin", lambda: False)():
+            rescan_button = QPushButton("Проверить снова")
+            rescan_button.setObjectName("secondary")
+            rescan_button.clicked.connect(self.rescan_attachments)
+            buttons.addWidget(rescan_button)
         buttons.addStretch(1)
         buttons.addWidget(close_button)
         root.addLayout(buttons)
@@ -169,6 +174,27 @@ class AttachmentsDialog(QDialog):
             QMessageBox.warning(self, "Вложение", str(exc))
             return
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
+
+    def rescan_attachments(self) -> None:
+        """Повторно проверяет вложения со статусом «не проверен»."""
+        try:
+            result = self.services.attachments.rescan()
+        except Exception as exc:  # noqa: BLE001
+            QMessageBox.warning(self, "Проверка вложений", str(exc))
+            return
+        checked = int(result.get("checked", 0) or 0)
+        clean = int(result.get("clean", 0) or 0)
+        infected = int(result.get("infected", 0) or 0)
+        pending = int(result.get("pending", result.get("remaining", 0)) or 0)
+        QMessageBox.information(
+            self,
+            "Проверка вложений",
+            f"Проверено: {checked}\n"
+            f"Чистых: {clean}\n"
+            f"Заражённых: {infected}\n"
+            f"Осталось непроверенными: {pending}",
+        )
+        self.refresh()
 
     def remove_selected(self) -> None:
         """Удаляет выбранное вложение."""

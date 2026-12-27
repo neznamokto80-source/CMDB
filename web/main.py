@@ -1156,6 +1156,18 @@ def run_daily_backup(service: BackupService) -> dict | None:
     return service.create("daily")
 
 
+def run_daily_audit_export(service) -> dict | None:
+    """Выгружает журнал, если пришло время (не чаще раза в час)."""
+    result = service.maybe_daily()
+    if isinstance(result, dict) and result.get("skipped"):
+        return None
+    return result
+
+
+# Алиасы для совместимости с тестами и вызовами.
+run_audit_export = run_daily_audit_export
+
+
 async def _daily_backup_loop(application: FastAPI) -> None:
     """Фоновая задача веб-сервера: копия раз в сутки."""
     while True:
@@ -1167,6 +1179,21 @@ async def _daily_backup_loop(application: FastAPI) -> None:
                 logger.info("Ежедневная копия создана: %s", result.get("path"))
         except Exception as exc:  # noqa: BLE001 - копия не должна ронять сервер
             logger.warning("Ежедневная копия не создана: %s", exc)
+        await asyncio.sleep(3600)
+
+
+async def _daily_audit_export_loop(application: FastAPI) -> None:
+    """Фоновая задача веб-сервера: выгрузка журнала раз в час."""
+    while True:
+        try:
+            result = await asyncio.to_thread(
+                run_daily_audit_export, application.state.audit_export
+            )
+            if result:
+                logger.info("Журнал выгружен: %s строк",
+                            result.get("exported"))
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Журнал не выгружен: %s", exc)
         await asyncio.sleep(3600)
 
 
@@ -1264,14 +1291,15 @@ def create_app(path: str | None = None,
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
-        """Фоновые задачи: ежедневная копия базы и вложений."""
-        task = None
+        """Фоновые задачи: ежедневная копия базы и выгрузка журнала."""
+        tasks = []
         if settings.backup_daily:
-            task = asyncio.create_task(_daily_backup_loop(application))
+            tasks.append(asyncio.create_task(_daily_backup_loop(application)))
+        tasks.append(asyncio.create_task(_daily_audit_export_loop(application)))
         try:
             yield
         finally:
-            if task is not None:
+            for task in tasks:
                 task.cancel()
 
     application.router.lifespan_context = lifespan
@@ -4844,6 +4872,31 @@ def create_app(path: str | None = None,
             return RedirectResponse(f"/backups?error={str(exc)}", status_code=303)
         return RedirectResponse("/backups", status_code=303)
 
+    @application.post("/attachments/rescan")
+    def attachments_rescan(request: Request):
+        account = _login_or_none(request)
+        if account is None:
+            return _login_redirect()
+        if access.denied(account, "admin"):
+            return _denied(account)
+        try:
+            application.state.attachments.rescan()
+        except Exception as exc:  # noqa: BLE001
+            return RedirectResponse(f"/server?error={str(exc)}", status_code=303)
+        referer = request.headers.get("referer") or ""
+        target = "/server"
+        if referer:
+            try:
+                from urllib.parse import urlparse
+                parsed = urlparse(referer)
+                if parsed.path:
+                    target = parsed.path
+                    if parsed.query:
+                        target = target + "?" + parsed.query
+            except Exception:  # noqa: BLE001
+                target = "/server"
+        return RedirectResponse(target, status_code=303)
+
     @application.get("/backups/{name}")
     def backups_download(request: Request, name: str):
         account = _login_or_none(request)
@@ -5891,12 +5944,19 @@ def _card_body(request: Request, account: dict, entity: str,
             "<input name='caption' placeholder='подпись' class='w-220'>"
             "<button class='btn btn-primary'>Приложить</button></form>"
         )
+    rescan = ""
+    if str(account.get("role")) == "admin":
+        rescan = (
+            "<form method='post' action='/attachments/rescan' class='actions'>"
+            "<button class='btn btn-secondary'>Проверить снова</button></form>"
+        )
     parts.append(
         "<h2>Вложения</h2>"
         + render_table(Table(["Файл", "Подпись", "Размер", "Кто",
                               "Когда", "Проверка"], attach_rows,
                              empty="Вложений нет."))
         + upload
+        + rescan
     )
     parts.append(
         "<p class='actions'>"

@@ -40,6 +40,16 @@ from utils.startup import ask_move_plaintext_password, open_log, prepare_databas
 logger = logging.getLogger(__name__)
 
 
+def _run_audit_export_timer(services) -> None:
+    """Тик таймера выгрузки журнала: ошибки не роняют программу."""
+    try:
+        result = services.audit_export.maybe_daily()
+        if isinstance(result, dict) and result.get("exported"):
+            logger.info("Журнал выгружен: %s строк", result["exported"])
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Журнал не выгружен: %s", exc)
+
+
 def run_daily_tasks(services) -> None:
     """Копия базы с вложениями и выгрузка журнала: раз в сутки.
 
@@ -496,6 +506,14 @@ def main(argv: list[str] | None = None) -> int:
         QTimer.singleShot(900, window.show_reminders)
         # Копия базы с вложениями и выгрузка журнала: раз в сутки.
         QTimer.singleShot(2500, lambda: run_daily_tasks(services))
+
+        # Фоновый таймер выгрузки журнала (не чаще security.audit_export_hours).
+        audit_timer = QTimer()
+        audit_timer.setInterval(60 * 60 * 1000)
+        audit_timer.timeout.connect(
+            lambda: _run_audit_export_timer(services)
+        )
+        audit_timer.start()
 
         exit_code = app.exec_()
         database.close()
