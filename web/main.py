@@ -1492,13 +1492,14 @@ def create_app(path: str | None = None,
     async def login(request: Request):
         """Вход: проверка пароля, блокировка перебора и серверный сеанс."""
         form = await request.form()
-        login_text = str(form.get("login") or "").strip().lower()
+        login_text = str(form.get("login") or "").replace("\x00", "").replace(" ", "").strip().lower()
         password = str(form.get("password") or "")
         next_url = str(form.get("next") or "")
+        totp_code = str(form.get("totp_code") or form.get("code") or form.get("otp") or "")
         address = _client_address(request)
         # Хеш и пауза — в отдельном потоке: вход не блокирует других.
         account = await asyncio.to_thread(
-            auth.authenticate, login_text, password, address, True
+            auth.authenticate, login_text, password, address, True, totp_code=totp_code
         )
         if account is None:
             nonce = str(getattr(request.state, "nonce", "") or "")
@@ -1650,6 +1651,71 @@ def create_app(path: str | None = None,
                 _password_body(account, error), "/password", status=400,
             )
         return RedirectResponse("/search", status_code=303)
+
+    @application.get("/security", response_class=HTMLResponse)
+    def security_form(request: Request, error: str = ""):
+        account = _login_or_none(request)
+        if account is None:
+            return _login_redirect()
+        return _page(request, account, "Моя безопасность",
+                    _security_body(account, error), "/security",
+                    "Управление двухфакторной аутентификацией.")
+
+    @application.post("/security/setup")
+    async def security_setup(request: Request):
+        account = _login_or_none(request)
+        if account is None:
+            return _login_redirect()
+        result = auth.setup_totp(str(account["login"]))
+        return _page(request, account, "Моя безопасность",
+                    _security_body(account, secret=result["secret"],
+                                   url=result["otpauth_url"]), "/security")
+
+    @application.post("/security/confirm")
+    async def security_confirm(request: Request):
+        account = _login_or_none(request)
+        if account is None:
+            return _login_redirect()
+        form = await request.form()
+        code = str(form.get("code") or "")
+        codes = auth.confirm_totp(str(account["login"]), code)
+        if codes is None:
+            return _page(request, account, "Моя безопасность",
+                        _security_body(account, error="Неверный код"),
+                        "/security", status=400)
+        account["totp_enabled"] = 1
+        return _page(request, account, "Моя безопасность",
+                    _security_body(account, codes=codes), "/security")
+
+    @application.post("/security/regenerate")
+    async def security_regenerate(request: Request):
+        account = _login_or_none(request)
+        if account is None:
+            return _login_redirect()
+        form = await request.form()
+        code = str(form.get("code") or "")
+        if not auth.verify_totp(str(account["login"]), code):
+            return _page(request, account, "Моя безопасность",
+                        _security_body(account, error="Неверный код"),
+                        "/security", status=400)
+        codes = auth.regenerate_recovery_codes(str(account["login"]))
+        return _page(request, account, "Моя безопасность",
+                    _security_body(account, codes=codes), "/security")
+
+    @application.post("/security/disable")
+    async def security_disable(request: Request):
+        account = _login_or_none(request)
+        if account is None:
+            return _login_redirect()
+        form = await request.form()
+        code = str(form.get("code") or "")
+        if not auth.verify_totp(str(account["login"]), code):
+            return _page(request, account, "Моя безопасность",
+                        _security_body(account, error="Неверный код"),
+                        "/security", status=400)
+        auth.disable_totp(str(account["login"]), actor=str(account["login"]))
+        account["totp_enabled"] = 0
+        return RedirectResponse("/security", status_code=303)
 
     @application.get("/help", response_class=HTMLResponse)
     def help_page(request: Request):
@@ -4625,12 +4691,17 @@ def create_app(path: str | None = None,
                 "останутся.'><button class='btn btn-danger'>Удалить"
                 "</button></form>"
             )
+            reset_2fa_form = (
+                f"<form method='post' action='/accounts/{item['id']}/reset-2fa' "
+                "data-confirm='Сбросить двухфакторную аутентификацию?'>"
+                "<button class='btn btn-ghost'>Сбросить 2FA</button></form>"
+            )
             actions = (
                 "<div class='row-actions'>"
                 f"<a class='btn btn-ghost' href='/accounts?edit={item['id']}'>"
                 "Изменить</a>"
                 f"<a class='btn btn-ghost' href='/accounts?password={item['id']}'>"
-                "Пароль</a>" + lock_form + delete_form + "</div>"
+                "Пароль</a>" + lock_form + reset_2fa_form + delete_form + "</div>"
             )
             rows.append([
                 esc(item["login"]),
@@ -4790,6 +4861,19 @@ def create_app(path: str | None = None,
         try:
             auth.reset_password(int(account_id), text,
                                 actor=str(account["login"]))
+        except CmdbError as exc:
+            return RedirectResponse(f"/accounts?error={str(exc)}", status_code=303)
+        return RedirectResponse("/accounts", status_code=303)
+
+    @application.post("/accounts/{account_id}/reset-2fa")
+    def account_reset_2fa(request: Request, account_id: int):
+        account = _login_or_none(request)
+        if account is None:
+            return _login_redirect()
+        if access.denied(account, "admin"):
+            return _denied(account)
+        try:
+            auth.reset_totp(int(account_id), actor=str(account["login"]))
         except CmdbError as exc:
             return RedirectResponse(f"/accounts?error={str(exc)}", status_code=303)
         return RedirectResponse("/accounts", status_code=303)
@@ -5361,6 +5445,65 @@ def _password_body(account: dict, error: str = "") -> str:
           "<div class='actions'><button class='btn btn-secondary'>"
           "Сохранить ключевое слово</button></div></form></div>"
     )
+
+
+
+def _security_body(account: dict, error: str = "", secret: str | None = None,
+                   url: str | None = None, codes: list[str] | None = None) -> str:
+    """Страница «Моя безопасность»: включение и управление 2FA."""
+    from services import totp
+    from utils.qr import qr_data_uri
+
+    login = str(account.get("login") or "")
+    enabled = bool(int(account.get("totp_enabled") or 0))
+    confirmed = str(account.get("totp_confirmed_at") or "")
+    parts = [error_block(error)]
+    if codes:
+        parts.append(
+            "<div class='card'><div class='title'>Коды восстановления</div>"
+            "<p class='muted'>Сохраните их сейчас: повторно они не показываются.</p>"
+            "<pre style='white-space:pre-wrap'>" + esc("\n".join(codes)) + "</pre>"
+            "<div class='actions'><button class='btn btn-secondary' "
+            "onclick=\"navigator.clipboard.writeText('" + esc("\n".join(codes)) + "')\">"
+            "Скопировать</button></div></div>"
+        )
+    if secret:
+        qr = qr_data_uri(url or totp.otpauth_url(secret, login))
+        img = (f"<img src='{qr}' alt='QR' style='max-width:220px'>" if qr
+               else "<p class='muted'>QR недоступен: установите segno.</p>")
+        parts.append(
+            "<div class='card'><div class='title'>QR-код</div>"
+            + img +
+            "<p class='muted'>Отсканируйте код приложением-аутентификатором.</p>"
+            f"<p><b>Секрет:</b> {esc(secret)}</p>"
+            "<form method='post' action='/security/confirm'><div class='grid'>"
+            "<div><label>Код из приложения</label>"
+            "<input name='code' autocomplete='one-time-code'></div></div>"
+            "<div class='actions'><button class='btn btn-primary'>Подтвердить</button>"
+            "</div></form></div>"
+        )
+    if enabled:
+        parts.append(
+            "<div class='card'><div class='title'>2FA включена</div>"
+            f"<p class='muted'>Подтверждена: {esc(confirmed or '—')}</p>"
+            "<form method='post' action='/security/regenerate'><div class='grid'>"
+            "<div><label>Код 2FA</label><input name='code'></div></div>"
+            "<div class='actions'><button class='btn btn-secondary'>Перевыпустить коды</button>"
+            "</div></form>"
+            "<form method='post' action='/security/disable'><div class='grid'>"
+            "<div><label>Код 2FA</label><input name='code'></div></div>"
+            "<div class='actions'><button class='btn btn-danger'>Выключить 2FA</button>"
+            "</div></form></div>"
+        )
+    else:
+        parts.append(
+            "<div class='card'><div class='title'>Двухфакторная аутентификация</div>"
+            "<p class='muted'>2FA выключена. Включите, чтобы защитить вход.</p>"
+            "<form method='post' action='/security/setup'>"
+            "<div class='actions'><button class='btn btn-primary'>Включить</button>"
+            "</div></form></div>"
+        )
+    return "".join(parts)
 
 
 def _search(database, account: dict, text: str) -> list[dict]:

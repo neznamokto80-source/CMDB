@@ -882,6 +882,7 @@ LAST_SECTIONS: tuple[tuple[str, str, bool], ...] = (
     ("/reminders", "Напоминания", False),
     ("/itsm/groups", "Рабочие группы и SLA", True),
     ("/settings", "Настройки", True),
+    ("/security", "Моя безопасность", False),
     ("/accounts", "Учётные записи", True),
     ("/server", "Веб-сервер", True),
 )
