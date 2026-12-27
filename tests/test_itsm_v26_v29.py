@@ -175,7 +175,7 @@ def test_sla_rules_have_descriptions(services):
     assert all(str(item.get("description") or "").strip() for item in rules)
     services.itsm.save_sla_rule("incident", "medium", 480, 1440, True,
                                 description="Новое описание")
-    saved = services.database.query_one(
+    saved = services.itsm.db.query_one(
         "SELECT description FROM sla_rules"
         " WHERE ticket_type = 'incident' AND priority = 'medium'"
     )
@@ -198,7 +198,7 @@ def test_sla_pause_and_resume(services):
     past = (datetime.now(timezone.utc) - timedelta(hours=2)).strftime(
         "%Y-%m-%dT%H:%M:%SZ"
     )
-    services.database.execute(
+    services.itsm.db.execute(
         "UPDATE tickets_data SET sla_paused_at = ?"
         " WHERE ticket_number = ? AND valid_to IS NULL",
         (past, number),
