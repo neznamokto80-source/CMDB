@@ -1,8 +1,6 @@
 import 'package:flutter/material.dart';
 import 'screens/scanner_screen.dart';
-import 'screens/day_list_screen.dart';
-import 'screens/summary_screen.dart';
-import 'screens/about_screen.dart';
+import 'screens/tech_screen.dart';
 
 void main() {
   runApp(const CmdbScannerApp());
@@ -20,6 +18,11 @@ class CmdbScannerApp extends StatelessWidget {
         colorScheme: ColorScheme.fromSeed(seedColor: Colors.blue),
         useMaterial3: true,
       ),
+      darkTheme: ThemeData(
+        colorScheme: ColorScheme.fromSeed(seedColor: Colors.blue, brightness: Brightness.dark),
+        useMaterial3: true,
+      ),
+      themeMode: ThemeMode.system,
       home: const HomeShell(),
     );
   }
@@ -37,9 +40,7 @@ class _HomeShellState extends State<HomeShell> {
 
   final _screens = const [
     ScannerScreen(),
-    DayListScreen(),
-    SummaryScreen(),
-    AboutScreen(),
+    TechScreen(),
   ];
 
   @override
@@ -51,9 +52,7 @@ class _HomeShellState extends State<HomeShell> {
         onDestinationSelected: (i) => setState(() => _index = i),
         destinations: const [
           NavigationDestination(icon: Icon(Icons.qr_code_scanner), label: 'Сканер'),
-          NavigationDestination(icon: Icon(Icons.list), label: 'Список'),
-          NavigationDestination(icon: Icon(Icons.summarize), label: 'Итог'),
-          NavigationDestination(icon: Icon(Icons.info_outline), label: 'О программе'),
+          NavigationDestination(icon: Icon(Icons.devices), label: 'Техника'),
         ],
       ),
     );

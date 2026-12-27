@@ -8,6 +8,9 @@ import '../models/cmdb_exchange.dart';
 import '../services/model_autofill.dart';
 import '../utils/code_parser.dart';
 import '../utils/validators.dart';
+import 'day_list_screen.dart';
+import 'summary_screen.dart';
+import 'about_screen.dart';
 
 class ScannerScreen extends StatefulWidget {
   const ScannerScreen({super.key});
@@ -109,6 +112,18 @@ class _ScannerScreenState extends State<ScannerScreen> {
               await _controller.toggleTorch();
               setState(() => _torchOn = !_torchOn);
             },
+          ),
+          PopupMenuButton<String>(
+            onSelected: (v) {
+              if (v == 'list') Navigator.push(context, MaterialPageRoute(builder: (_) => const DayListScreen()));
+              if (v == 'summary') Navigator.push(context, MaterialPageRoute(builder: (_) => const SummaryScreen()));
+              if (v == 'about') Navigator.push(context, MaterialPageRoute(builder: (_) => const AboutScreen()));
+            },
+            itemBuilder: (ctx) => const [
+              PopupMenuItem(value: 'list', child: Text('Список за день')),
+              PopupMenuItem(value: 'summary', child: Text('Итог')),
+              PopupMenuItem(value: 'about', child: Text('О программе')),
+            ],
           ),
         ],
       ),
@@ -229,7 +244,6 @@ class _ReviewEntryDialogState extends State<_ReviewEntryDialog> {
     _model = TextEditingController(text: (cmdb?.model != null && cmdb!.model!.trim().isNotEmpty) ? cmdb.model! : widget.parsed.model);
     _prefix = widget.parsed.suggestedPrefix;
     if (_prefix == null && cmdb != null) {
-      // try detect from inventory
       final inv = cmdb.inventoryNo ?? '';
       if (inv.contains('-')) {
         final p = inv.split('-').first;
@@ -279,7 +293,6 @@ class _ReviewEntryDialogState extends State<_ReviewEntryDialog> {
       return;
     }
     final cmdb = _cmdb;
-    // autofill from model
     String cpu = cmdb?.cpu ?? '';
     int? diskGb = cmdb?.diskGb;
     String manufactureDate = cmdb?.manufactureDate ?? '';

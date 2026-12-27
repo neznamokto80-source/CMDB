@@ -1,6 +1,7 @@
 import 'package:csv/csv.dart';
 import 'package:excel/excel.dart';
 import '../models/entry.dart';
+import '../models/device.dart';
 
 class ExportService {
   static const List<String> headers = [
@@ -54,6 +55,48 @@ class ExportService {
     }
     sheet.appendRow(headers.map((h) => TextCellValue(h)).toList());
     for (final row in toRows(entries)) {
+      sheet.appendRow(row.map((v) => TextCellValue(v.toString())).toList());
+    }
+    final bytes = excel.save();
+    if (bytes == null) {
+      throw Exception('Failed to generate XLSX');
+    }
+    return bytes;
+  }
+
+  // --- devices ---
+
+  static List<List<dynamic>> deviceToRows(List<Device> devices) {
+    return devices
+        .map((d) => [
+              formatDate(d.createdAt),
+              formatTime(d.createdAt),
+              d.serialNumber,
+              d.serialNumber,
+              d.inventoryNumber,
+              d.responsible,
+              d.room,
+              d.os,
+              d.ip,
+              d.hostname,
+            ])
+        .toList();
+  }
+
+  static String generateCsvDevices(List<Device> devices) {
+    final rows = <List<dynamic>>[headers, ...deviceToRows(devices)];
+    final csvText = csv.encode(rows);
+    return '\ufeff$csvText';
+  }
+
+  static List<int> generateXlsxDevices(List<Device> devices) {
+    final excel = Excel.createExcel();
+    final sheet = excel['CMDB'];
+    if (excel.sheets.containsKey('Sheet1')) {
+      excel.delete('Sheet1');
+    }
+    sheet.appendRow(headers.map((h) => TextCellValue(h)).toList());
+    for (final row in deviceToRows(devices)) {
       sheet.appendRow(row.map((v) => TextCellValue(v.toString())).toList());
     }
     final bytes = excel.save();

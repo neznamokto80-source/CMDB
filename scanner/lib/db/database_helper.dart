@@ -1,6 +1,7 @@
 import 'package:path/path.dart';
 import 'package:sqflite/sqflite.dart';
 import '../models/entry.dart';
+import '../models/device.dart';
 import '../models/cmdb_exchange.dart';
 
 class DatabaseHelper {
@@ -20,7 +21,7 @@ class DatabaseHelper {
     final path = join(dbPath, filePath);
     return await openDatabase(
       path,
-      version: 5,
+      version: 6,
       onCreate: _createDB,
       onUpgrade: _upgradeDB,
     );
@@ -56,6 +57,31 @@ class DatabaseHelper {
       )
     ''');
     await _createCmdbTables(db);
+    await _createDeviceTable(db);
+  }
+
+  Future<void> _createDeviceTable(Database db) async {
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS devices (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        type TEXT NOT NULL DEFAULT 'PC',
+        model TEXT NOT NULL DEFAULT '',
+        serial_number TEXT NOT NULL DEFAULT '',
+        inventory_number TEXT NOT NULL DEFAULT '',
+        responsible TEXT NOT NULL DEFAULT '',
+        room TEXT NOT NULL DEFAULT '',
+        os TEXT NOT NULL DEFAULT '',
+        ip TEXT NOT NULL DEFAULT '',
+        hostname TEXT NOT NULL DEFAULT '',
+        mac TEXT NOT NULL DEFAULT '',
+        manufacture_date TEXT NOT NULL DEFAULT '',
+        comment TEXT NOT NULL DEFAULT '',
+        cmdb_device_id TEXT,
+        valid_from TEXT,
+        exported INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL
+      )
+    ''');
   }
 
   Future<void> _createCmdbTables(Database db) async {
@@ -154,7 +180,12 @@ class DatabaseHelper {
       }
       await _createCmdbTables(db);
     }
+    if (oldVersion < 6) {
+      await _createDeviceTable(db);
+    }
   }
+
+  // --- entries ---
 
   Future<int> insertEntry(Entry entry) async {
     final db = await database;
@@ -193,6 +224,95 @@ class DatabaseHelper {
     final db = await database;
     final maps = await db.rawQuery(
       'SELECT DISTINCT $column FROM entries WHERE $column IS NOT NULL AND $column != "" ORDER BY $column',
+    );
+    return maps.map((m) => m[column] as String).toList();
+  }
+
+  // --- devices (mini-CMDB) ---
+
+  Future<int> insertDevice(Device device) async {
+    final db = await database;
+    return await db.insert('devices', device.toMap()..remove('id'));
+  }
+
+  Future<int> updateDevice(Device device) async {
+    final db = await database;
+    return await db.update(
+      'devices',
+      device.toMap()..remove('id'),
+      where: 'id = ?',
+      whereArgs: [device.id],
+    );
+  }
+
+  Future<int> deleteDevice(int id) async {
+    final db = await database;
+    return await db.delete('devices', where: 'id = ?', whereArgs: [id]);
+  }
+
+  Future<Device?> getDevice(int id) async {
+    final db = await database;
+    final maps = await db.query('devices', where: 'id = ?', whereArgs: [id]);
+    if (maps.isEmpty) return null;
+    return Device.fromMap(maps.first);
+  }
+
+  Future<List<Device>> getDevices({String query = '', String type = ''}) async {
+    final db = await database;
+    final maps = await db.query('devices', orderBy: 'created_at DESC');
+    var list = maps.map(Device.fromMap).toList();
+    if (type.isNotEmpty && type != 'ALL') {
+      list = list.where((d) => d.type == type).toList();
+    }
+    final q = query.trim().toLowerCase();
+    if (q.isNotEmpty) {
+      list = list.where((d) {
+        return d.inventoryNumber.toLowerCase().contains(q) ||
+            d.serialNumber.toLowerCase().contains(q) ||
+            d.model.toLowerCase().contains(q) ||
+            d.responsible.toLowerCase().contains(q) ||
+            d.room.toLowerCase().contains(q) ||
+            d.hostname.toLowerCase().contains(q) ||
+            d.ip.toLowerCase().contains(q);
+      }).toList();
+    }
+    return list;
+  }
+
+  Future<Device?> findDeviceBySerialOrInventory(String query) async {
+    final db = await database;
+    final q = query.trim().toLowerCase();
+    if (q.isEmpty) return null;
+    final maps = await db.query('devices');
+    for (final m in maps) {
+      final d = Device.fromMap(m);
+      if (d.serialNumber.toLowerCase() == q || d.inventoryNumber.toLowerCase() == q) {
+        return d;
+      }
+    }
+    return null;
+  }
+
+  Future<Device?> findDeviceBySerialOrInventoryOrMac(String query) async {
+    final db = await database;
+    final q = query.trim().toLowerCase();
+    if (q.isEmpty) return null;
+    final maps = await db.query('devices');
+    for (final m in maps) {
+      final d = Device.fromMap(m);
+      if (d.serialNumber.toLowerCase() == q ||
+          d.inventoryNumber.toLowerCase() == q ||
+          d.mac.toLowerCase() == q) {
+        return d;
+      }
+    }
+    return null;
+  }
+
+  Future<List<String>> distinctDeviceValues(String column) async {
+    final db = await database;
+    final maps = await db.rawQuery(
+      'SELECT DISTINCT $column FROM devices WHERE $column IS NOT NULL AND $column != "" ORDER BY $column',
     );
     return maps.map((m) => m[column] as String).toList();
   }
@@ -378,6 +498,12 @@ class DatabaseHelper {
     if (ids.isEmpty) return;
     final db = await database;
     await db.update('entries', {'exported': 1}, where: 'id IN (${ids.map((_) => '?').join(',')})', whereArgs: ids);
+  }
+
+  Future<void> markDevicesExported(List<int> ids) async {
+    if (ids.isEmpty) return;
+    final db = await database;
+    await db.update('devices', {'exported': 1}, where: 'id IN (${ids.map((_) => '?').join(',')})', whereArgs: ids);
   }
 
   Future<void> close() async {
