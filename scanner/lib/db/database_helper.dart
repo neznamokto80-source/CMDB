@@ -387,7 +387,7 @@ class DatabaseHelper {
     final db = await database;
     final maps = await db.query('cmdb_devices');
     return maps.map((m) => CmdbDevice(
-      id: m['id'] as String,
+      id: m['id']?.toString() ?? '',
       entity: (m['entity'] as String?) ?? '',
       deviceType: (m['device_type'] as String?) ?? '',
       validFrom: m['valid_from'] as String?,
@@ -423,7 +423,7 @@ class DatabaseHelper {
       final mac = (m['mac'] as String?)?.toLowerCase() ?? '';
       if (serial == q || inv == q || name == q || mac == q) {
         return CmdbDevice(
-          id: m['id'] as String,
+          id: m['id']?.toString() ?? '',
           entity: (m['entity'] as String?) ?? '',
           deviceType: (m['device_type'] as String?) ?? '',
           validFrom: m['valid_from'] as String?,
@@ -462,7 +462,7 @@ class DatabaseHelper {
     if (maps.isEmpty) return null;
     final m = maps.first;
     return CmdbModel(
-      id: m['id'] as String,
+      id: m['id']?.toString() ?? '',
       model: m['model'] as String,
       deviceType: (m['device_type'] as String?) ?? '',
       diagonal: m['diagonal'] as String?,

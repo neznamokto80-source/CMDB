@@ -90,11 +90,21 @@ class _TechScreenState extends State<TechScreen> {
   }
 
   Future<void> _importCmdb() async {
-    final files = await FilePicker.pickFiles(type: FileType.custom, allowedExtensions: ['json']);
-    if (files.isEmpty || files.first.path == null) return;
-    final file = File(files.first.path!);
+    final files = await FilePicker.pickFiles(type: FileType.any);
+    if (files.isEmpty) return;
+    final pf = files.first;
+    String text;
     try {
-      final text = await file.readAsString();
+      final bytes = await pf.readAsBytes();
+      text = utf8.decode(bytes);
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Не удалось прочитать файл: $e')),
+      );
+      return;
+    }
+    try {
       final parsed = CmdbExchangeFile.parse(text);
       await DatabaseHelper.instance.replaceCmdbBase(parsed.dictionaries, parsed.devices);
       final existing = await DatabaseHelper.instance.getDevices();
