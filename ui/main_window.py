@@ -500,10 +500,11 @@ class MainWindow(QMainWindow):
         help_menu.addAction(log_action)
 
     def _build_status_bar(self) -> None:
-        self.status = AppStatusBar(self)
+        self.status = AppStatusBar(self, services=self.services)
         self.setStatusBar(self.status)
         self.status.set_database(
-            self.services.database.path, self.services.database.schema_version()
+            self.services.database.path, self.services.database.schema_version(),
+            self.services.can_admin,
         )
         self.status.set_user(self.services.user)
         # Кнопка веб-версии в правом верхнем углу: только у администратора.
@@ -866,6 +867,7 @@ class MainWindow(QMainWindow):
         AccessDialog(self.services, self).exec_()
         self.status.set_user(self.services.user)
         self._update_topbar_user()
+        self.apply_roles()
 
     def open_web_server(self) -> None:
         """Запуск и остановка веб-версии кнопкой (только администратор)."""
@@ -883,6 +885,13 @@ class MainWindow(QMainWindow):
         """Скрывает действия, недоступные текущей роли."""
         editable = bool(getattr(self.services, "can_edit", True))
         admin = bool(getattr(self.services, "can_admin", True))
+        if hasattr(self, "web_action"):
+            self.web_action.setVisible(admin)
+        if hasattr(self, "web_button"):
+            self.web_button.setVisible(admin)
+        settings_role = getattr(self.settings_tab, "apply_role", None)
+        if callable(settings_role):
+            settings_role()
         for tab in self.entity_tabs:
             apply = getattr(tab, "apply_role", None)
             if callable(apply):
@@ -1075,7 +1084,7 @@ class MainWindow(QMainWindow):
 
     def show_help(self) -> None:
         """Справка: руководство и сведения о разработчике (F1)."""
-        HelpDialog(self).exec_()
+        HelpDialog(self, self.services).exec_()
 
     def open_databases_doc(self) -> None:
         """Открывает docs/DATABASES.md: PostgreSQL, миграции, перенос."""

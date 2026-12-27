@@ -65,8 +65,19 @@ from utils.help_text import (
 class HelpDialog(QDialog):
     """Справка: руководство и сведения о разработчике."""
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, services=None, can_admin=None):
+        if not isinstance(parent, QWidget) and hasattr(parent, "can_admin"):
+            services = parent
+            parent = None
         super().__init__(parent)
+        if services is None and parent is not None and hasattr(parent, "services"):
+            services = parent.services
+        if can_admin is None:
+            if services is not None:
+                can_admin = bool(getattr(services, "can_admin", True))
+            else:
+                can_admin = True
+        self._can_admin = bool(can_admin)
         self.setWindowTitle(f"Справка — {APP_NAME}")
         self.resize(920, 680)
         self.setMinimumSize(720, 520)
@@ -79,7 +90,8 @@ class HelpDialog(QDialog):
         self.contacts_label: QLabel | None = None
         self.tabs = ProjectTabWidget(self)
         self.tabs.addTab(self._build_guide(), "Локальная версия")
-        self.tabs.addTab(self._build_web(), "Веб версия")
+        if self._can_admin:
+            self.tabs.addTab(self._build_web(), "Веб версия")
         self.tabs.addTab(self._build_portal(), "Портал заявителя")
         self.tabs.addTab(self._build_developer(), "Разработчик")
         layout.addWidget(self.tabs, 1)

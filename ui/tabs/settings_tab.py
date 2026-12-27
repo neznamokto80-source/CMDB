@@ -81,7 +81,8 @@ class SettingsTab(QWidget):
         intro.setWordWrap(True)
         root.addWidget(intro)
 
-        root.addWidget(self._build_database_group())
+        self.database_group = self._build_database_group()
+        root.addWidget(self.database_group)
         root.addWidget(self._build_numbering_group())
         root.addWidget(self._build_access_group())
         root.addWidget(self._build_backup_group())
@@ -248,11 +249,11 @@ class SettingsTab(QWidget):
         self.portal_settings_btn = make_button("Настройки портала…", "primary", parent=group)
         self.portal_settings_btn.clicked.connect(self._open_portal_settings)
         row.addWidget(self.portal_settings_btn)
-        note = QLabel("Портал работает в веб-версии. После смены галочки "
+        self.portal_note = QLabel("Портал работает в веб-версии. После смены галочки "
                "перезапустите веб-службу. Настройки портала — отдельное окно.")
-        note.setObjectName("hint")
-        note.setWordWrap(True)
-        row.addWidget(note, 1)
+        self.portal_note.setObjectName("hint")
+        self.portal_note.setWordWrap(True)
+        row.addWidget(self.portal_note, 1)
         outer.addLayout(row)
         return group
 
@@ -343,6 +344,20 @@ class SettingsTab(QWidget):
     # ------------------------------------------------------------------ #
     #  Данные
     # ------------------------------------------------------------------ #
+    def apply_role(self) -> None:
+        """Скрывает путь к БД и подсказки о службе у не-администратора."""
+        admin = bool(getattr(self.services, "can_admin", True))
+        if hasattr(self, "database_group"):
+            self.database_group.setVisible(admin)
+        if hasattr(self, "database_hint"):
+            self.database_hint.setVisible(admin)
+        if hasattr(self, "path_edit"):
+            self.path_edit.setVisible(admin)
+        if hasattr(self, "network_hint"):
+            self.network_hint.setVisible(admin)
+        if hasattr(self, "portal_note"):
+            self.portal_note.setVisible(admin)
+
     def refresh(self) -> None:
         """Показывает сохранённые значения."""
         self.path_edit.setText(str(self.config.db_path))
