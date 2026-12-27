@@ -413,6 +413,25 @@ class AuthService:
                         details="2FA выключена")
         self.revoke_sessions(text)
 
+    def regenerate_recovery_codes(self, login: str) -> list[str] | None:
+        text = normalize_login(login)
+        if not self.totp_enabled(text):
+            return None
+        import secrets as _s
+
+        codes = [_s.token_hex(4).upper() for _ in range(8)]
+        self.db.execute("DELETE FROM user_recovery_codes WHERE login = ?", (text,))
+        for code_value in codes:
+            digest = hashlib.sha256(code_value.encode("utf-8")).hexdigest()
+            self.db.execute(
+                "INSERT INTO user_recovery_codes(login, code_hash, created_at) "
+                "VALUES (?,?,?)",
+                (text, digest, now_utc()),
+            )
+        self.events.add("totp_recovery_regenerated", actor=text, target=text,
+                        details="коды восстановления перевыпущены")
+        return codes
+
     def reset_totp(self, user_id: int, actor: str = "") -> None:
         """Сброс 2FA администратором."""
         row = self.get(int(user_id))
