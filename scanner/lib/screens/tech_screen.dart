@@ -138,18 +138,26 @@ class _TechScreenState extends State<TechScreen> {
   }
 
   Future<void> _importXlsx() async {
-    late List<PlatformFile> picked;
+    List<PlatformFile> picked;
     try {
-      picked = await FilePicker.pickFiles(
-        type: FileType.custom,
-        allowedExtensions: const ['xlsx'],
-      );
-    } catch (_) {
       picked = await FilePicker.pickFiles(type: FileType.any);
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Не удалось открыть выбор файла: $e')),
+      );
+      return;
     }
     if (picked.isEmpty) return;
     final pf = picked.first;
     final name = pf.name.toLowerCase();
+    if (name.endsWith('.xls') || name.endsWith('.xlsb') || name.endsWith('.xlsm')) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Формат .xls не поддерживается. Откройте файл в Excel и сохраните как .xlsx, затем повторите.')),
+      );
+      return;
+    }
     if (!name.endsWith('.xlsx')) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
@@ -167,9 +175,18 @@ class _TechScreenState extends State<TechScreen> {
       );
       return;
     }
-    XlsxImportData data;
+
+    if (bytes.length < 4 || bytes[0] != 0x50 || bytes[1] != 0x4B) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Это не файл .xlsx (старый формат .xls или другой файл). Откройте его в Excel и сохраните как .xlsx.')),
+      );
+      return;
+    }
+
+    XlsxHeaderInfo info;
     try {
-      data = DeviceXlsxImportService.parseBytes(bytes);
+      info = DeviceXlsxImportService.inspect(bytes);
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
@@ -177,6 +194,25 @@ class _TechScreenState extends State<TechScreen> {
       );
       return;
     }
+
+    XlsxImportData data;
+    try {
+      data = DeviceXlsxImportService.parseBytes(bytes);
+    } catch (e) {
+      if (!mounted) return;
+      final mapping = await _showXlsxColumnMapping(info.headers, info.autoMapping);
+      if (mapping == null || !mounted) return;
+      try {
+        data = DeviceXlsxImportService.parseBytes(bytes, columnMap: mapping);
+      } catch (e2) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Ошибка разбора Excel: $e2')),
+        );
+        return;
+      }
+    }
+    if (!mounted) return;
 
     final existing = await DatabaseHelper.instance.getDevices();
     int added = 0;
@@ -245,6 +281,82 @@ class _TechScreenState extends State<TechScreen> {
         SnackBar(content: Text('Не удалось загрузить из Excel: $e')),
       );
     }
+  }
+
+  Future<Map<String, int>?> _showXlsxColumnMapping(
+    List<String> headers,
+    Map<String, int> autoMapping,
+  ) async {
+    final selected = <String, int?>{};
+    for (final f in DeviceXlsxImportService.fields) {
+      selected[f] = autoMapping[f];
+    }
+    return showDialog<Map<String, int>>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setState) => AlertDialog(
+          title: const Text('Сопоставление колонок Excel'),
+          content: SizedBox(
+            width: double.maxFinite,
+            child: SingleChildScrollView(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Text('Заголовки файла:'),
+                  const SizedBox(height: 4),
+                  for (int i = 0; i < headers.length; i++)
+                    Text('${i + 1}. ${headers[i].isEmpty ? '(пусто)' : headers[i]}'),
+                  const Divider(),
+                  for (final f in DeviceXlsxImportService.fields)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 8),
+                      child: DropdownButtonFormField<int?>(
+                        value: selected[f],
+                        decoration: InputDecoration(
+                          labelText: DeviceXlsxImportService.fieldLabels[f],
+                          border: const OutlineInputBorder(),
+                        ),
+                        items: [
+                          const DropdownMenuItem<int?>(value: null, child: Text('— не использовать —')),
+                          for (int i = 0; i < headers.length; i++)
+                            DropdownMenuItem<int?>(
+                              value: i,
+                              child: Text('${i + 1}. ${headers[i].isEmpty ? '(пусто)' : headers[i]}'),
+                            ),
+                        ],
+                        onChanged: (v) => setState(() => selected[f] = v),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Отмена'),
+            ),
+            FilledButton(
+              onPressed: () {
+                if (selected['serialNumber'] == null && selected['inventoryNumber'] == null) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(content: Text('Выберите колонку серийного или инвентарного номера')),
+                  );
+                  return;
+                }
+                final map = <String, int>{};
+                selected.forEach((k, v) {
+                  if (v != null) map[k] = v;
+                });
+                Navigator.pop(ctx, map);
+              },
+              child: const Text('Загрузить'),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 
   Future<void> _exportCmdb() async {

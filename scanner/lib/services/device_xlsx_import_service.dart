@@ -10,100 +10,110 @@ class XlsxImportData {
   final List<Device> devices;
   final int skippedRows;
   final List<String> headers;
+  final int headerRowIndex;
 
   const XlsxImportData({
     required this.devices,
     required this.skippedRows,
     required this.headers,
+    this.headerRowIndex = 0,
+  });
+}
+
+class XlsxHeaderInfo {
+  final List<String> headers;
+  final Map<String, int> autoMapping;
+  final int headerRowIndex;
+
+  const XlsxHeaderInfo({
+    required this.headers,
+    required this.autoMapping,
+    required this.headerRowIndex,
   });
 }
 
 class DeviceXlsxImportService {
-  static const Map<String, List<String>> _synonyms = {
-    'type': ['тип', 'type', 'вид', 'видтехники', 'equipmenttype', 'категория'],
-    'model': ['модель', 'model'],
-    'serialNumber': ['серийныйномер', 'серийный', 'serial', 'serialnumber', 'sn', 's/n', 'серийник'],
-    'inventoryNumber': ['инвентарныйномер', 'инвентарный', 'inventory', 'inventorynumber', 'инвномер', 'инв'],
-    'responsible': ['ответственный', 'фио', 'owner', 'user', 'сотрудник', 'пользователь'],
-    'room': ['кабинет', 'комната', 'room', 'cabinet', 'помещение'],
-    'os': ['ос', 'операционнаясистема', 'os', 'operatingsystem'],
-    'ip': ['ip', 'ipадрес', 'ipaddress'],
-    'hostname': ['имяхоста', 'hostname', 'host', 'имякомпьютера', 'имяпк'],
-    'comment': ['примечание', 'комментарий', 'comment', 'note', 'заметка'],
-    'mac': ['mac', 'macадрес'],
-    'manufactureDate': ['датапроизводства', 'manufacturedate'],
+  static const List<String> fields = <String>[
+    'type',
+    'model',
+    'serialNumber',
+    'inventoryNumber',
+    'responsible',
+    'room',
+    'os',
+    'ip',
+    'hostname',
+    'mac',
+    'manufactureDate',
+    'comment',
+  ];
+
+  static const Map<String, String> fieldLabels = <String, String>{
+    'type': 'Тип',
+    'model': 'Модель',
+    'serialNumber': 'Серийный номер',
+    'inventoryNumber': 'Инвентарный номер',
+    'responsible': 'Ответственный',
+    'room': 'Кабинет/комната',
+    'os': 'ОС',
+    'ip': 'IP',
+    'hostname': 'Имя хоста',
+    'mac': 'MAC',
+    'manufactureDate': 'Дата производства',
+    'comment': 'Примечание',
   };
 
-  static XlsxImportData parseBytes(Uint8List bytes) {
-    Excel excel;
-    try {
-      excel = Excel.decodeBytes(bytes);
-    } catch (e) {
-      throw FormatException('Не удалось прочитать Excel-файл: $e');
-    }
+  static const Map<String, List<String>> _synonyms = {
+    'type': ['тип', 'type', 'вид', 'видтехники', 'equipmenttype', 'категория', 'typeequipment'],
+    'model': ['модель', 'model', 'мод'],
+    'serialNumber': ['серийныйномер', 'серийный', 'serial', 'serialnumber', 'sn', 'серийник', 'serialno', 'серийныйномер'],
+    'inventoryNumber': ['инвентарныйномер', 'инвентарный', 'inventory', 'inventorynumber', 'инвномер', 'инв', 'инвентарныйномер'],
+    'responsible': ['ответственный', 'фио', 'owner', 'user', 'сотрудник', 'пользователь', 'responsible', 'материальноответственный'],
+    'room': ['кабинет', 'комната', 'room', 'cabinet', 'помещение', 'каб'],
+    'os': ['ос', 'операционнаясистема', 'os', 'operatingsystem', 'операционка'],
+    'ip': ['ip', 'ipадрес', 'ipaddress'],
+    'hostname': ['имяхоста', 'hostname', 'host', 'имякомпьютера', 'имяпк', 'имямашины'],
+    'comment': ['примечание', 'комментарий', 'comment', 'note', 'заметка', 'прим'],
+    'mac': ['mac', 'macадрес', 'macaddress'],
+    'manufactureDate': ['датапроизводства', 'manufacturedate', 'годвыпуска'],
+  };
 
-    Sheet? sheet;
-    for (final name in excel.tables.keys) {
-      final s = excel.tables[name];
-      if (s != null && s.maxRows > 0) {
-        sheet = s;
-        break;
-      }
+  static XlsxHeaderInfo inspect(Uint8List bytes) {
+    final excel = _decode(bytes);
+    final sheet = _selectSheet(excel);
+    if (sheet.maxRows == 0) {
+      throw const FormatException('Файл пуст: нет листов с данными');
     }
-    if (sheet == null) {
+    final headerRow = _findHeaderRow(sheet);
+    final headers = _readHeaderRow(sheet, headerRow);
+    final cleanHeaders = headers.map((h) => h.trim()).toList();
+    final mapping = _autoMap(cleanHeaders);
+    return XlsxHeaderInfo(
+      headers: cleanHeaders,
+      autoMapping: mapping,
+      headerRowIndex: headerRow,
+    );
+  }
+
+  static XlsxImportData parseBytes(Uint8List bytes, {Map<String, int>? columnMap}) {
+    final excel = _decode(bytes);
+    final sheet = _selectSheet(excel);
+    if (sheet.maxRows == 0) {
       throw const FormatException('Файл пуст: нет листов с данными');
     }
 
-    // Ищем строку заголовков среди первых 5 строк.
-    int headerRow = -1;
-    List<String> headers = <String>[];
-    final maxScan = sheet.maxRows < 5 ? sheet.maxRows : 5;
-    for (int r = 0; r < maxScan; r++) {
-      final row = sheet.row(r);
-      final cells = row.map(_cellToString).toList();
-      final nonEmpty = cells.where((c) => c.trim().isNotEmpty).length;
-      if (nonEmpty < 2) continue;
-      final matched = cells
-          .map(_norm)
-          .where((h) => _synonyms.values.expand((x) => x).contains(h))
-          .length;
-      if (matched >= 1 || headerRow == -1) {
-        headerRow = r;
-        headers = cells;
-        if (matched >= 1) break;
-      }
-    }
-    if (headerRow < 0) {
-      throw const FormatException('Не найдена строка заголовков');
-    }
+    final headerRow = _findHeaderRow(sheet);
+    final headers = _readHeaderRow(sheet, headerRow);
+    final cleanHeaders = headers.map((h) => h.trim()).toList();
 
-    // Сопоставление колонок.
-    final colIndex = <String, int>{};
-    for (int i = 0; i < headers.length; i++) {
-      final n = _norm(headers[i]);
-      for (final entry in _synonyms.entries) {
-        if (entry.value.contains(n)) {
-          colIndex.putIfAbsent(entry.key, () => i);
-        }
-      }
-    }
-    // Запасной вариант: поиск по вхождению.
-    if (!colIndex.containsKey('serialNumber') || !colIndex.containsKey('inventoryNumber')) {
-      for (int i = 0; i < headers.length; i++) {
-        final n = _norm(headers[i]);
-        for (final entry in _synonyms.entries) {
-          if (colIndex.containsKey(entry.key)) continue;
-          if (entry.value.any((s) => n.contains(s) || s.contains(n))) {
-            colIndex[entry.key] = i;
-          }
-        }
-      }
-    }
+    final colIndex = columnMap != null
+        ? Map<String, int>.from(columnMap)
+        : _autoMap(cleanHeaders);
 
     if (!colIndex.containsKey('serialNumber') && !colIndex.containsKey('inventoryNumber')) {
       throw FormatException(
         'Не найдены колонки серийного или инвентарного номера. '
-        'Найденные заголовки: ${headers.where((h) => h.trim().isNotEmpty).join(', ')}',
+        'Найденные заголовки: ${cleanHeaders.where((h) => h.trim().isNotEmpty).join(', ')}',
       );
     }
 
@@ -169,8 +179,152 @@ class DeviceXlsxImportService {
     return XlsxImportData(
       devices: devices,
       skippedRows: skipped,
-      headers: headers.where((h) => h.trim().isNotEmpty).toList(),
+      headers: cleanHeaders.where((h) => h.trim().isNotEmpty).toList(),
+      headerRowIndex: headerRow,
     );
+  }
+
+  static Excel _decode(Uint8List bytes) {
+    try {
+      return Excel.decodeBytes(bytes);
+    } catch (e) {
+      throw FormatException('Не удалось прочитать Excel-файл: $e');
+    }
+  }
+
+  static Sheet _selectSheet(Excel excel) {
+    Sheet? best;
+    int bestScore = -1;
+    int bestRows = -1;
+    for (final name in excel.tables.keys) {
+      final s = excel.tables[name];
+      if (s == null || s.maxRows == 0) continue;
+      int hr;
+      try {
+        hr = _findHeaderRow(s);
+      } catch (_) {
+        hr = 0;
+      }
+      final headers = _readHeaderRow(s, hr);
+      final score = _matchedCount(headers);
+      if (score > bestScore || (score == bestScore && s.maxRows > bestRows)) {
+        best = s;
+        bestScore = score;
+        bestRows = s.maxRows;
+      }
+    }
+    if (best == null) {
+      throw const FormatException('Файл пуст: нет листов с данными');
+    }
+    return best;
+  }
+
+  static int _findHeaderRow(Sheet sheet) {
+    int bestRow = -1;
+    int bestMatch = -1;
+    int bestNonEmpty = -1;
+    final limit = sheet.maxRows < 20 ? sheet.maxRows : 20;
+    for (int r = 0; r < limit; r++) {
+      final headers = _readHeaderRow(sheet, r);
+      final nonEmpty = headers.where((c) => c.trim().isNotEmpty).length;
+      if (nonEmpty < 2) continue;
+      final matched = _matchedCount(headers);
+      if (matched > bestMatch || (matched == bestMatch && nonEmpty > bestNonEmpty)) {
+        bestRow = r;
+        bestMatch = matched;
+        bestNonEmpty = nonEmpty;
+      }
+    }
+    if (bestRow < 0) {
+      for (int r = 0; r < limit; r++) {
+        final headers = _readHeaderRow(sheet, r);
+        final nonEmpty = headers.where((c) => c.trim().isNotEmpty).length;
+        if (nonEmpty >= 1) {
+          bestRow = r;
+          break;
+        }
+      }
+    }
+    if (bestRow < 0) bestRow = 0;
+    return bestRow;
+  }
+
+  static List<String> _readHeaderRow(Sheet sheet, int rowIndex) {
+    List<Data?> row;
+    try {
+      row = sheet.row(rowIndex);
+    } catch (_) {
+      return <String>[];
+    }
+    final cells = row.map(_cellToString).toList();
+    // Expand merged cells so a merged header fills all its columns.
+    for (final span in sheet.spannedItems) {
+      final parts = span.split(':');
+      if (parts.length != 2) continue;
+      CellIndex start;
+      CellIndex end;
+      try {
+        start = CellIndex.indexByString(parts[0]);
+        end = CellIndex.indexByString(parts[1]);
+      } catch (_) {
+        continue;
+      }
+      if (rowIndex < start.rowIndex || rowIndex > end.rowIndex) continue;
+      Data? topLeft;
+      try {
+        topLeft = sheet.cell(start);
+      } catch (_) {
+        topLeft = null;
+      }
+      final val = _cellToString(topLeft);
+      if (val.trim().isEmpty) continue;
+      for (int c = start.columnIndex; c <= end.columnIndex; c++) {
+        if (c >= 0 && c < cells.length && cells[c].trim().isEmpty) {
+          cells[c] = val;
+        }
+      }
+    }
+    return cells;
+  }
+
+  static int _matchedCount(List<String> headers) {
+    return headers
+        .map(_norm)
+        .where((h) => _synonyms.values.expand((x) => x).contains(h))
+        .length;
+  }
+
+  static Map<String, int> _autoMap(List<String> headers) {
+    final colIndex = <String, int>{};
+    final used = <int>{};
+    // Exact match.
+    for (int i = 0; i < headers.length; i++) {
+      final n = _norm(headers[i]);
+      if (n.isEmpty) continue;
+      for (final entry in _synonyms.entries) {
+        if (colIndex.containsKey(entry.key)) continue;
+        if (used.contains(i)) continue;
+        if (entry.value.contains(n)) {
+          colIndex[entry.key] = i;
+          used.add(i);
+        }
+      }
+    }
+    // Fallback: substring match.
+    for (final entry in _synonyms.entries) {
+      if (colIndex.containsKey(entry.key)) continue;
+      for (int i = 0; i < headers.length; i++) {
+        if (used.contains(i)) continue;
+        final n = _norm(headers[i]);
+        if (n.isEmpty) continue;
+        if (entry.value.any((s) => n.contains(s) || s.contains(n))) {
+          colIndex[entry.key] = i;
+          used.add(i);
+          break;
+        }
+      }
+    }
+    return colIndex;
   }
 
   static String _normalizeType(String raw, String inventory) {
@@ -192,13 +346,27 @@ class DeviceXlsxImportService {
     return 'PC';
   }
 
-  static String _norm(String s) => s.toLowerCase().replaceAll(RegExp(r'\s+'), '');
+  static String _norm(String s) => s.toLowerCase().replaceAll(RegExp(r'[^a-zа-яё0-9]'), '');
 
   static String _cellToString(Data? cell) {
     if (cell == null) return '';
     final v = cell.value;
     if (v == null) return '';
+    if (v is IntCellValue) return v.value.toString();
+    if (v is DoubleCellValue) {
+      final d = v.value;
+      if (d == d.truncateToDouble()) return d.toInt().toString();
+      return d.toString();
+    }
+    if (v is TextCellValue) {
+      return v.value.toString();
+    }
+    if (v is DateCellValue) {
+      return '${v.year.toString().padLeft(4, '0')}-${v.month.toString().padLeft(2, '0')}-${v.day.toString().padLeft(2, '0')}';
+    }
+    if (v is TimeCellValue) return v.toString();
+    if (v is BoolCellValue) return v.value.toString();
+    if (v is FormulaCellValue) return v.toString();
     return v.toString();
   }
-
 }
