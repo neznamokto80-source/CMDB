@@ -737,6 +737,57 @@ def register(application, config) -> None:
         return _page(request, account, "Группы и линии — рабочие группы и SLA",
                      body, "/itsm/groups")
 
+    @application.get("/itsm/user-stats", response_class=HTMLResponse)
+    def itsm_user_stats_page(request: Request, department: str = "", period: str = ""):
+        account = _login_or_none(request)
+        if account is None:
+            return _login_redirect()
+        if access.role_of(account) not in ("admin", "editor"):
+            return _denied(account)
+        itsm = services_for(request, account).itsm
+        departments = sorted({str(r.get("department") or "") for r in itsm.user_stats_list()
+                             if r.get("department")})
+        rows = itsm.user_stats_list(department=department)
+        table_rows = [
+            [esc(r.get("fio") or r.get("login") or ""),
+             esc(r.get("department") or "—"),
+             str(r.get("active_tickets") or 0),
+             str(r.get("total_tickets") or 0),
+             str(r.get("past_tickets") or 0),
+             esc(r.get("last_ticket_number") or "—"),
+             esc(r.get("last_ticket_at") or "—")]
+            for r in rows
+        ]
+        dept_options = "<option value=''>Все</option>" + "".join(
+            "<option value='" + esc(d) + "'" + (" selected" if d == department else "") + ">" + esc(d) + "</option>"
+            for d in departments
+        )
+        period_rows = itsm.period_stats()
+        period_html = render_table(
+            Table(["Период", "Создано", "Закрыто", "Активно"],
+                  [[esc(p.get("period")), str(p.get("created_count") or 0),
+                    str(p.get("closed_count") or 0), str(p.get("active_count") or 0)]
+                   for p in period_rows],
+                  empty="Нет данных."),
+        )
+        body = (
+            "<form method='get' action='/itsm/user-stats' class='actions'>"
+            "<select name='department'>" + dept_options + "</select>"
+            "<select name='period'>"
+            "<option value=''>Все периоды</option>"
+            "<option value='day'>День</option>"
+            "<option value='week'>Неделя</option>"
+            "<option value='month'>Месяц</option>"
+            "</select>"
+            "<button class='btn btn-primary'>Применить</button></form>"
+            + card("Заявки по пользователям",
+                   render_table(Table(["Человек", "Подразделение", "Активные", "Всего",
+                                      "Прошлые", "Последняя", "Дата последней"],
+                                     table_rows, empty="Нет данных.")))
+            + card("Сводка по периодам", period_html)
+        )
+        return _page(request, account, "Заявки по пользователям", body, "/itsm/user-stats")
+
     @application.post("/itsm/groups")
     async def itsm_group_create(request: Request):
         account = _login_or_none(request)

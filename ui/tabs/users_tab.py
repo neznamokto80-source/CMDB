@@ -13,4 +13,20 @@ class UsersTab(EntityTab):
     dialog_class = UserDialog
 
     def create_model(self) -> UsersModel:
-        return UsersModel(self.service, self.services.table_limit)
+        show = False
+        itsm = None
+        try:
+            portal_enabled = True
+            if getattr(self.services, "config", None) is not None:
+                portal_enabled = bool(
+                    self.services.config.section("portal").get("enabled", True)
+                )
+            if portal_enabled and getattr(self.services, "can_admin", False) \
+                    and getattr(self.services, "itsm", None) is not None:
+                itsm = self.services.itsm
+                show = True
+        except Exception:
+            show = False
+            itsm = None
+        return UsersModel(self.service, self.services.table_limit,
+                          show_tickets=show, itsm_service=itsm)

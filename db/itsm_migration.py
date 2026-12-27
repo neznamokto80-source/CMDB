@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import logging
 import sqlite3
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
@@ -54,6 +54,39 @@ DIRECTORY_TABLES_DDL = (
 )
 
 
+
+STATS_TABLES_DDL = (
+    """CREATE TABLE IF NOT EXISTS itsm_user_stats (
+        user_id INTEGER PRIMARY KEY,
+        total_tickets INTEGER NOT NULL DEFAULT 0,
+        active_tickets INTEGER NOT NULL DEFAULT 0,
+        past_tickets INTEGER NOT NULL DEFAULT 0,
+        last_ticket_number TEXT,
+        last_ticket_at TEXT
+    )""",
+    """CREATE TABLE IF NOT EXISTS itsm_device_stats (
+        device_id INTEGER PRIMARY KEY,
+        total_tickets INTEGER NOT NULL DEFAULT 0,
+        active_tickets INTEGER NOT NULL DEFAULT 0,
+        last_ticket_number TEXT,
+        last_ticket_at TEXT
+    )""",
+    """CREATE TABLE IF NOT EXISTS itsm_group_stats (
+        group_id INTEGER PRIMARY KEY,
+        group_name TEXT,
+        department TEXT,
+        active_tickets INTEGER NOT NULL DEFAULT 0,
+        closed_tickets INTEGER NOT NULL DEFAULT 0,
+        overdue_tickets INTEGER NOT NULL DEFAULT 0
+    )""",
+    """CREATE TABLE IF NOT EXISTS itsm_period_stats (
+        period TEXT PRIMARY KEY,
+        created_count INTEGER NOT NULL DEFAULT 0,
+        closed_count INTEGER NOT NULL DEFAULT 0,
+        active_count INTEGER NOT NULL DEFAULT 0
+    )""",
+)
+
 def _now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
 
@@ -95,6 +128,112 @@ def _ensure_columns(conn: sqlite3.Connection, table: str,
             conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {decl}")
 
 
+
+def _ensure_stats_tables(conn: sqlite3.Connection) -> None:
+    for ddl in STATS_TABLES_DDL:
+        conn.execute(ddl)
+
+
+def _parse_iso(value):
+    try:
+        return datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except Exception:
+        return None
+
+
+def _recompute_all_stats(conn: sqlite3.Connection) -> None:
+    _ensure_stats_tables(conn)
+    conn.execute("DELETE FROM itsm_user_stats")
+    conn.execute("DELETE FROM itsm_device_stats")
+    conn.execute("DELETE FROM itsm_group_stats")
+    conn.execute("DELETE FROM itsm_period_stats")
+
+    now = datetime.now(timezone.utc)
+    past_statuses = ("closed", "cancelled")
+
+    user_ids = [r[0] for r in conn.execute(
+        "SELECT DISTINCT requester_user_id FROM tickets_data WHERE valid_to IS NULL AND requester_user_id IS NOT NULL"
+    ).fetchall()]
+    for uid in user_ids:
+        rows = conn.execute(
+            "SELECT ticket_number, status, valid_from FROM tickets_data WHERE valid_to IS NULL AND requester_user_id = ?",
+            (uid,),
+        ).fetchall()
+        total = len(rows)
+        active = sum(1 for r in rows if r["status"] not in past_statuses)
+        past = total - active
+        last = max(rows, key=lambda r: str(r["valid_from"] or ""))
+        conn.execute(
+            "INSERT INTO itsm_user_stats (user_id, total_tickets, active_tickets, past_tickets, last_ticket_number, last_ticket_at) VALUES (?,?,?,?,?,?)",
+            (uid, total, active, past, last["ticket_number"], last["valid_from"]),
+        )
+
+    device_ids = [r[0] for r in conn.execute(
+        "SELECT DISTINCT td.device_id FROM ticket_devices_data td JOIN tickets_data t ON t.ticket_id = td.ticket_id AND t.valid_to IS NULL WHERE td.valid_to IS NULL"
+    ).fetchall()]
+    for did in device_ids:
+        rows = conn.execute(
+            "SELECT t.ticket_number, t.status, t.valid_from FROM tickets_data t JOIN ticket_devices_data td ON td.ticket_id = t.ticket_id AND td.valid_to IS NULL WHERE t.valid_to IS NULL AND td.device_id = ?",
+            (did,),
+        ).fetchall()
+        total = len(rows)
+        active = sum(1 for r in rows if r["status"] not in past_statuses)
+        last = max(rows, key=lambda r: str(r["valid_from"] or "")) if rows else None
+        conn.execute(
+            "INSERT INTO itsm_device_stats (device_id, total_tickets, active_tickets, last_ticket_number, last_ticket_at) VALUES (?,?,?,?,?)",
+            (did, total, active, last["ticket_number"] if last else None, last["valid_from"] if last else None),
+        )
+
+    group_ids = [r[0] for r in conn.execute(
+        "SELECT DISTINCT assignment_group_id FROM tickets_data WHERE valid_to IS NULL AND assignment_group_id IS NOT NULL"
+    ).fetchall()]
+    for gid in group_ids:
+        gname = None
+        g = conn.execute("SELECT name FROM assignment_groups WHERE group_id = ?", (gid,)).fetchone()
+        if g is not None:
+            gname = g["name"]
+        rows = conn.execute(
+            "SELECT status, sla_due_at FROM tickets_data WHERE valid_to IS NULL AND assignment_group_id = ?",
+            (gid,),
+        ).fetchall()
+        active = sum(1 for r in rows if r["status"] not in past_statuses)
+        closed = sum(1 for r in rows if r["status"] in ("closed", "cancelled"))
+        overdue = 0
+        for r in rows:
+            if r["status"] in ("resolved", "closed", "cancelled"):
+                continue
+            due = r["sla_due_at"]
+            if due:
+                dt = _parse_iso(due)
+                if dt is not None and dt < now:
+                    overdue += 1
+        conn.execute(
+            "INSERT INTO itsm_group_stats (group_id, group_name, department, active_tickets, closed_tickets, overdue_tickets) VALUES (?,?,?,?,?,?)",
+            (gid, gname, "", active, closed, overdue),
+        )
+
+    windows = {"day": timedelta(days=1), "week": timedelta(days=7), "month": timedelta(days=30)}
+    for key, delta in windows.items():
+        start = now - delta
+        created = 0
+        closed = 0
+        active = 0
+        for r in conn.execute("SELECT status, valid_from FROM tickets_data WHERE valid_to IS NULL").fetchall():
+            dt = _parse_iso(r["valid_from"])
+            if dt is None:
+                continue
+            if dt >= start:
+                created += 1
+                if r["status"] in past_statuses:
+                    closed += 1
+                else:
+                    active += 1
+        conn.execute(
+            "INSERT INTO itsm_period_stats (period, created_count, closed_count, active_count) VALUES (?,?,?,?)",
+            (key, created, closed, active),
+        )
+    conn.commit()
+
 def _create_directory_tables(itsm: sqlite3.Connection) -> None:
     for ddl in DIRECTORY_TABLES_DDL:
         itsm.execute(ddl)
@@ -102,7 +241,11 @@ def _create_directory_tables(itsm: sqlite3.Connection) -> None:
 
 def _create_app_users_table(itsm: sqlite3.Connection) -> None:
     if _table_exists(itsm, "app_users"):
-        return
+        cols = [r[1] for r in itsm.execute("PRAGMA table_info(app_users)").fetchall()]
+        if "password_hash" in cols or "password" in cols:
+            itsm.execute("DROP TABLE app_users")
+        else:
+            return
     itsm.execute(
         """CREATE TABLE app_users (
             id INTEGER PRIMARY KEY,
@@ -336,6 +479,10 @@ def migrate_itsm(cmdb_path, itsm_path, *, verify: bool = True) -> dict:
             refresh_directory_copies(cmdb_path, itsm_path)
         except Exception as exc:
             logger.warning("directory refresh failed: %s", exc)
+
+        _ensure_stats_tables(itsm)
+        itsm.commit()
+        _recompute_all_stats(itsm)
 
         itsm.executescript(
             """

@@ -411,6 +411,44 @@ class CardDialog(QDialog):
             return
 
         if self.entity == "users":
+            itsm = getattr(self.services, "itsm", None)
+            portal_enabled = True
+            try:
+                if getattr(self.services, "config", None) is not None:
+                    portal_enabled = bool(
+                        self.services.config.section("portal").get("enabled", True)
+                    )
+            except Exception:
+                portal_enabled = True
+            if itsm is not None and portal_enabled and getattr(self.services, "can_admin", False):
+                uid = current.get("user_id")
+                if uid is not None:
+                    try:
+                        st = itsm.user_stats_detail(int(uid))
+                        info = QLabel(
+                            "Заявки: активные %s, всего %s, прошлых %s, последняя %s (%s)"
+                            % (st.get("active_tickets", 0), st.get("total_tickets", 0),
+                               st.get("past_tickets", 0), st.get("last_ticket_number") or "—",
+                               to_local_text(str(st.get("last_ticket_at") or "")))
+                        )
+                        self.user_layout.addWidget(info)
+                        view = _table(("Номер", "Тип", "Название", "Статус", "Дата"), self)
+                        tickets = st.get("tickets") or []
+                        view.setRowCount(len(tickets))
+                        for row, t in enumerate(tickets):
+                            values = (
+                                str(t.get("ticket_number") or ""),
+                                str(t.get("ticket_type") or ""),
+                                str(t.get("title") or ""),
+                                STATUS_LABELS.get(str(t.get("status") or ""), str(t.get("status") or "")),
+                                to_local_text(str(t.get("valid_from") or "")),
+                            )
+                            for column, value in enumerate(values):
+                                view.setItem(row, column, QTableWidgetItem(value))
+                        fit_columns(view)
+                        self.user_layout.addWidget(view, 1)
+                    except Exception:
+                        pass
             self.user_layout.addWidget(QLabel("Техника пользователя:"))
             view = _table(("Тип", "Инвентарный №", "Роль", "Комментарий", "Выдано с"), self)
             devices = current.get("devices") or []

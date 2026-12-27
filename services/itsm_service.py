@@ -110,6 +110,270 @@ class ITSMService:
         except Exception as exc:  # noqa: BLE001
             logger.warning("Обновление копий справочников не выполнено: %s", exc)
 
+    def user_stats_list(self, department: str = "") -> list[dict]:
+        try:
+            conn = self.db.connection()
+            self._ensure_stats_tables(conn)
+        except Exception:
+            return []
+        sql = ("SELECT p.user_id, p.login, p.fio, p.department, "
+               "COALESCE(s.total_tickets, 0) AS total_tickets, "
+               "COALESCE(s.active_tickets, 0) AS active_tickets, "
+               "COALESCE(s.past_tickets, 0) AS past_tickets, "
+               "s.last_ticket_number, s.last_ticket_at "
+               "FROM people p LEFT JOIN itsm_user_stats s ON s.user_id = p.user_id")
+        params = []
+        if department:
+            sql += " WHERE p.department = ?"
+            params.append(department)
+        sql += " ORDER BY p.fio"
+        return [dict(r) for r in conn.execute(sql, params).fetchall()]
+
+    def user_stats_detail(self, user_id: int) -> dict:
+        conn = self.db.connection()
+        self._ensure_stats_tables(conn)
+        row = conn.execute("SELECT * FROM itsm_user_stats WHERE user_id = ?", (int(user_id),)).fetchone()
+        stats = dict(row) if row is not None else {
+            "user_id": int(user_id), "total_tickets": 0,
+            "active_tickets": 0, "past_tickets": 0,
+            "last_ticket_number": None, "last_ticket_at": None,
+        }
+        tickets = self.db.query(
+            "SELECT ticket_number, ticket_type, title, status, valid_from "
+            "FROM tickets_data WHERE valid_to IS NULL AND requester_user_id = ? "
+            "ORDER BY valid_from DESC LIMIT 5", (int(user_id),),
+        )
+        stats["tickets"] = tickets
+        return stats
+
+    def period_stats(self) -> list[dict]:
+        try:
+            conn = self.db.connection()
+            self._ensure_stats_tables(conn)
+            return [dict(r) for r in conn.execute("SELECT * FROM itsm_period_stats ORDER BY period").fetchall()]
+        except Exception:
+            return []
+
+    def user_stats_list(self, department: str = "") -> list[dict]:
+        try:
+            conn = self.db.connection()
+            self._ensure_stats_tables(conn)
+        except Exception:
+            return []
+        sql = ("SELECT p.user_id, p.login, p.fio, p.department, "
+               "COALESCE(s.total_tickets, 0) AS total_tickets, "
+               "COALESCE(s.active_tickets, 0) AS active_tickets, "
+               "COALESCE(s.past_tickets, 0) AS past_tickets, "
+               "s.last_ticket_number, s.last_ticket_at "
+               "FROM people p LEFT JOIN itsm_user_stats s ON s.user_id = p.user_id")
+        params = []
+        if department:
+            sql += " WHERE p.department = ?"
+            params.append(department)
+        sql += " ORDER BY p.fio"
+        return [dict(r) for r in conn.execute(sql, params).fetchall()]
+
+    def user_stats_detail(self, user_id: int) -> dict:
+        conn = self.db.connection()
+        self._ensure_stats_tables(conn)
+        row = conn.execute("SELECT * FROM itsm_user_stats WHERE user_id = ?", (int(user_id),)).fetchone()
+        stats = dict(row) if row is not None else {
+            "user_id": int(user_id), "total_tickets": 0,
+            "active_tickets": 0, "past_tickets": 0,
+            "last_ticket_number": None, "last_ticket_at": None,
+        }
+        tickets = self.db.query(
+            "SELECT ticket_number, ticket_type, title, status, valid_from "
+            "FROM tickets_data WHERE valid_to IS NULL AND requester_user_id = ? "
+            "ORDER BY valid_from DESC LIMIT 5", (int(user_id),),
+        )
+        stats["tickets"] = tickets
+        return stats
+
+    def period_stats(self) -> list[dict]:
+        try:
+            conn = self.db.connection()
+            self._ensure_stats_tables(conn)
+            return [dict(r) for r in conn.execute("SELECT * FROM itsm_period_stats ORDER BY period").fetchall()]
+        except Exception:
+            return []
+
+    def user_stats_list(self, department: str = "") -> list[dict]:
+        try:
+            conn = self.db.connection()
+            self._ensure_stats_tables(conn)
+        except Exception:
+            return []
+        sql = ("SELECT p.user_id, p.login, p.fio, p.department, "
+               "COALESCE(s.total_tickets, 0) AS total_tickets, "
+               "COALESCE(s.active_tickets, 0) AS active_tickets, "
+               "COALESCE(s.past_tickets, 0) AS past_tickets, "
+               "s.last_ticket_number, s.last_ticket_at "
+               "FROM people p LEFT JOIN itsm_user_stats s ON s.user_id = p.user_id")
+        params = []
+        if department:
+            sql += " WHERE p.department = ?"
+            params.append(department)
+        sql += " ORDER BY p.fio"
+        return [dict(r) for r in conn.execute(sql, params).fetchall()]
+
+    def user_stats_detail(self, user_id: int) -> dict:
+        conn = self.db.connection()
+        self._ensure_stats_tables(conn)
+        row = conn.execute("SELECT * FROM itsm_user_stats WHERE user_id = ?", (int(user_id),)).fetchone()
+        stats = dict(row) if row is not None else {
+            "user_id": int(user_id), "total_tickets": 0,
+            "active_tickets": 0, "past_tickets": 0,
+            "last_ticket_number": None, "last_ticket_at": None,
+        }
+        tickets = self.db.query(
+            "SELECT ticket_number, ticket_type, title, status, valid_from "
+            "FROM tickets_data WHERE valid_to IS NULL AND requester_user_id = ? "
+            "ORDER BY valid_from DESC LIMIT 5", (int(user_id),),
+        )
+        stats["tickets"] = tickets
+        return stats
+
+    def period_stats(self) -> list[dict]:
+        try:
+            conn = self.db.connection()
+            self._ensure_stats_tables(conn)
+            return [dict(r) for r in conn.execute("SELECT * FROM itsm_period_stats ORDER BY period").fetchall()]
+        except Exception:
+            return []
+
+    def _ensure_stats_tables(self, conn) -> None:
+        conn.execute("""CREATE TABLE IF NOT EXISTS itsm_user_stats (
+            user_id INTEGER PRIMARY KEY, total_tickets INTEGER NOT NULL DEFAULT 0,
+            active_tickets INTEGER NOT NULL DEFAULT 0, past_tickets INTEGER NOT NULL DEFAULT 0,
+            last_ticket_number TEXT, last_ticket_at TEXT)""")
+        conn.execute("""CREATE TABLE IF NOT EXISTS itsm_device_stats (
+            device_id INTEGER PRIMARY KEY, total_tickets INTEGER NOT NULL DEFAULT 0,
+            active_tickets INTEGER NOT NULL DEFAULT 0, last_ticket_number TEXT,
+            last_ticket_at TEXT)""")
+        conn.execute("""CREATE TABLE IF NOT EXISTS itsm_group_stats (
+            group_id INTEGER PRIMARY KEY, group_name TEXT, department TEXT,
+            active_tickets INTEGER NOT NULL DEFAULT 0, closed_tickets INTEGER NOT NULL DEFAULT 0,
+            overdue_tickets INTEGER NOT NULL DEFAULT 0)""")
+        conn.execute("""CREATE TABLE IF NOT EXISTS itsm_period_stats (
+            period TEXT PRIMARY KEY, created_count INTEGER NOT NULL DEFAULT 0,
+            closed_count INTEGER NOT NULL DEFAULT 0, active_count INTEGER NOT NULL DEFAULT 0)""")
+
+    def _is_past_status(self, status) -> bool:
+        return str(status) in ("closed", "cancelled")
+
+    def _recompute_user_stats(self, conn, user_id) -> None:
+        if user_id is None:
+            return
+        self._ensure_stats_tables(conn)
+        conn.execute("DELETE FROM itsm_user_stats WHERE user_id = ?", (int(user_id),))
+        rows = conn.execute(
+            "SELECT ticket_number, status, valid_from FROM tickets_data WHERE valid_to IS NULL AND requester_user_id = ?",
+            (int(user_id),),
+        ).fetchall()
+        if not rows:
+            return
+        total = len(rows)
+        active = sum(1 for r in rows if not self._is_past_status(r["status"]))
+        past = total - active
+        last = max(rows, key=lambda r: str(r["valid_from"] or ""))
+        conn.execute(
+            "INSERT INTO itsm_user_stats (user_id, total_tickets, active_tickets, past_tickets, last_ticket_number, last_ticket_at) VALUES (?,?,?,?,?,?)",
+            (int(user_id), total, active, past, last["ticket_number"], last["valid_from"]),
+        )
+
+    def _recompute_device_stats(self, conn, device_id) -> None:
+        if device_id is None:
+            return
+        self._ensure_stats_tables(conn)
+        conn.execute("DELETE FROM itsm_device_stats WHERE device_id = ?", (int(device_id),))
+        rows = conn.execute(
+            "SELECT t.ticket_number, t.status, t.valid_from FROM tickets_data t JOIN ticket_devices_data td ON td.ticket_id = t.ticket_id AND td.valid_to IS NULL WHERE t.valid_to IS NULL AND td.device_id = ?",
+            (int(device_id),),
+        ).fetchall()
+        if not rows:
+            return
+        total = len(rows)
+        active = sum(1 for r in rows if not self._is_past_status(r["status"]))
+        last = max(rows, key=lambda r: str(r["valid_from"] or ""))
+        conn.execute(
+            "INSERT INTO itsm_device_stats (device_id, total_tickets, active_tickets, last_ticket_number, last_ticket_at) VALUES (?,?,?,?,?)",
+            (int(device_id), total, active, last["ticket_number"], last["valid_from"]),
+        )
+
+    def _recompute_group_stats(self, conn, group_id) -> None:
+        if group_id is None:
+            return
+        self._ensure_stats_tables(conn)
+        conn.execute("DELETE FROM itsm_group_stats WHERE group_id = ?", (int(group_id),))
+        gname = None
+        g = conn.execute("SELECT name FROM assignment_groups WHERE group_id = ?", (int(group_id),)).fetchone()
+        if g is not None:
+            gname = g["name"]
+        rows = conn.execute(
+            "SELECT status, sla_due_at FROM tickets_data WHERE valid_to IS NULL AND assignment_group_id = ?",
+            (int(group_id),),
+        ).fetchall()
+        if not rows:
+            return
+        active = sum(1 for r in rows if not self._is_past_status(r["status"]))
+        closed = sum(1 for r in rows if self._is_past_status(r["status"]))
+        overdue = 0
+        now = datetime.now(timezone.utc)
+        for r in rows:
+            if self._is_past_status(r["status"]) or str(r["status"]) == "resolved":
+                continue
+            due = r["sla_due_at"]
+            if due:
+                try:
+                    if _parse(str(due)) < now:
+                        overdue += 1
+                except ValueError:
+                    pass
+        conn.execute(
+            "INSERT INTO itsm_group_stats (group_id, group_name, department, active_tickets, closed_tickets, overdue_tickets) VALUES (?,?,?,?,?,?)",
+            (int(group_id), gname, "", active, closed, overdue),
+        )
+
+    def _recompute_period_stats(self, conn) -> None:
+        self._ensure_stats_tables(conn)
+        conn.execute("DELETE FROM itsm_period_stats")
+        now = datetime.now(timezone.utc)
+        past_statuses = ("closed", "cancelled")
+        windows = {"day": timedelta(days=1), "week": timedelta(days=7), "month": timedelta(days=30)}
+        for key, delta in windows.items():
+            start = now - delta
+            created = closed = active = 0
+            for r in conn.execute("SELECT status, valid_from FROM tickets_data WHERE valid_to IS NULL").fetchall():
+                try:
+                    dt = _parse(str(r["valid_from"]))
+                except ValueError:
+                    continue
+                if dt >= start:
+                    created += 1
+                    if str(r["status"]) in past_statuses:
+                        closed += 1
+                    else:
+                        active += 1
+            conn.execute(
+                "INSERT INTO itsm_period_stats (period, created_count, closed_count, active_count) VALUES (?,?,?,?)",
+                (key, created, closed, active),
+            )
+
+    def _recompute_ticket_stats(self, conn, ticket) -> None:
+        if not ticket:
+            return
+        self._ensure_stats_tables(conn)
+        self._recompute_user_stats(conn, ticket.get("requester_user_id"))
+        self._recompute_group_stats(conn, ticket.get("assignment_group_id"))
+        rows = conn.execute(
+            "SELECT device_id FROM ticket_devices_data WHERE ticket_id = ? AND valid_to IS NULL",
+            (int(ticket["ticket_id"]),),
+        ).fetchall()
+        for r in rows:
+            self._recompute_device_stats(conn, r["device_id"])
+        self._recompute_period_stats(conn)
+
     # ------------------------------------------------------------------ #
     #  Рабочие группы
     # ------------------------------------------------------------------ #
@@ -614,7 +878,9 @@ class ITSMService:
         row = conn.execute(
             "SELECT * FROM tickets_data WHERE row_id = ?", (row_id,)
         ).fetchone()
-        return dict(row)
+        created_row = dict(row)
+        self._recompute_ticket_stats(conn, created_row)
+        return created_row
 
     def _device_id(self, conn: sqlite3.Connection, value) -> int | None:
         text = str(value or "").strip()
@@ -688,6 +954,8 @@ class ITSMService:
         merged["valid_from"] = moment
         merged["valid_to"] = None
         merged["created_by"] = author
+        self._recompute_ticket_stats(conn, current)
+        self._recompute_ticket_stats(conn, merged)
         diff = {
             key: [current.get(key), merged.get(key)]
             for key in changes if current.get(key) != merged.get(key)
@@ -1014,6 +1282,7 @@ class ITSMService:
                     " (ticket_id, device_id, valid_from, valid_to) VALUES (?,?,?,NULL)",
                     (int(current["ticket_id"]), ident, now_utc()),
                 )
+            self._recompute_ticket_stats(conn, current)
             AuditRepository.write(
                 conn, "tickets", str(current["ticket_number"]), "ATTACH",
                 now_utc(), self.user, {"device_id": ident},
@@ -1033,6 +1302,7 @@ class ITSMService:
                 (moment, int(current["ticket_id"]), ident),
             )
             if cursor.rowcount:
+                self._recompute_ticket_stats(conn, current)
                 AuditRepository.write(
                     conn, "tickets", str(current["ticket_number"]), "DETACH",
                     moment, self.user, {"device_id": ident},
