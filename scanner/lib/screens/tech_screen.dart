@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:path_provider/path_provider.dart';
@@ -11,6 +12,7 @@ import '../models/cmdb_exchange.dart';
 import '../services/device_cmdb_mapper.dart';
 import '../services/device_import_service.dart';
 import '../services/device_export_service.dart';
+import '../services/device_xlsx_import_service.dart';
 import '../services/export_service.dart';
 import 'device_scan_screen.dart';
 import 'device_detail_screen.dart';
@@ -135,6 +137,116 @@ class _TechScreenState extends State<TechScreen> {
     }
   }
 
+  Future<void> _importXlsx() async {
+    late List<PlatformFile> picked;
+    try {
+      picked = await FilePicker.pickFiles(
+        type: FileType.custom,
+        allowedExtensions: const ['xlsx'],
+      );
+    } catch (_) {
+      picked = await FilePicker.pickFiles(type: FileType.any);
+    }
+    if (picked.isEmpty) return;
+    final pf = picked.first;
+    final name = pf.name.toLowerCase();
+    if (!name.endsWith('.xlsx')) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Выберите файл Excel (.xlsx)')),
+      );
+      return;
+    }
+    Uint8List bytes;
+    try {
+      bytes = await pf.readAsBytes();
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Не удалось прочитать файл: $e')),
+      );
+      return;
+    }
+    XlsxImportData data;
+    try {
+      data = DeviceXlsxImportService.parseBytes(bytes);
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Ошибка разбора Excel: $e')),
+      );
+      return;
+    }
+
+    final existing = await DatabaseHelper.instance.getDevices();
+    int added = 0;
+    int updated = 0;
+    for (final inc in data.devices) {
+      final match = existing.any((d) {
+        final serialMatch = inc.serialNumber.trim().isNotEmpty &&
+            d.serialNumber.trim() == inc.serialNumber.trim();
+        final invMatch = inc.inventoryNumber.trim().isNotEmpty &&
+            d.inventoryNumber.trim() == inc.inventoryNumber.trim();
+        return serialMatch || invMatch;
+      });
+      if (match) {
+        updated++;
+      } else {
+        added++;
+      }
+    }
+
+    if (!mounted) return;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Импорт из Excel'),
+        content: Text(
+          'Найдено записей: ${data.devices.length}\n'
+          'Добавится: $added\n'
+          'Обновится: $updated\n'
+          'Пропущено строк: ${data.skippedRows}\n\n'
+          'Загрузить эти устройства в «Технику»?',
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Отмена')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Загрузить')),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+
+    try {
+      final merged = DeviceImportService.mergeDevices(existing, data.devices);
+      for (final d in merged) {
+        if (d.id == null) {
+          await DatabaseHelper.instance.insertDevice(d);
+        } else {
+          final cur = await DatabaseHelper.instance.getDevice(d.id!);
+          if (cur != null) {
+            await DatabaseHelper.instance.updateDevice(d);
+          } else {
+            await DatabaseHelper.instance.insertDevice(d.copyWith(id: null));
+          }
+        }
+      }
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Загружено из Excel: добавлено $added, обновлено $updated, пропущено ${data.skippedRows}',
+          ),
+        ),
+      );
+      _load();
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Не удалось загрузить из Excel: $e')),
+      );
+    }
+  }
+
   Future<void> _exportCmdb() async {
     final devices = await DatabaseHelper.instance.getDevices();
     if (devices.isEmpty) {
@@ -216,12 +328,14 @@ class _TechScreenState extends State<TechScreen> {
           PopupMenuButton<String>(
             onSelected: (v) {
               if (v == 'import') _importCmdb();
+              if (v == 'import_xlsx') _importXlsx();
               if (v == 'export_cmdb') _exportCmdb();
               if (v == 'export_csv') _exportCsv();
               if (v == 'export_xlsx') _exportXlsx();
             },
             itemBuilder: (ctx) => const [
               PopupMenuItem(value: 'import', child: Text('Загрузить из CMDB')),
+              PopupMenuItem(value: 'import_xlsx', child: Text('Загрузить из Excel')),
               PopupMenuItem(value: 'export_cmdb', child: Text('Выгрузить для CMDB')),
               PopupMenuItem(value: 'export_csv', child: Text('Экспорт CSV')),
               PopupMenuItem(value: 'export_xlsx', child: Text('Экспорт XLSX')),
