@@ -2,6 +2,8 @@ import 'dart:typed_data';
 
 import 'package:excel/excel.dart';
 
+import 'xls_biff_parser.dart';
+
 
 import '../models/device.dart';
 import '../utils/validators.dart';
@@ -110,9 +112,9 @@ class DeviceXlsxImportService {
         ? Map<String, int>.from(columnMap)
         : _autoMap(cleanHeaders);
 
-    if (!colIndex.containsKey('serialNumber') && !colIndex.containsKey('inventoryNumber')) {
+    if (colIndex.isEmpty) {
       throw FormatException(
-        'Не найдены колонки серийного или инвентарного номера. '
+        'Не найдены распознанные колонки. '
         'Найденные заголовки: ${cleanHeaders.where((h) => h.trim().isNotEmpty).join(', ')}',
       );
     }
@@ -136,7 +138,9 @@ class DeviceXlsxImportService {
           ? getCell(row, colIndex['inventoryNumber']!)
           : '';
 
-      if (serial.trim().isEmpty && inv.trim().isEmpty) {
+      // A row is imported if it has at least one non-empty mapped value.
+      final anyValue = colIndex.values.any((idx) => getCell(row, idx).trim().isNotEmpty);
+      if (!anyValue) {
         skipped++;
         continue;
       }
@@ -185,6 +189,16 @@ class DeviceXlsxImportService {
   }
 
   static Excel _decode(Uint8List bytes) {
+    // Detect format by content: OLE2 compound file -> legacy .xls (BIFF8).
+    if (bytes.length >= 4 &&
+        bytes[0] == 0xD0 && bytes[1] == 0xCF && bytes[2] == 0x11 && bytes[3] == 0xE0) {
+      try {
+        return XlsBiffParser.parse(bytes);
+      } catch (e) {
+        throw FormatException('Не удалось прочитать Excel-файл .xls: $e');
+      }
+    }
+    // ZIP -> .xlsx
     try {
       return Excel.decodeBytes(bytes);
     } catch (e) {

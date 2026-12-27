@@ -37,7 +37,7 @@ void main() {
     expect(data.devices[1].type, 'MON');
   });
 
-  test('skips rows without serial or inventory', () {
+  test('skips completely empty rows', () {
     final bytes = makeXlsx([
       ['Модель', 'Серийный номер'],
       ['Dell', 'SN-1'],
@@ -45,14 +45,15 @@ void main() {
       ['', ''],
     ]);
     final data = DeviceXlsxImportService.parseBytes(bytes);
-    expect(data.devices, hasLength(1));
-    expect(data.skippedRows, 1);
+    // Rows with any mapped value (model) are imported; only fully empty rows are skipped.
+    expect(data.devices, hasLength(2));
+    expect(data.skippedRows, 0);
   });
 
-  test('throws on missing key columns', () {
+  test('throws when no columns recognized', () {
     final bytes = makeXlsx([
-      ['Модель', 'Ответственный'],
-      ['Dell', 'Иванов'],
+      ['Код', 'Железо'],
+      ['A-1', 'Dell'],
     ]);
     expect(() => DeviceXlsxImportService.parseBytes(bytes), throwsA(isA<FormatException>()));
   });

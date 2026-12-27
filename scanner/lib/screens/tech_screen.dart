@@ -137,7 +137,7 @@ class _TechScreenState extends State<TechScreen> {
     }
   }
 
-  Future<void> _importXlsx() async {
+  Future<void> _importExcel() async {
     List<PlatformFile> picked;
     try {
       picked = await FilePicker.pickFiles(type: FileType.any);
@@ -150,21 +150,6 @@ class _TechScreenState extends State<TechScreen> {
     }
     if (picked.isEmpty) return;
     final pf = picked.first;
-    final name = pf.name.toLowerCase();
-    if (name.endsWith('.xls') || name.endsWith('.xlsb') || name.endsWith('.xlsm')) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Формат .xls не поддерживается. Откройте файл в Excel и сохраните как .xlsx, затем повторите.')),
-      );
-      return;
-    }
-    if (!name.endsWith('.xlsx')) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Выберите файл Excel (.xlsx)')),
-      );
-      return;
-    }
     Uint8List bytes;
     try {
       bytes = await pf.readAsBytes();
@@ -176,10 +161,19 @@ class _TechScreenState extends State<TechScreen> {
       return;
     }
 
-    if (bytes.length < 4 || bytes[0] != 0x50 || bytes[1] != 0x4B) {
+    if (bytes.length < 4) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Это не файл .xlsx (старый формат .xls или другой файл). Откройте его в Excel и сохраните как .xlsx.')),
+        const SnackBar(content: Text('Файл слишком мал или повреждён')),
+      );
+      return;
+    }
+    final isOle2 = bytes[0] == 0xD0 && bytes[1] == 0xCF && bytes[2] == 0x11 && bytes[3] == 0xE0;
+    final isZip = bytes[0] == 0x50 && bytes[1] == 0x4B;
+    if (!isOle2 && !isZip) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Это не файл Excel (.xlsx или .xls)')),
       );
       return;
     }
@@ -339,9 +333,9 @@ class _TechScreenState extends State<TechScreen> {
             ),
             FilledButton(
               onPressed: () {
-                if (selected['serialNumber'] == null && selected['inventoryNumber'] == null) {
+                if (selected.values.every((v) => v == null)) {
                   ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(content: Text('Выберите колонку серийного или инвентарного номера')),
+                    const SnackBar(content: Text('Выберите хотя бы одну колонку')),
                   );
                   return;
                 }
@@ -440,7 +434,7 @@ class _TechScreenState extends State<TechScreen> {
           PopupMenuButton<String>(
             onSelected: (v) {
               if (v == 'import') _importCmdb();
-              if (v == 'import_xlsx') _importXlsx();
+              if (v == 'import_xlsx') _importExcel();
               if (v == 'export_cmdb') _exportCmdb();
               if (v == 'export_csv') _exportCsv();
               if (v == 'export_xlsx') _exportXlsx();
