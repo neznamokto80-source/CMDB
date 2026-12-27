@@ -142,40 +142,67 @@ class _TechScreenState extends State<TechScreen> {
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Нет устройств для выгрузки')));
       return;
     }
-    final now = DateTime.now();
-    final json = DeviceExportService.buildExportJson(devices, now);
-    final dir = await getDownloadsDirectory() ?? await getTemporaryDirectory();
-    final name =
-        'cmdb_${now.year.toString().padLeft(4, '0')}${now.month.toString().padLeft(2, '0')}${now.day.toString().padLeft(2, '0')}_${now.hour.toString().padLeft(2, '0')}${now.minute.toString().padLeft(2, '0')}.cmdb.json';
-    final file = File('${dir.path}/$name');
-    await file.writeAsString(json, encoding: utf8);
-    await DatabaseHelper.instance.markDevicesExported(devices.where((d) => d.id != null).map((d) => d.id!).toList());
-    await SharePlus.instance.share(ShareParams(files: [XFile(file.path)], text: 'Выгрузка для CMDB'));
-    _load();
+    try {
+      final now = DateTime.now();
+      final json = DeviceExportService.buildExportJson(devices, now);
+      // Пишем во временную папку приложения: она всегда доступна для записи
+      // на Android (scoped storage), в отличие от папки «Загрузки».
+      final dir = await getTemporaryDirectory();
+      await dir.create(recursive: true);
+      final name =
+          'cmdb_${now.year.toString().padLeft(4, '0')}${now.month.toString().padLeft(2, '0')}${now.day.toString().padLeft(2, '0')}_${now.hour.toString().padLeft(2, '0')}${now.minute.toString().padLeft(2, '0')}.cmdb.json';
+      final file = File('${dir.path}/$name');
+      await file.writeAsString(json, encoding: utf8, flush: true);
+      await SharePlus.instance.share(ShareParams(files: [XFile(file.path)], text: 'Выгрузка для CMDB'));
+      await DatabaseHelper.instance.markDevicesExported(devices.where((d) => d.id != null).map((d) => d.id!).toList());
+      if (!mounted) return;
+      _load();
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Не удалось выгрузить для CMDB: $e')),
+      );
+    }
   }
 
   Future<void> _exportCsv() async {
     final devices = await DatabaseHelper.instance.getDevices();
     if (devices.isEmpty) return;
-    final csv = ExportService.generateCsvDevices(devices);
-    final dir = await getTemporaryDirectory();
-    final now = DateTime.now();
-    final name = 'devices_${now.year}${now.month}${now.day}.csv';
-    final file = File('${dir.path}/$name');
-    await file.writeAsString(csv, encoding: utf8);
-    await SharePlus.instance.share(ShareParams(files: [XFile(file.path)], text: 'Экспорт устройств'));
+    try {
+      final csv = ExportService.generateCsvDevices(devices);
+      final dir = await getTemporaryDirectory();
+      await dir.create(recursive: true);
+      final now = DateTime.now();
+      final name = 'devices_${now.year}${now.month}${now.day}.csv';
+      final file = File('${dir.path}/$name');
+      await file.writeAsString(csv, encoding: utf8, flush: true);
+      await SharePlus.instance.share(ShareParams(files: [XFile(file.path)], text: 'Экспорт устройств'));
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Не удалось экспортировать CSV: $e')),
+      );
+    }
   }
 
   Future<void> _exportXlsx() async {
     final devices = await DatabaseHelper.instance.getDevices();
     if (devices.isEmpty) return;
-    final bytes = ExportService.generateXlsxDevices(devices);
-    final dir = await getTemporaryDirectory();
-    final now = DateTime.now();
-    final name = 'devices_${now.year}${now.month}${now.day}.xlsx';
-    final file = File('${dir.path}/$name');
-    await file.writeAsBytes(bytes);
-    await SharePlus.instance.share(ShareParams(files: [XFile(file.path)], text: 'Экспорт устройств'));
+    try {
+      final bytes = ExportService.generateXlsxDevices(devices);
+      final dir = await getTemporaryDirectory();
+      await dir.create(recursive: true);
+      final now = DateTime.now();
+      final name = 'devices_${now.year}${now.month}${now.day}.xlsx';
+      final file = File('${dir.path}/$name');
+      await file.writeAsBytes(bytes, flush: true);
+      await SharePlus.instance.share(ShareParams(files: [XFile(file.path)], text: 'Экспорт устройств'));
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Не удалось экспортировать XLSX: $e')),
+      );
+    }
   }
 
   @override

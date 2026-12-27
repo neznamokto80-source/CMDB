@@ -49,21 +49,37 @@ class _SummaryScreenState extends State<SummaryScreen> {
   int get _filled => _entries.where((e) => e.isComplete).length;
 
   Future<void> _exportCsv() async {
-    final csv = ExportService.generateCsv(_entries);
-    final dir = await getTemporaryDirectory();
-    final name = 'cmdb_${_date.toIso8601String().substring(0, 10)}.csv';
-    final file = File('${dir.path}/$name');
-    await file.writeAsString(csv, encoding: utf8);
-    await SharePlus.instance.share(ShareParams(files: [XFile(file.path)], text: 'Экспорт CMDB'));
+    try {
+      final csv = ExportService.generateCsv(_entries);
+      final dir = await getTemporaryDirectory();
+      await dir.create(recursive: true);
+      final name = 'cmdb_${_date.toIso8601String().substring(0, 10)}.csv';
+      final file = File('${dir.path}/$name');
+      await file.writeAsString(csv, encoding: utf8, flush: true);
+      await SharePlus.instance.share(ShareParams(files: [XFile(file.path)], text: 'Экспорт CMDB'));
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Не удалось экспортировать CSV: $e')),
+      );
+    }
   }
 
   Future<void> _exportXlsx() async {
-    final bytes = ExportService.generateXlsx(_entries);
-    final dir = await getTemporaryDirectory();
-    final name = 'cmdb_${_date.toIso8601String().substring(0, 10)}.xlsx';
-    final file = File('${dir.path}/$name');
-    await file.writeAsBytes(bytes);
-    await SharePlus.instance.share(ShareParams(files: [XFile(file.path)], text: 'Экспорт CMDB'));
+    try {
+      final bytes = ExportService.generateXlsx(_entries);
+      final dir = await getTemporaryDirectory();
+      await dir.create(recursive: true);
+      final name = 'cmdb_${_date.toIso8601String().substring(0, 10)}.xlsx';
+      final file = File('${dir.path}/$name');
+      await file.writeAsBytes(bytes, flush: true);
+      await SharePlus.instance.share(ShareParams(files: [XFile(file.path)], text: 'Экспорт CMDB'));
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Не удалось экспортировать XLSX: $e')),
+      );
+    }
   }
 
   Future<void> _importCmdb() async {
@@ -105,16 +121,27 @@ class _SummaryScreenState extends State<SummaryScreen> {
       );
       return;
     }
-    final now = DateTime.now();
-    final json = CmdbExportService.buildExportJson(toExport, now);
-    final dir = await getDownloadsDirectory() ?? await getTemporaryDirectory();
-    final name =
-        'cmdb_${now.year.toString().padLeft(4, '0')}${now.month.toString().padLeft(2, '0')}${now.day.toString().padLeft(2, '0')}_${now.hour.toString().padLeft(2, '0')}${now.minute.toString().padLeft(2, '0')}.cmdb.json';
-    final file = File('${dir.path}/$name');
-    await file.writeAsString(json, encoding: utf8);
-    await DatabaseHelper.instance.markEntriesExported(toExport.where((e) => e.id != null).map((e) => e.id!).toList());
-    await SharePlus.instance.share(ShareParams(files: [XFile(file.path)], text: 'Выгрузка для CMDB'));
-    _load();
+    try {
+      final now = DateTime.now();
+      final json = CmdbExportService.buildExportJson(toExport, now);
+      // Пишем во временную папку приложения: она всегда доступна для записи
+      // на Android (scoped storage), в отличие от папки «Загрузки».
+      final dir = await getTemporaryDirectory();
+      await dir.create(recursive: true);
+      final name =
+          'cmdb_${now.year.toString().padLeft(4, '0')}${now.month.toString().padLeft(2, '0')}${now.day.toString().padLeft(2, '0')}_${now.hour.toString().padLeft(2, '0')}${now.minute.toString().padLeft(2, '0')}.cmdb.json';
+      final file = File('${dir.path}/$name');
+      await file.writeAsString(json, encoding: utf8, flush: true);
+      await SharePlus.instance.share(ShareParams(files: [XFile(file.path)], text: 'Выгрузка для CMDB'));
+      await DatabaseHelper.instance.markEntriesExported(toExport.where((e) => e.id != null).map((e) => e.id!).toList());
+      if (!mounted) return;
+      _load();
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Не удалось выгрузить для CMDB: $e')),
+      );
+    }
   }
 
   @override

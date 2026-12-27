@@ -13,7 +13,7 @@ class AboutScreen extends StatelessWidget {
           children: const [
             Text('CMDB Сканер', style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold)),
             SizedBox(height: 8),
-            Text('Версия: 1.4.1 (сборка 7)'),
+            Text('Версия: 1.4.2 (сборка 8)'),
             SizedBox(height: 16),
             Text('Офлайн Android-приложение для учёта оборудования. '
                 'Сканирует коды, ведёт локальную базу техники, '
@@ -23,7 +23,7 @@ class AboutScreen extends StatelessWidget {
             SizedBox(height: 16),
             Text('Список изменений', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
             SizedBox(height: 8),
-            Text('1.4.1:'),
+            Text('1.4.2:'),
             Text('• Объединение сканера и мини-CMDB в одно приложение.'),
             Text('• Вкладка «Техника»: локальная база устройств, поиск, фильтр по типу.'),
             Text('• Карточка устройства с ручным редактированием.'),
