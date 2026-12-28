@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
@@ -180,26 +181,25 @@ class _TechScreenState extends State<TechScreen> {
       return;
     }
 
-    XlsxHeaderInfo info;
-    try {
-      info = DeviceXlsxImportService.inspect(bytes);
-    } catch (e) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Ошибка разбора Excel: $e')),
-      );
-      return;
-    }
-
     XlsxImportData data;
     try {
-      data = DeviceXlsxImportService.parseBytes(bytes);
+      data = await _readXlsxWithProgress(bytes);
     } catch (e) {
       if (!mounted) return;
+      XlsxHeaderInfo info;
+      try {
+        info = await _inspectXlsxWithProgress(bytes);
+      } catch (e2) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Ошибка разбора Excel: $e2')),
+        );
+        return;
+      }
       final mapping = await _showXlsxColumnMapping(info.headers, info.autoMapping);
       if (mapping == null || !mounted) return;
       try {
-        data = DeviceXlsxImportService.parseBytes(bytes, columnMap: mapping);
+        data = await _readXlsxWithProgress(bytes, columnMap: mapping);
       } catch (e2) {
         if (!mounted) return;
         ScaffoldMessenger.of(context).showSnackBar(
@@ -276,6 +276,93 @@ class _TechScreenState extends State<TechScreen> {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('Не удалось загрузить из Excel: $e')),
       );
+    }
+  }
+
+  Future<XlsxImportData> _readXlsxWithProgress(
+    Uint8List bytes, {
+    Map<String, int>? columnMap,
+  }) async {
+    final progress = ValueNotifier<int>(0);
+    showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Чтение таблицы'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const CircularProgressIndicator(),
+            const SizedBox(height: 12),
+            ValueListenableBuilder<int>(
+              valueListenable: progress,
+              builder: (_, value, __) => Text('Прочитано строк: $value'),
+            ),
+          ],
+        ),
+      ),
+    );
+    try {
+      final result = columnMap == null
+          ? await DeviceXlsxImportService.parseBytesAsync(
+              bytes,
+              onProgress: (n) => progress.value = n,
+            )
+          : await DeviceXlsxImportService.parseBytesAsync(
+              bytes,
+              columnMap: columnMap,
+              onProgress: (n) => progress.value = n,
+            );
+      if (mounted) {
+        Navigator.of(context, rootNavigator: true).pop();
+      }
+      return result;
+    } catch (e) {
+      if (mounted) {
+        Navigator.of(context, rootNavigator: true).pop();
+      }
+      rethrow;
+    } finally {
+      progress.dispose();
+    }
+  }
+
+  Future<XlsxHeaderInfo> _inspectXlsxWithProgress(Uint8List bytes) async {
+    final progress = ValueNotifier<int>(0);
+    showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Чтение заголовков'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const CircularProgressIndicator(),
+            const SizedBox(height: 12),
+            ValueListenableBuilder<int>(
+              valueListenable: progress,
+              builder: (_, value, __) => Text('Прочитано строк: $value'),
+            ),
+          ],
+        ),
+      ),
+    );
+    try {
+      final result = await DeviceXlsxImportService.inspectAsync(
+        bytes,
+        onProgress: (n) => progress.value = n,
+      );
+      if (mounted) {
+        Navigator.of(context, rootNavigator: true).pop();
+      }
+      return result;
+    } catch (e) {
+      if (mounted) {
+        Navigator.of(context, rootNavigator: true).pop();
+      }
+      rethrow;
+    } finally {
+      progress.dispose();
     }
   }
 

@@ -1,5 +1,7 @@
 import 'dart:convert';
 import 'package:archive/archive.dart';
+import 'dart:async';
+import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'package:excel/excel.dart';
@@ -83,14 +85,16 @@ class DeviceXlsxImportService {
     'manufactureDate': ['датапроизводства', 'manufacturedate', 'годвыпуска'],
   };
 
-  static XlsxHeaderInfo inspect(Uint8List bytes) {
+  static XlsxHeaderInfo inspect(Uint8List bytes, {SendPort? progressPort}) {
     final excel = _decode(bytes);
     final sheet = _selectSheet(excel);
     if (sheet.maxRows == 0) {
       throw const FormatException('Файл пуст: нет листов с данными');
     }
+    progressPort?.send(0);
     final headerRow = _findHeaderRow(sheet);
     final headers = _readHeaderRow(sheet, headerRow);
+    progressPort?.send(sheet.maxRows);
     final cleanHeaders = headers.map((h) => h.trim()).toList();
     final mapping = _autoMap(cleanHeaders);
     return XlsxHeaderInfo(
@@ -100,7 +104,7 @@ class DeviceXlsxImportService {
     );
   }
 
-  static XlsxImportData parseBytes(Uint8List bytes, {Map<String, int>? columnMap}) {
+  static XlsxImportData parseBytes(Uint8List bytes, {Map<String, int>? columnMap, SendPort? progressPort}) {
     final excel = _decode(bytes);
     final sheet = _selectSheet(excel);
     if (sheet.maxRows == 0) {
@@ -110,6 +114,9 @@ class DeviceXlsxImportService {
     final headerRow = _findHeaderRow(sheet);
     final headers = _readHeaderRow(sheet, headerRow);
     final cleanHeaders = headers.map((h) => h.trim()).toList();
+    final columnCount = cleanHeaders.length;
+    final totalRows = sheet.maxRows - headerRow - 1;
+    progressPort?.send(0);
 
     final colIndex = columnMap != null
         ? Map<String, int>.from(columnMap)
@@ -130,9 +137,17 @@ class DeviceXlsxImportService {
     final devices = <Device>[];
     int skipped = 0;
     for (int r = headerRow + 1; r < sheet.maxRows; r++) {
-      final row = sheet.row(r);
+      final rawRow = sheet.row(r);
+      // Normalize row length to the header width: pad missing cells with empty
+      // values and ignore cells beyond the header columns. This prevents column
+      // shift on jagged rows, blank columns and skipped parser cells.
+      final row = List<Data?>.filled(columnCount > 0 ? columnCount : rawRow.length, null);
+      for (int i = 0; i < rawRow.length && i < row.length; i++) {
+        row[i] = rawRow[i];
+      }
       final allEmpty = row.every((c) => _cellToString(c).trim().isEmpty);
       if (allEmpty) continue;
+      progressPort?.send(r - headerRow);
 
       final serial = colIndex.containsKey('serialNumber')
           ? getCell(row, colIndex['serialNumber']!)
@@ -183,12 +198,94 @@ class DeviceXlsxImportService {
       throw const FormatException('В файле нет строк с данными устройств');
     }
 
+    progressPort?.send(totalRows);
     return XlsxImportData(
       devices: devices,
       skippedRows: skipped,
       headers: cleanHeaders.where((h) => h.trim().isNotEmpty).toList(),
       headerRowIndex: headerRow,
     );
+  }
+
+  static Future<XlsxHeaderInfo> inspectAsync(
+    Uint8List bytes, {
+    void Function(int rows)? onProgress,
+  }) async {
+    final rp = ReceivePort();
+    final completer = Completer<XlsxHeaderInfo>();
+    Isolate? isolate;
+    try {
+      isolate = await Isolate.spawn(
+        _inspectIsolateEntry,
+        <Object?>[bytes, rp.sendPort],
+        errorsAreFatal: true,
+      );
+      await for (final message in rp) {
+        if (message is int) {
+          onProgress?.call(message);
+        } else if (message is Map) {
+          final ok = message['ok'] == true;
+          if (ok) {
+            completer.complete(message['value'] as XlsxHeaderInfo);
+          } else {
+            completer.completeError(
+              FormatException((message['error'] ?? 'Ошибка чтения').toString()),
+            );
+          }
+          rp.close();
+          isolate.kill(priority: Isolate.immediate);
+          break;
+        }
+      }
+    } catch (e) {
+      rp.close();
+      isolate?.kill(priority: Isolate.immediate);
+      if (!completer.isCompleted) {
+        completer.completeError(e);
+      }
+    }
+    return completer.future;
+  }
+
+  static Future<XlsxImportData> parseBytesAsync(
+    Uint8List bytes, {
+    Map<String, int>? columnMap,
+    void Function(int rows)? onProgress,
+  }) async {
+    final rp = ReceivePort();
+    final completer = Completer<XlsxImportData>();
+    Isolate? isolate;
+    try {
+      isolate = await Isolate.spawn(
+        _parseBytesIsolateEntry,
+        <Object?>[bytes, columnMap, rp.sendPort],
+        errorsAreFatal: true,
+      );
+      await for (final message in rp) {
+        if (message is int) {
+          onProgress?.call(message);
+        } else if (message is Map) {
+          final ok = message['ok'] == true;
+          if (ok) {
+            completer.complete(message['value'] as XlsxImportData);
+          } else {
+            completer.completeError(
+              FormatException((message['error'] ?? 'Ошибка чтения').toString()),
+            );
+          }
+          rp.close();
+          isolate.kill(priority: Isolate.immediate);
+          break;
+        }
+      }
+    } catch (e) {
+      rp.close();
+      isolate?.kill(priority: Isolate.immediate);
+      if (!completer.isCompleted) {
+        completer.completeError(e);
+      }
+    }
+    return completer.future;
   }
 
   static Excel _decode(Uint8List bytes) {
@@ -251,10 +348,15 @@ class DeviceXlsxImportService {
         hr = 0;
       }
       final headers = _readHeaderRow(s, hr);
-      final score = _matchedCount(headers);
-      if (score > bestScore || (score == bestScore && s.maxRows > bestRows)) {
+      final nonEmpty = headers.where((h) => h.trim().isNotEmpty).length;
+      // Prefer the first sheet that already has a recognizable table, instead
+      // of scoring and parsing every sheet.
+      if (nonEmpty >= 2) {
         best = s;
-        bestScore = score;
+        break;
+      }
+      if (best == null) {
+        best = s;
         bestRows = s.maxRows;
       }
     }
@@ -413,5 +515,31 @@ class DeviceXlsxImportService {
     if (v is BoolCellValue) return v.value.toString();
     if (v is FormulaCellValue) return v.toString();
     return v.toString();
+  }
+}
+void _inspectIsolateEntry(List<Object?> message) {
+  final bytes = message[0] as Uint8List;
+  final response = message[1] as SendPort;
+  try {
+    final info = DeviceXlsxImportService.inspect(bytes, progressPort: response);
+    response.send(<String, Object?>{'ok': true, 'value': info});
+  } catch (e) {
+    response.send(<String, Object?>{'ok': false, 'error': e.toString()});
+  }
+}
+
+void _parseBytesIsolateEntry(List<Object?> message) {
+  final bytes = message[0] as Uint8List;
+  final columnMap = message[1] as Map<String, int>?;
+  final response = message[2] as SendPort;
+  try {
+    final data = DeviceXlsxImportService.parseBytes(
+      bytes,
+      columnMap: columnMap,
+      progressPort: response,
+    );
+    response.send(<String, Object?>{'ok': true, 'value': data});
+  } catch (e) {
+    response.send(<String, Object?>{'ok': false, 'error': e.toString()});
   }
 }

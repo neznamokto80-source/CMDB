@@ -267,6 +267,7 @@ class XlsBiffParser {
         }
         _handleSheetRecord(rid, payload, sheet, sst, xfFormat, formats, dateMode);
       }
+      if (_sheetHasData(sheet)) break;
     }
 
     if (excel.sheets.isEmpty) {
@@ -400,6 +401,25 @@ class XlsBiffParser {
           } catch (_) {}
         }
         break;
+      case 0x0001: // BLANK
+        if (payload.length < 6) return;
+        final row = _u16(payload, 0);
+        final col = _u16(payload, 2);
+        // Keep the cell position so blank columns do not shift later data.
+        _setCell(sheet, row, col, TextCellValue(''), 0, xfFormat, formats, dateMode, isText: true);
+        break;
+      case 0x00BE: // MULBLANK
+        if (payload.length < 6) return;
+        final row = _u16(payload, 0);
+        final firstCol = _u16(payload, 2);
+        final lastCol = _u16(payload, payload.length - 2);
+        int p = 4;
+        for (int col = firstCol; col <= lastCol; col++) {
+          // xf is stored for each column; advance by 2 bytes.
+          if (p + 2 <= payload.length - 2) p += 2;
+          _setCell(sheet, row, col, TextCellValue(''), 0, xfFormat, formats, dateMode, isText: true);
+        }
+        break;
       default:
         break;
     }
@@ -426,6 +446,22 @@ class XlsBiffParser {
         _setCell(sheet, row, col, DoubleCellValue(d), xf, xfFormat, formats, dateMode, isText: false);
       }
     }
+  }
+
+  static bool _sheetHasData(Sheet sheet) {
+    final limit = sheet.maxRows < 20 ? sheet.maxRows : 20;
+    for (int r = 0; r < limit; r++) {
+      final row = sheet.row(r);
+      if (row.where((c) {
+        final v = c?.value;
+        if (v == null) return false;
+        final t = v is TextCellValue ? v.value.toString() : v.toString();
+        return t.trim().isNotEmpty;
+      }).length >= 2) {
+        return true;
+      }
+    }
+    return sheet.maxRows > 0;
   }
 
   static void _setCell(

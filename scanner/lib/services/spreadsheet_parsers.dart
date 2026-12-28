@@ -90,11 +90,10 @@ class OdsParser {
               }
             }
 
+            final valueToSet = cellValue ?? TextCellValue('');
             for (int cr = 0; cr < colRepeat; cr++) {
-              if (cellValue != null) {
-                final c = sheet.cell(CellIndex.indexByColumnRow(columnIndex: colIdx + cr, rowIndex: rowIdx));
-                c.value = cellValue;
-              }
+              final c = sheet.cell(CellIndex.indexByColumnRow(columnIndex: colIdx + cr, rowIndex: rowIdx));
+              c.value = valueToSet;
             }
 
             if (colSpan > 1 || rowSpan > 1) {
@@ -117,6 +116,28 @@ class OdsParser {
           rowIdx++;
         }
       }
+      // Stop after the first sheet that contains data, so empty/title sheets
+      // do not force parsing every table.
+      bool hasData = false;
+      for (int r = 0; r < sheet.maxRows && r < 20; r++) {
+        final row = sheet.row(r);
+        if (row.any((c) {
+          final v = c?.value;
+          if (v == null) return false;
+          final t = v is TextCellValue ? v.value.toString() : v.toString();
+          return t.trim().isNotEmpty;
+        })) {
+          hasData = true;
+          break;
+        }
+      }
+      if (hasData) {
+        sheetIndex++;
+        break;
+      }
+      try {
+        excel.delete(name);
+      } catch (_) {}
       sheetIndex++;
     }
 
@@ -228,6 +249,23 @@ class XlsbParser {
 
       final sheet = excel[sh.name];
       _parseSheet(sheetBytes, sheet, sst);
+      bool hasData = false;
+      for (int r = 0; r < sheet.maxRows && r < 20; r++) {
+        final row = sheet.row(r);
+        if (row.any((c) {
+          final v = c?.value;
+          if (v == null) return false;
+          final t = v is TextCellValue ? v.value.toString() : v.toString();
+          return t.trim().isNotEmpty;
+        })) {
+          hasData = true;
+          break;
+        }
+      }
+      if (hasData) break;
+      try {
+        excel.delete(sh.name);
+      } catch (_) {}
     }
 
     if (excel.sheets.isEmpty) excel['Sheet1'];
@@ -279,7 +317,7 @@ class XlsbParser {
     int? currentRow;
     pos = dataOffset;
     while (pos < data.length) {
-      final idRes = _readVarInt(data, pos);
+      final idRes = _readId(data, pos);
       if (idRes.$2 > data.length) break;
       pos = idRes.$2;
       final lenRes = _readVarInt(data, pos);
@@ -306,7 +344,7 @@ class XlsbParser {
         // style = _u32(payload, 4)
         CellValue? cv;
         if (recId == 0x0001) {
-          cv = null; // blank
+          cv = TextCellValue(''); // blank, but keep the column position
         } else if (recId == 0x0002) {
           // NUM (rk)
           if (payload.length >= 12) {
