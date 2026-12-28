@@ -52,12 +52,40 @@ class Badge(QLabel):
 
 
 class PageHeader(QWidget):
-    """Заголовок страницы: название, подзаголовок и слот действий справа."""
+    """Заголовок страницы: название, подзаголовок и слот действий справа.
+
+    actions_in_title_row=True ставит действия в одну строку с названием,
+    а подзаголовок переносит под неё.
+    """
 
     def __init__(self, title: str, subtitle: str = "",
-                 parent: QWidget | None = None) -> None:
+                 parent: QWidget | None = None,
+                 actions_in_title_row: bool = False) -> None:
         super().__init__(parent)
         self.setObjectName("page_header")
+        self.title_label = QLabel(title)
+        self.title_label.setObjectName("page_title")
+        self.subtitle_label = QLabel(subtitle)
+        self.subtitle_label.setObjectName("page_subtitle")
+        self.subtitle_label.setVisible(bool(subtitle))
+        self.actions_layout = QHBoxLayout()
+        self.actions_layout.setContentsMargins(0, 0, 0, 0)
+        self.actions_layout.setSpacing(8)
+
+        if actions_in_title_row:
+            root = QVBoxLayout(self)
+            root.setContentsMargins(0, 0, 0, 0)
+            root.setSpacing(2)
+            top = QHBoxLayout()
+            top.setContentsMargins(0, 0, 0, 0)
+            top.setSpacing(12)
+            top.addWidget(self.title_label)
+            top.addStretch(1)
+            top.addLayout(self.actions_layout)
+            root.addLayout(top)
+            root.addWidget(self.subtitle_label)
+            return
+
         layout = QHBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(12)
@@ -65,18 +93,9 @@ class PageHeader(QWidget):
         text_layout = QVBoxLayout()
         text_layout.setContentsMargins(0, 0, 0, 0)
         text_layout.setSpacing(2)
-        self.title_label = QLabel(title)
-        self.title_label.setObjectName("page_title")
         text_layout.addWidget(self.title_label)
-        self.subtitle_label = QLabel(subtitle)
-        self.subtitle_label.setObjectName("page_subtitle")
-        self.subtitle_label.setVisible(bool(subtitle))
         text_layout.addWidget(self.subtitle_label)
         layout.addLayout(text_layout, 1)
-
-        self.actions_layout = QHBoxLayout()
-        self.actions_layout.setContentsMargins(0, 0, 0, 0)
-        self.actions_layout.setSpacing(8)
         layout.addLayout(self.actions_layout)
 
     def add_action(self, widget: QWidget) -> None:
@@ -96,6 +115,35 @@ class SectionHeader(QLabel):
         self.setObjectName("section_header")
 
 
+class ElidedLabel(QLabel):
+    """Однострочная подпись с многоточием; полный текст — в подсказке."""
+
+    def __init__(self, text: str = "", parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._full_text = str(text or "")
+        self.setWordWrap(False)
+        self.setToolTip(self._full_text)
+        self._update_elided()
+
+    def set_full_text(self, text: str) -> None:
+        """Ставит полный текст и обрезает его по ширине виджета."""
+        self._full_text = str(text or "")
+        self.setToolTip(self._full_text)
+        self._update_elided()
+
+    def resizeEvent(self, event):  # noqa: N802 - имя из Qt
+        super().resizeEvent(event)
+        self._update_elided()
+
+    def _update_elided(self) -> None:
+        metrics = self.fontMetrics()
+        width = max(0, self.width())
+        self.setText(
+            metrics.elidedText(self._full_text, Qt.ElideRight, width)
+            if width else self._full_text
+        )
+
+
 class KpiCard(Card):
     """Информационная карточка статистики: значение, подпись, иконка."""
 
@@ -107,26 +155,27 @@ class KpiCard(Card):
         self._icon_labels: list[tuple[QLabel, str, int]] = []
 
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(16, 14, 16, 14)
-        layout.setSpacing(12)
+        layout.setContentsMargins(14, 8, 14, 8)
+        layout.setSpacing(10)
 
         text_layout = QVBoxLayout()
         text_layout.setContentsMargins(0, 0, 0, 0)
-        text_layout.setSpacing(4)
+        text_layout.setSpacing(2)
         self.title_label = QLabel(title)
         self.title_label.setObjectName("kpi_title")
-        self.title_label.setWordWrap(True)
+        self.title_label.setWordWrap(False)
         text_layout.addWidget(self.title_label)
 
         self.value_label = QLabel(str(value))
         self.value_label.setObjectName("kpi_value")
         text_layout.addWidget(self.value_label)
 
-        self.hint_label = QLabel(hint)
+        self.hint_label = ElidedLabel(hint, self)
         self.hint_label.setObjectName("kpi_hint")
-        self.hint_label.setWordWrap(True)
         self.hint_label.setVisible(bool(hint))
         text_layout.addWidget(self.hint_label)
+        # Прижимаем текст к верху, чтобы значения всех карточек были на одной линии.
+        text_layout.addStretch(1)
         layout.addLayout(text_layout, 1)
 
         self.icon_label = QLabel()
@@ -142,7 +191,7 @@ class KpiCard(Card):
         self.value_label.setText(str(value))
 
     def set_hint(self, hint: str) -> None:
-        self.hint_label.setText(hint)
+        self.hint_label.set_full_text(hint)
         self.hint_label.setVisible(bool(hint))
 
     def refresh_theme(self) -> None:
@@ -233,6 +282,7 @@ __all__ = [
     "ActionButton",
     "Badge",
     "Card",
+    "ElidedLabel",
     "EmptyState",
     "IconButton",
     "KpiCard",

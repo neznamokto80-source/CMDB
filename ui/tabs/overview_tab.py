@@ -42,7 +42,8 @@ from ui.design.widgets import (
     ActionButton,
     Badge,
     Card,
-        EmptyState,
+    ElidedLabel,
+    EmptyState,
     KpiCard,
     PageHeader,
     SectionHeader,
@@ -52,7 +53,7 @@ from utils.diff import describe_action
 from utils.export import default_name, export_csv
 from utils.fields import ENTITY_LABELS
 from utils.paths import app_dir
-from utils.timeutil import ISO_FORMAT, parse_iso, to_local_text
+from utils.timeutil import parse_iso
 from utils.validators import STATUS_LABELS
 
 logger = logging.getLogger(__name__)
@@ -111,6 +112,23 @@ CHART_GROUPS = (
     ("monitor", "Мониторы"),
     ("printer", "Принтеры"),
 )
+#: Вид техники → подпись и иконка для полного списка категорий.
+CATEGORY_META = {
+    "pc": ("ПК", "monitor"),
+    "laptop": ("Ноутбуки", "laptop"),
+    "monitor": ("Мониторы", "monitor"),
+    "printer": ("Принтеры", "printer"),
+    "phone": ("Телефоны", "phone"),
+    "scanner": ("Сканеры", "search"),
+    "сканер": ("Сканеры", "search"),
+    "ups": ("ИБП", "package"),
+    "ибп": ("ИБП", "package"),
+    "server": ("Серверы", "boxes"),
+    "сервер": ("Серверы", "boxes"),
+    "network": ("Сетевое оборудование", "globe"),
+    "net": ("Сетевое оборудование", "globe"),
+    "сетевое": ("Сетевое оборудование", "globe"),
+}
 STATUS_OVERVIEW = {"active": "В эксплуатации"}
 
 TABLE_LABELS = {
@@ -127,12 +145,11 @@ TABLE_LABELS = {
 }
 
 COLUMNS = (
-    ("inventory_no", "Инв. номер"),
+    ("inventory_no", "Инв. №"),
     ("device", "Устройство"),
-    ("owner", "Ответственный"),
-    ("workplace", "Рабочее место"),
+    ("owner", "Сотрудник"),
+    ("workplace", "Место"),
     ("status_label", "Статус"),
-    ("changed_at", "Последнее изменение"),
 )
 
 
@@ -142,6 +159,15 @@ def short_time(text: str) -> str:
         return parse_iso(str(text or "")).astimezone().strftime("%d.%m.%Y, %H:%M")
     except ValueError:
         return str(text or "")
+
+
+def short_fio(text: str) -> str:
+    """ФИО для узкой колонки: «Фёдоров Д.А.»."""
+    parts = str(text or "").split()
+    if len(parts) < 2:
+        return str(text or "")
+    initials = "".join(part[0].upper() + "." for part in parts[1:] if part)
+    return f"{parts[0]} {initials}"
 
 
 def _delta_text(value: int) -> str:
@@ -326,6 +352,9 @@ class OverviewTab(QWidget):
         self._page_rows: list[dict] = []
         self._draft_count = 0
         self._status_labels: dict[str, str] = {}
+        # Раскрыт ли полный список категорий техники.
+        self._categories_expanded = False
+        self._category_icons: list[tuple[QLabel, str]] = []
         self._build_ui()
         self.refresh()
 
@@ -350,11 +379,45 @@ class OverviewTab(QWidget):
         root.setContentsMargins(20, 18, 20, 20)
         root.setSpacing(16)
 
-        # Заголовок страницы.
+        # Заголовок страницы и быстрые действия в одной строке с ним.
         self.header = PageHeader(
-            "Обзор", "Сводка по оборудованию, рабочим местам и пользователям"
+            "Обзор", "Сводка по оборудованию, рабочим местам и пользователям",
+            self.page, actions_in_title_row=True,
         )
+        self.header.actions_layout.setSpacing(6)
         root.addWidget(self.header)
+
+        quick_specs = (
+            ("add_computer", "Компьютер", "Добавить компьютер"),
+            ("add_laptop", "Ноутбук", "Добавить ноутбук"),
+            ("add_equipment", "Оборудование", "Добавить оборудование"),
+            ("add_user", "Пользователь", "Добавить пользователя"),
+            ("add_workplace", "Рабочее место", "Добавить рабочее место"),
+        )
+        for code, title, tooltip in quick_specs:
+            button = ActionButton(title, "quick_action", "plus", self.header)
+            button.setObjectName("quick_action")
+            button.setToolTip(tooltip)
+            button.setCursor(Qt.PointingHandCursor)
+            if code == "add_equipment":
+                menu = QMenu(button)
+                for sub_code, sub_title in (
+                    ("add_printer", "Принтер"),
+                    ("add_monitor", "Монитор"),
+                    ("add_phone", "Телефон"),
+                ):
+                    action = menu.addAction(sub_title)
+                    action.setData(sub_code)
+                    action.triggered.connect(
+                        lambda _checked=False, value=sub_code: self.quickActionRequested.emit(value)
+                    )
+                button.setMenu(menu)
+            else:
+                button.clicked.connect(
+                    lambda _checked=False, value=code: self.quickActionRequested.emit(value)
+                )
+            self.quick_buttons[code] = button
+            self.header.add_action(button)
 
         # Карточки статистики (сетка перестраивается по ширине окна).
         self.kpi_grid = QGridLayout()
@@ -389,7 +452,11 @@ class OverviewTab(QWidget):
         statuses_layout = QVBoxLayout(statuses_card)
         statuses_layout.setContentsMargins(16, 14, 16, 16)
         statuses_layout.setSpacing(10)
-        statuses_layout.addWidget(SectionHeader("Распределение оборудования по статусам", statuses_card))
+        statuses_header = SectionHeader(
+            "Распределение оборудования по статусам", statuses_card
+        )
+        statuses_header.setWordWrap(True)
+        statuses_layout.addWidget(statuses_header)
         self.status_rows_layout = QVBoxLayout()
         self.status_rows_layout.setContentsMargins(0, 0, 0, 0)
         self.status_rows_layout.setSpacing(10)
@@ -401,90 +468,8 @@ class OverviewTab(QWidget):
         self.distribution_grid.setColumnStretch(0, 1)
         self.distribution_grid.setColumnStretch(1, 1)
 
-        # Таблица учёта оборудования (расширенный обзор 3.12).
-        root.addWidget(self._build_table_panel())
-
-        # Последние изменения и последние действия пользователей.
-        activity_grid = QGridLayout()
-        activity_grid.setContentsMargins(0, 0, 0, 0)
-        activity_grid.setHorizontalSpacing(12)
-        activity_grid.setVerticalSpacing(12)
-        root.addLayout(activity_grid)
-
-        changes_card = Card(self.page)
-        changes_layout = QVBoxLayout(changes_card)
-        changes_layout.setContentsMargins(16, 14, 16, 16)
-        changes_layout.setSpacing(10)
-        changes_layout.addWidget(SectionHeader("Последние изменения", changes_card))
-        self.changes_table = self._make_table(
-            ["Когда", "Объект", "Ключ", "Действие", "Кто"], changes_card
-        )
-        self.changes_table.doubleClicked.connect(self._open_change_row)
-        changes_layout.addWidget(self.changes_table)
-        self.changes_empty = EmptyState("Изменений пока нет", changes_card)
-        self.changes_empty.setVisible(False)
-        changes_layout.addWidget(self.changes_empty)
-        activity_grid.addWidget(changes_card, 0, 0)
-
-        actions_card = Card(self.page)
-        actions_layout = QVBoxLayout(actions_card)
-        actions_layout.setContentsMargins(16, 14, 16, 16)
-        actions_layout.setSpacing(10)
-        actions_layout.addWidget(SectionHeader("Последние действия пользователей", actions_card))
-        self.actions_table = self._make_table(
-            ["Когда", "Кто", "Действие", "Объект"], actions_card
-        )
-        actions_layout.addWidget(self.actions_table)
-        self.actions_empty = EmptyState("Действий пользователей пока нет", actions_card)
-        self.actions_empty.setVisible(False)
-        actions_layout.addWidget(self.actions_empty)
-        activity_grid.addWidget(actions_card, 0, 1)
-        activity_grid.setColumnStretch(0, 1)
-        activity_grid.setColumnStretch(1, 1)
-
-        # Быстрые действия.
-        quick_card = Card(self.page)
-        quick_layout = QVBoxLayout(quick_card)
-        quick_layout.setContentsMargins(16, 14, 16, 16)
-        quick_layout.setSpacing(10)
-        quick_layout.addWidget(SectionHeader("Быстрые действия", quick_card))
-        self.quick_layout = QHBoxLayout()
-        self.quick_layout.setContentsMargins(0, 0, 0, 0)
-        self.quick_layout.setSpacing(8)
-        quick_layout.addLayout(self.quick_layout)
-
-        quick_specs = (
-            ("add_computer", "Добавить компьютер", "monitor"),
-            ("add_laptop", "Добавить ноутбук", "laptop"),
-            ("add_equipment", "Добавить оборудование", "printer"),
-            ("add_user", "Добавить пользователя", "users"),
-            ("add_workplace", "Добавить рабочее место", "armchair"),
-        )
-        for code, title, icon_name in quick_specs:
-            button = ActionButton(title, "quick_action", icon_name, quick_card)
-            button.setObjectName("quick_action")
-            button.setCursor(Qt.PointingHandCursor)
-            if code == "add_equipment":
-                menu = QMenu(button)
-                for sub_code, sub_title in (
-                    ("add_printer", "Принтер"),
-                    ("add_monitor", "Монитор"),
-                    ("add_phone", "Телефон"),
-                ):
-                    action = menu.addAction(sub_title)
-                    action.setData(sub_code)
-                    action.triggered.connect(
-                        lambda _checked=False, value=sub_code: self.quickActionRequested.emit(value)
-                    )
-                button.setMenu(menu)
-            else:
-                button.clicked.connect(
-                    lambda _checked=False, value=code: self.quickActionRequested.emit(value)
-                )
-            self.quick_buttons[code] = button
-            self.quick_layout.addWidget(button)
-        self.quick_layout.addStretch(1)
-        root.addWidget(quick_card)
+        # Учёт оборудования, последние изменения и действия — один блок из трёх колонок.
+        root.addWidget(self._build_activity_panel())
         root.addStretch(1)
 
         self._update_layout(self.width())
@@ -497,41 +482,109 @@ class OverviewTab(QWidget):
         table.setSelectionBehavior(QAbstractItemView.SelectRows)
         table.setSelectionMode(QAbstractItemView.SingleSelection)
         table.setAlternatingRowColors(True)
+        table.setWordWrap(False)
+        table.setTextElideMode(Qt.ElideRight)
+        table.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         table.verticalHeader().setVisible(False)
         table.horizontalHeader().setStretchLastSection(True)
         table.horizontalHeader().setSectionResizeMode(QHeaderView.Interactive)
-        table.setMinimumHeight(210)
+        table.horizontalHeader().setMinimumSectionSize(24)
+        # Колонки могут сжиматься: при тесной ширине появляется своя прокрутка.
+        table.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Expanding)
+        table.setMinimumHeight(36 + PAGE_SIZE * ROW_HEIGHT + 6)
         return table
+
+    def _build_activity_panel(self) -> Card:
+        """Один блок из трёх колонок: учёт, последние изменения и действия."""
+        panel = Card(self.page)
+        layout = QHBoxLayout(panel)
+        layout.setContentsMargins(16, 14, 16, 16)
+        layout.setSpacing(12)
+
+        # Пропорции 55% / 25% / 20%: таблице учёта нужно больше всего места.
+        layout.addLayout(self._build_equipment_column(panel), 11)
+
+        changes_column = QVBoxLayout()
+        changes_column.setSpacing(10)
+        changes_header = ElidedLabel("Последние изменения", panel)
+        changes_header.setObjectName("section_header")
+        changes_column.addWidget(changes_header)
+        self.changes_table = self._make_table(
+            ["Время", "Объект", "Ключ", "Действ.", "Кто"], panel
+        )
+        self.changes_table.doubleClicked.connect(self._open_change_row)
+        changes_head = self.changes_table.horizontalHeader()
+        changes_head.setStretchLastSection(False)
+        changes_head.setSectionResizeMode(0, QHeaderView.ResizeToContents)
+        changes_head.setSectionResizeMode(1, QHeaderView.Stretch)
+        changes_head.setSectionResizeMode(2, QHeaderView.Interactive)
+        changes_head.setSectionResizeMode(3, QHeaderView.ResizeToContents)
+        changes_head.setSectionResizeMode(4, QHeaderView.Stretch)
+        self.changes_table.setColumnWidth(2, 64)
+        changes_column.addWidget(self.changes_table)
+        self.changes_empty = EmptyState("Изменений пока нет", panel)
+        self.changes_empty.setVisible(False)
+        changes_column.addWidget(self.changes_empty)
+        layout.addLayout(changes_column, 5)
+
+        actions_column = QVBoxLayout()
+        actions_column.setSpacing(10)
+        actions_header = ElidedLabel("Последние действия пользователей", panel)
+        actions_header.setObjectName("section_header")
+        actions_column.addWidget(actions_header)
+        self.actions_table = self._make_table(
+            ["Время", "Кто", "Действие", "Объект"], panel
+        )
+        actions_head = self.actions_table.horizontalHeader()
+        actions_head.setStretchLastSection(False)
+        actions_head.setSectionResizeMode(0, QHeaderView.ResizeToContents)
+        actions_head.setSectionResizeMode(1, QHeaderView.ResizeToContents)
+        actions_head.setSectionResizeMode(2, QHeaderView.Stretch)
+        actions_head.setSectionResizeMode(3, QHeaderView.Interactive)
+        self.actions_table.setColumnWidth(3, 60)
+        actions_column.addWidget(self.actions_table)
+        self.actions_empty = EmptyState("Действий пользователей пока нет", panel)
+        self.actions_empty.setVisible(False)
+        actions_column.addWidget(self.actions_empty)
+        layout.addLayout(actions_column, 4)
+        return panel
 
     # ------------------------------------------------------------------ #
     #  Расширенный обзор: таблица устройств
     # ------------------------------------------------------------------ #
-    def _build_table_panel(self) -> QFrame:
-        panel = QFrame()
-        panel.setObjectName("panel")
+    def _build_equipment_column(self, parent: QWidget) -> QVBoxLayout:
+        """Колонка «Учёт оборудования»: кнопки, таблица и пейджер."""
+        column = QVBoxLayout()
+        column.setSpacing(0)
+        panel = QWidget(parent)
         layout = QVBoxLayout(panel)
-        layout.setContentsMargins(14, 10, 14, 10)
-        layout.setSpacing(8)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(10)
 
+        # Заголовок и кнопки — в одной строке и одной высоты, чтобы шапки таблиц
+        # были на одном уровне по вертикали.
         head = QHBoxLayout()
-        title = QLabel("Учёт оборудования")
-        title.setObjectName("section_title")
-        head.addWidget(title)
+        head.setSpacing(6)
+        head.addWidget(SectionHeader("Учёт оборудования", panel), 0, Qt.AlignVCenter)
         head.addStretch(1)
-
         self.filters_button = QPushButton("Фильтры")
-        self.filters_button.setObjectName("secondary")
+        self.filters_button.setObjectName("overview_action")
+        self.filters_button.setToolTip("Фильтр по статусу")
         self.filters_button.setMenu(self._build_filters_menu())
         self.export_button = QPushButton("Экспорт")
-        self.export_button.setObjectName("secondary")
+        self.export_button.setObjectName("overview_action")
+        self.export_button.setToolTip("Выгрузить список в CSV")
         self.export_button.clicked.connect(self.export_csv)
         self.more_button = QPushButton("Ещё")
-        self.more_button.setObjectName("secondary")
+        self.more_button.setObjectName("overview_action")
         self.more_button.setToolTip("Другие действия")
         self.more_button.setMenu(self._build_more_menu())
-        head.addWidget(self.filters_button)
-        head.addWidget(self.export_button)
-        head.addWidget(self.more_button)
+        for button in (self.filters_button, self.export_button, self.more_button):
+            # Кнопки компактные и сжимаются, если колонка узкая.
+            button.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+            button.setCursor(Qt.PointingHandCursor)
+            head.addWidget(button, 0, Qt.AlignVCenter)
+        head.addStretch(1)
         layout.addLayout(head)
 
         self.table = QTableWidget(PAGE_SIZE, len(COLUMNS))
@@ -544,17 +597,20 @@ class OverviewTab(QWidget):
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SingleSelection)
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.table.setWordWrap(False)
+        self.table.setTextElideMode(Qt.ElideRight)
+        self.table.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.table.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.table.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
         self.table.setFocusPolicy(Qt.NoFocus)
         header = self.table.horizontalHeader()
-        header.setMinimumSectionSize(48)
+        header.setMinimumSectionSize(36)
         header.setStretchLastSection(False)
         header.setSectionResizeMode(0, QHeaderView.ResizeToContents)
         header.setSectionResizeMode(1, QHeaderView.Stretch)
         header.setSectionResizeMode(2, QHeaderView.ResizeToContents)
         header.setSectionResizeMode(3, QHeaderView.ResizeToContents)
         header.setSectionResizeMode(4, QHeaderView.ResizeToContents)
-        header.setSectionResizeMode(5, QHeaderView.ResizeToContents)
         header.setDefaultAlignment(Qt.AlignLeft | Qt.AlignVCenter)
         header.setSortIndicatorShown(True)
         header.setSortIndicator(0, Qt.AscendingOrder)
@@ -564,16 +620,18 @@ class OverviewTab(QWidget):
         self.table.setFixedHeight(36 + PAGE_SIZE * ROW_HEIGHT + 6)
         layout.addWidget(self.table)
 
-        pager_row = QHBoxLayout()
         self.range_label = QLabel("Показано 0 из 0")
         self.range_label.setObjectName("stat_note")
-        pager_row.addWidget(self.range_label)
-        pager_row.addStretch(1)
+        layout.addWidget(self.range_label)
+        pager_row = QHBoxLayout()
+        pager_row.setSpacing(4)
         self.pager_box = QHBoxLayout()
         self.pager_box.setSpacing(4)
         pager_row.addLayout(self.pager_box)
+        pager_row.addStretch(1)
         layout.addLayout(pager_row)
-        return panel
+        column.addWidget(panel)
+        return column
 
     def _build_donut_panel(self) -> Card:
         panel = Card(self.page)
@@ -594,12 +652,41 @@ class OverviewTab(QWidget):
         self.all_categories_button.setObjectName("secondary")
         self.all_categories_button.setCursor(Qt.PointingHandCursor)
         self.all_categories_button.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-        self.all_categories_button.setIcon(icons.get_icon("chevron-right"))
-        self.all_categories_button.clicked.connect(
-            lambda: self.sectionRequested.emit("computers")
-        )
+        self.all_categories_button.clicked.connect(self._toggle_categories)
         layout.addWidget(self.all_categories_button)
+
+        # Полный список категорий техники: раскрывается вниз по кнопке.
+        self.categories_scroll = QScrollArea(panel)
+        self.categories_scroll.setObjectName("categories_scroll")
+        self.categories_scroll.setWidgetResizable(True)
+        self.categories_scroll.setFrameShape(QFrame.NoFrame)
+        self.categories_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.categories_scroll.setFixedHeight(180)
+        self.categories_scroll.setVisible(False)
+        self.categories_container = QWidget()
+        self.categories_container.setObjectName("categories_box")
+        self.categories_layout = QVBoxLayout(self.categories_container)
+        self.categories_layout.setContentsMargins(0, 0, 4, 0)
+        self.categories_layout.setSpacing(6)
+        self.categories_scroll.setWidget(self.categories_container)
+        layout.addWidget(self.categories_scroll)
+        self._update_categories_button()
         return panel
+
+    def _toggle_categories(self) -> None:
+        """Разворачивает или сворачивает полный список категорий техники."""
+        self._categories_expanded = not self._categories_expanded
+        self.categories_scroll.setVisible(self._categories_expanded)
+        self._update_categories_button()
+
+    def _update_categories_button(self) -> None:
+        """Меняет стрелку кнопки «Все категории» по состоянию списка."""
+        name = "chevron-down" if self._categories_expanded else "chevron-right"
+        self.all_categories_button.setIcon(icons.get_icon(name))
+        self.all_categories_button.setToolTip(
+            "Свернуть список категорий" if self._categories_expanded
+            else "Показать все категории техники"
+        )
 
     def _build_filters_menu(self) -> QMenu:
         menu = QMenu(self)
@@ -789,7 +876,7 @@ class OverviewTab(QWidget):
         for row_index, row in enumerate(rows):
             table_name = str(row.get("table_name") or "")
             values = (
-                to_local_text(str(row.get("changed_at") or "")),
+                short_time(str(row.get("changed_at") or "")),
                 ENTITY_LABELS.get(table_name, table_name),
                 str(row.get("business_key") or ""),
                 describe_action(str(row.get("action") or "")),
@@ -802,8 +889,6 @@ class OverviewTab(QWidget):
                 self.changes_table.setItem(row_index, column, item)
         self.changes_table.setVisible(bool(rows))
         self.changes_empty.setVisible(not rows)
-        if rows:
-            self.changes_table.resizeColumnsToContents()
 
     def _fill_user_actions(self) -> None:
         """Заполняет таблицу последних действий пользователей (auth_events)."""
@@ -818,7 +903,7 @@ class OverviewTab(QWidget):
             target = str(row.get("target") or "")
             details = str(row.get("details") or "")
             values = (
-                to_local_text(str(row.get("occurred_at") or "")),
+                short_time(str(row.get("occurred_at") or "")),
                 str(row.get("actor") or target),
                 EVENT_LABELS.get(event_type, event_type),
                 target or details,
@@ -829,8 +914,6 @@ class OverviewTab(QWidget):
                 )
         self.actions_table.setVisible(bool(rows))
         self.actions_empty.setVisible(not rows)
-        if rows:
-            self.actions_table.resizeColumnsToContents()
 
     def _open_change_row(self, index) -> None:
         """Двойной клик по изменению открывает карточку объекта, если можно."""
@@ -893,13 +976,13 @@ class OverviewTab(QWidget):
         self._render_pager(pages)
 
     def _fill_row(self, row_index: int, row: dict) -> None:
+        changed = short_time(str(row.get("changed_at") or ""))
         values = (
             str(row.get("inventory_no") or ""),
             str(row.get("device") or "—"),
-            str(row.get("owner") or "—"),
+            short_fio(str(row.get("owner") or "")) or "—",
             str(row.get("workplace") or "—"),
             str(row.get("status_label") or ""),
-            short_time(str(row.get("changed_at") or "")),
         )
         for column, value in enumerate(values):
             item = QTableWidgetItem(value)
@@ -907,18 +990,14 @@ class OverviewTab(QWidget):
                 raw = str(row.get("status") or "")
                 item.setData(Qt.UserRole, raw)
                 item.setToolTip(value)
+            elif column == 0:
+                item.setToolTip(
+                    f"{value}\nИзменено: {changed}" if changed else value
+                )
             elif column == 1:
-                kind = str(row.get("device_type") or "")
-                icon_name = {
-                    "pc": "monitor",
-                    "laptop": "laptop",
-                    "monitor": "monitor",
-                    "printer": "printer",
-                    "phone": "phone",
-                }.get(kind, "monitor")
-                item.setIcon(icons.get_icon(icon_name))
-            if column in (0, 5):
                 item.setToolTip(value)
+            elif column == 2:
+                item.setToolTip(str(row.get("owner") or value))
             self.table.setItem(row_index, column, item)
 
     def _render_pager(self, pages: int) -> None:
@@ -949,7 +1028,6 @@ class OverviewTab(QWidget):
             self.pager_box.addWidget(button)
         nxt = QPushButton(">")
         nxt.setObjectName("pager")
-        nxt.setIcon(icons.get_icon("chevron-right"))
         nxt.setEnabled(self._page < pages)
         nxt.setToolTip("Следующая страница")
         nxt.clicked.connect(lambda: self._go_page(self._page + 1))
@@ -1056,6 +1134,7 @@ class OverviewTab(QWidget):
             for index, (label, count) in enumerate(groups)
         ]
         self.donut.set_data(items, total)
+        self._fill_categories(counts, total)
 
         while self.legend_box.count():
             item = self.legend_box.takeAt(0)
@@ -1088,6 +1167,50 @@ class OverviewTab(QWidget):
             row_layout.setContentsMargins(0, 0, 0, 0)
             self.legend_box.addWidget(holder)
 
+    def _fill_categories(self, counts: dict[str, int], total: int) -> None:
+        """Полный список категорий техники: иконка, название, число и доля."""
+        while self.categories_layout.count():
+            item = self.categories_layout.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.deleteLater()
+        self._category_icons = []
+        items = sorted(
+            ((kind, int(count)) for kind, count in counts.items() if int(count) > 0),
+            key=lambda pair: (
+                -pair[1], CATEGORY_META.get(pair[0], (pair[0] or "Прочее", ""))[0]
+            ),
+        )
+        if not items:
+            empty = QLabel("Данных пока нет.")
+            empty.setObjectName("stat_note")
+            self.categories_layout.addWidget(empty)
+            self.categories_scroll.setFixedHeight(48)
+            return
+        for kind, count in items:
+            title, icon_name = CATEGORY_META.get(kind, (kind or "Прочее", "boxes"))
+            holder = QWidget(self.categories_container)
+            row = QHBoxLayout(holder)
+            row.setContentsMargins(0, 0, 0, 0)
+            row.setSpacing(8)
+            icon_label = QLabel(holder)
+            icon_label.setObjectName("stat_icon")
+            icon_label.setFixedWidth(22)
+            icon_label.setPixmap(icons.icon_pixmap(icon_name, 18))
+            row.addWidget(icon_label)
+            self._category_icons.append((icon_label, icon_name))
+            name = QLabel(title, holder)
+            name.setObjectName("stat_label")
+            row.addWidget(name)
+            row.addStretch(1)
+            share = round(count * 100 / total) if total else 0
+            value = QLabel(f"{count} ({share}%)", holder)
+            value.setObjectName("stat_note")
+            row.addWidget(value)
+            self.categories_layout.addWidget(holder)
+        self.categories_layout.addStretch(1)
+        self.categories_scroll.setFixedHeight(min(len(items) * 26 + 6, 180))
+
     # ------------------------------------------------------------------ #
     #  Тема и роль
     # ------------------------------------------------------------------ #
@@ -1099,8 +1222,10 @@ class OverviewTab(QWidget):
             row.refresh_theme()
         for button in self.quick_buttons.values():
             button.refresh_theme()
+        for label, icon_name in self._category_icons:
+            label.setPixmap(icons.icon_pixmap(icon_name, 18))
         if hasattr(self, "all_categories_button"):
-            self.all_categories_button.setIcon(icons.get_icon("chevron-right"))
+            self._update_categories_button()
 
     def apply_role(self) -> None:
         """Быстрые действия доступны только тем, кто может менять записи."""

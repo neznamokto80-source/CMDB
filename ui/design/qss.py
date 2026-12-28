@@ -91,6 +91,10 @@ QTreeWidget#sidebar[collapsed="true"]::branch { image: none; }
 QScrollArea { background-color: $bg; border: none; }
 QScrollArea > QWidget { background-color: $bg; }
 QScrollArea > QWidget > QWidget { background-color: $bg; }
+QScrollArea#categories_scroll, QScrollArea#categories_scroll > QWidget,
+QScrollArea#categories_scroll > QWidget > QWidget {
+    background-color: transparent; border: none;
+}
 
 QGroupBox {
     background-color: $group_bg; border: 1px solid $group_border;
@@ -215,6 +219,18 @@ QPushButton#secondary {
     background-color: $button_bg; color: $button_text; border: 1px solid $button_border;
     border-radius: ${radius_lg}px; padding: 8px 16px; font-size: ${font_small}px;
 }
+QPushButton#overview_action {
+    background-color: $button_bg; color: $button_text; border: 1px solid $button_border;
+    border-radius: ${radius_md}px; padding: 1px 8px; font-size: ${font_caption}px;
+}
+QPushButton#overview_action:hover {
+    background-color: $button_hover; border-color: $border_strong;
+}
+QPushButton#overview_action:pressed { background-color: $button_pressed; }
+QPushButton#overview_action:disabled {
+    background-color: $disabled_bg; color: $disabled_text;
+    border-color: $button_disabled_border;
+}
 QPushButton#secondary:hover { background-color: $button_hover; border-color: $border_strong; }
 QPushButton#secondary:pressed { background-color: $button_pressed; }
 QPushButton#secondary:disabled {
@@ -255,6 +271,8 @@ QHeaderView::section {
 }
 QTableCornerButton::section { background-color: $table_header_bg; border: none; }
 QTableView QWidget, QTableWidget QWidget { background-color: $table_bg; }
+QTableWidget#overview_table::item { padding: 2px 3px; }
+QTableWidget#overview_table QHeaderView::section { padding: 5px 4px; }
 
 QTableView#history_view {
     background-color: $table_bg; color: $table_text; border: none;
@@ -428,7 +446,7 @@ QPushButton#ghost:pressed { background-color: $pressed; }
 QPushButton#quick_action {
     background-color: $button_bg; color: $button_text;
     border: 1px solid $button_border; border-radius: ${radius_lg}px;
-    padding: 9px 12px; font-size: ${font_small}px; text-align: left;
+    padding: 7px 10px; font-size: ${font_small}px; text-align: left;
 }
 QPushButton#quick_action:hover {
     background-color: $button_hover; border-color: $accent;
@@ -468,7 +486,7 @@ QFrame#kpi_card:hover { border-color: $border_strong; }
 QLabel#kpi_title {
     color: $text_muted; font-size: ${font_small}px; font-weight: 500;
 }
-QLabel#kpi_value { color: $text; font-size: 26px; font-weight: 700; }
+QLabel#kpi_value { color: $text; font-size: 24px; font-weight: 700; }
 QLabel#kpi_hint { color: $text_muted; font-size: ${font_caption}px; }
 QLabel#kpi_icon, QLabel#stat_icon { background: transparent; }
 QLabel#stat_label { color: $text; font-size: ${font_small}px; }
