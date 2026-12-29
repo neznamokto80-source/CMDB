@@ -189,3 +189,11 @@ def test_start_local_without_cert_on_network_host_fails(
     assert result["ok"] is False
     assert "HTTPS не настроен" in result["message"]
     assert "web.ssl_certfile" in result["message"]
+
+
+def test_plain_http_requires_loopback_peer():
+    """Заголовок Host нельзя подделать: сеть по peer — только HTTPS."""
+    assert plain_http_allowed("/login", "127.0.0.1", "127.0.0.1") is True
+    assert plain_http_allowed("/login", "127.0.0.1", "testclient") is True
+    assert plain_http_allowed("/login", "127.0.0.1", "192.168.1.10") is False
+    assert plain_http_allowed("/login", "127.0.0.1", "10.0.0.5") is False

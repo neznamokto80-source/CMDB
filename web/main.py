@@ -1329,9 +1329,11 @@ def create_app(path: str | None = None,
         request.state.nonce = nonce
         https = request.url.scheme == "https"
         host = request.url.hostname or ""
+        peer = str(request.client.host) if getattr(request, "client", None) else ""
         # Без TLS HTTP разрешён только для локального адреса (127.0.0.1, ::1,
         # localhost). По сети сервер обслуживает запросы только по HTTPS.
-        if not https and not plain_http_allowed(request.url.path, host):
+        # Решение по адресу соединения, а не по заголовку Host.
+        if not https and not plain_http_allowed(request.url.path, host, peer):
             if settings.https_only and settings.ssl_certfile:
                 return RedirectResponse(
                     str(request.url.replace(scheme="https")), status_code=307
