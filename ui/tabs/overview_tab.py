@@ -583,7 +583,7 @@ class OverviewTab(QWidget):
         self.more_button.setMenu(self._build_more_menu())
         for button in (self.filters_button, self.export_button, self.more_button):
             # Кнопки компактные и сжимаются, если колонка узкая.
-            button.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+            button.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
             button.setCursor(Qt.PointingHandCursor)
             head.addWidget(button, 0, Qt.AlignVCenter)
         head.addStretch(1)
