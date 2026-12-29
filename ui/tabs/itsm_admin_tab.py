@@ -3,8 +3,7 @@ from __future__ import annotations
 
 from PyQt5.QtCore import Qt
 from PyQt5.QtWidgets import (
-    QAbstractItemView, QComboBox, QDialog, QDialogButtonBox, QHBoxLayout,
-    QInputDialog, QLabel, QLineEdit, QMessageBox, QPushButton, QTableWidget,
+    QAbstractItemView, QComboBox, QDialog, QDialogButtonBox, QInputDialog, QLabel, QLineEdit, QMessageBox, QPushButton, QTableWidget,
     QTableWidgetItem, QTabWidget, QTreeWidget, QTreeWidgetItem, QVBoxLayout,
     QWidget,
 )
@@ -12,6 +11,7 @@ from PyQt5.QtWidgets import (
 from services import AppServices
 from services.itsm_service import PRIORITY_LABELS, TICKET_TYPES
 from utils.errors import CmdbError
+from ui.design.widgets import FlowLayout
 
 
 class GroupsSlaTab(QWidget):
@@ -31,7 +31,8 @@ class GroupsSlaTab(QWidget):
     def _build_groups(self) -> None:
         page = QWidget(self)
         layout = QVBoxLayout(page)
-        row = QHBoxLayout()
+        row_container = QWidget(page)
+        row = FlowLayout(row_container, margin=0, spacing=6)
         self.group_combo = QComboBox()
         self.group_combo.currentIndexChanged.connect(self._fill_members)
         add_group = QPushButton("Новая группа")
@@ -42,13 +43,14 @@ class GroupsSlaTab(QWidget):
         row.addWidget(self.group_combo, 1)
         row.addWidget(add_group)
         row.addWidget(remove_group)
-        layout.addLayout(row)
+        layout.addWidget(row_container)
         self.members = QTableWidget(0, 3, self)
         self.members.setHorizontalHeaderLabels(["Логин", "ФИО", "Руководитель"])
         self.members.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.members.horizontalHeader().setStretchLastSection(True)
         layout.addWidget(self.members, 1)
-        row2 = QHBoxLayout()
+        row2_container = QWidget(page)
+        row2 = FlowLayout(row2_container, margin=0, spacing=6)
         self.user_combo = QComboBox()
         self.lead_check = QPushButton("Руководитель: нет")
         self.lead_check.setCheckable(True)
@@ -60,7 +62,7 @@ class GroupsSlaTab(QWidget):
         row2.addWidget(self.lead_check)
         row2.addWidget(add_member)
         row2.addWidget(remove_member)
-        layout.addLayout(row2)
+        layout.addWidget(row2_container)
         self.tabs.addTab(page, "Рабочие группы")
 
     def _build_sla(self) -> None:
@@ -74,7 +76,8 @@ class GroupsSlaTab(QWidget):
         self.sla.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.sla.cellClicked.connect(self._pick_sla)
         layout.addWidget(self.sla, 1)
-        row = QHBoxLayout()
+        row_container = QWidget(page)
+        row = FlowLayout(row_container, margin=0, spacing=6)
         self.sla_type = QComboBox()
         for code in TICKET_TYPES:
             self.sla_type.addItem(code, code)
@@ -93,7 +96,7 @@ class GroupsSlaTab(QWidget):
         row.addWidget(self.sla_resolution)
         row.addWidget(self.sla_description, 1)
         row.addWidget(save)
-        layout.addLayout(row)
+        layout.addWidget(row_container)
         self.tabs.addTab(page, "Правила SLA")
 
     def refresh(self) -> None:
@@ -239,7 +242,6 @@ class DepartmentDialog(QDialog):
         layout.setContentsMargins(16, 16, 16, 16)
         layout.setSpacing(10)
 
-        form = QFormLayout() if False else None
         from PyQt5.QtWidgets import QFormLayout
 
         form = QFormLayout()
@@ -328,7 +330,8 @@ class OrgTab(QWidget):
         self.dep_tree = QTreeWidget()
         self.dep_tree.setHeaderLabels(["Название", "Код"])
         root.addWidget(self.dep_tree, 1)
-        dep_row = QHBoxLayout()
+        dep_row_container = QWidget(self)
+        dep_row = FlowLayout(dep_row_container, margin=0, spacing=6)
         self.dep_name = QLineEdit()
         self.dep_name.setPlaceholderText("Новое подразделение")
         self.dep_code = QLineEdit()
@@ -344,13 +347,14 @@ class OrgTab(QWidget):
         dep_row.addWidget(add_dep)
         dep_row.addWidget(edit_dep)
         dep_row.addWidget(del_dep)
-        root.addLayout(dep_row)
+        root.addWidget(dep_row_container)
 
         root.addWidget(QLabel("Локации:"))
         self.loc_tree = QTreeWidget()
         self.loc_tree.setHeaderLabels(["Название", "Тип"])
         root.addWidget(self.loc_tree, 1)
-        loc_row = QHBoxLayout()
+        loc_row_container = QWidget(self)
+        loc_row = FlowLayout(loc_row_container, margin=0, spacing=6)
         self.loc_name = QLineEdit()
         self.loc_name.setPlaceholderText("Новая локация")
         self.loc_type = QLineEdit("room")
@@ -363,7 +367,7 @@ class OrgTab(QWidget):
         loc_row.addWidget(self.loc_type)
         loc_row.addWidget(add_loc)
         loc_row.addWidget(del_loc)
-        root.addLayout(loc_row)
+        root.addWidget(loc_row_container)
         self.refresh()
 
     def refresh(self) -> None:

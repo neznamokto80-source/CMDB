@@ -154,94 +154,6 @@ class ITSMService:
         except Exception:
             return []
 
-    def user_stats_list(self, department: str = "") -> list[dict]:
-        try:
-            conn = self.db.connection()
-            self._ensure_stats_tables(conn)
-        except Exception:
-            return []
-        sql = ("SELECT p.user_id, p.login, p.fio, p.department, "
-               "COALESCE(s.total_tickets, 0) AS total_tickets, "
-               "COALESCE(s.active_tickets, 0) AS active_tickets, "
-               "COALESCE(s.past_tickets, 0) AS past_tickets, "
-               "s.last_ticket_number, s.last_ticket_at "
-               "FROM people p LEFT JOIN itsm_user_stats s ON s.user_id = p.user_id")
-        params = []
-        if department:
-            sql += " WHERE p.department = ?"
-            params.append(department)
-        sql += " ORDER BY p.fio"
-        return [dict(r) for r in conn.execute(sql, params).fetchall()]
-
-    def user_stats_detail(self, user_id: int) -> dict:
-        conn = self.db.connection()
-        self._ensure_stats_tables(conn)
-        row = conn.execute("SELECT * FROM itsm_user_stats WHERE user_id = ?", (int(user_id),)).fetchone()
-        stats = dict(row) if row is not None else {
-            "user_id": int(user_id), "total_tickets": 0,
-            "active_tickets": 0, "past_tickets": 0,
-            "last_ticket_number": None, "last_ticket_at": None,
-        }
-        tickets = self.db.query(
-            "SELECT ticket_number, ticket_type, title, status, valid_from "
-            "FROM tickets_data WHERE valid_to IS NULL AND requester_user_id = ? "
-            "ORDER BY valid_from DESC LIMIT 5", (int(user_id),),
-        )
-        stats["tickets"] = tickets
-        return stats
-
-    def period_stats(self) -> list[dict]:
-        try:
-            conn = self.db.connection()
-            self._ensure_stats_tables(conn)
-            return [dict(r) for r in conn.execute("SELECT * FROM itsm_period_stats ORDER BY period").fetchall()]
-        except Exception:
-            return []
-
-    def user_stats_list(self, department: str = "") -> list[dict]:
-        try:
-            conn = self.db.connection()
-            self._ensure_stats_tables(conn)
-        except Exception:
-            return []
-        sql = ("SELECT p.user_id, p.login, p.fio, p.department, "
-               "COALESCE(s.total_tickets, 0) AS total_tickets, "
-               "COALESCE(s.active_tickets, 0) AS active_tickets, "
-               "COALESCE(s.past_tickets, 0) AS past_tickets, "
-               "s.last_ticket_number, s.last_ticket_at "
-               "FROM people p LEFT JOIN itsm_user_stats s ON s.user_id = p.user_id")
-        params = []
-        if department:
-            sql += " WHERE p.department = ?"
-            params.append(department)
-        sql += " ORDER BY p.fio"
-        return [dict(r) for r in conn.execute(sql, params).fetchall()]
-
-    def user_stats_detail(self, user_id: int) -> dict:
-        conn = self.db.connection()
-        self._ensure_stats_tables(conn)
-        row = conn.execute("SELECT * FROM itsm_user_stats WHERE user_id = ?", (int(user_id),)).fetchone()
-        stats = dict(row) if row is not None else {
-            "user_id": int(user_id), "total_tickets": 0,
-            "active_tickets": 0, "past_tickets": 0,
-            "last_ticket_number": None, "last_ticket_at": None,
-        }
-        tickets = self.db.query(
-            "SELECT ticket_number, ticket_type, title, status, valid_from "
-            "FROM tickets_data WHERE valid_to IS NULL AND requester_user_id = ? "
-            "ORDER BY valid_from DESC LIMIT 5", (int(user_id),),
-        )
-        stats["tickets"] = tickets
-        return stats
-
-    def period_stats(self) -> list[dict]:
-        try:
-            conn = self.db.connection()
-            self._ensure_stats_tables(conn)
-            return [dict(r) for r in conn.execute("SELECT * FROM itsm_period_stats ORDER BY period").fetchall()]
-        except Exception:
-            return []
-
     def _ensure_stats_tables(self, conn) -> None:
         conn.execute("""CREATE TABLE IF NOT EXISTS itsm_user_stats (
             user_id INTEGER PRIMARY KEY, total_tickets INTEGER NOT NULL DEFAULT 0,
@@ -1083,7 +995,6 @@ class ITSMService:
             return
         parent = dict(parent_row)
         status = str(ticket.get("status"))
-        pnumber = str(parent["ticket_number"])
         if ticket["ticket_type"] == "change" and status in ("resolved", "closed"):
             self._activity(
                 conn, int(parent["ticket_id"]), "status_change", author,

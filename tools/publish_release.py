@@ -26,6 +26,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -41,6 +42,8 @@ from build_exe import DIST_DIR, check_exe  # noqa: E402 - нужен путь п
 
 API = "https://api.github.com"
 UPLOAD_API = "https://uploads.github.com"
+#: Лимит релизов из AGENTS.md: после публикации самого старые удаляются.
+MAX_RELEASES = 5
 
 
 def _sha256(path: Path) -> str:
@@ -77,7 +80,11 @@ def _run(args: list[str], check: bool = True) -> subprocess.CompletedProcess:
 #  GitHub API: работает без gh
 # --------------------------------------------------------------------------
 def _token() -> str:
-    """Токен GitHub из хранилища git (тот же, что у push)."""
+    """Токен GitHub: переменная окружения (CI), затем хранилище git."""
+    for name in ("GH_TOKEN", "GITHUB_TOKEN"):
+        value = str(os.environ.get(name) or "").strip()
+        if value:
+            return value
     result = subprocess.run(
         ["git", "credential", "fill"],
         input="protocol=https\nhost=github.com\n\n",
@@ -253,6 +260,39 @@ def _verify(tag: str, downloaded: Path | None, expected: Path) -> bool:
     return remote_hash == local_hash
 
 
+def _rotate_releases(limit: int = MAX_RELEASES) -> list[str]:
+    """Удаляет самые старые релизы и их теги: остаётся не больше limit.
+
+    Вызывается только после успешной публикации и проверки нового релиза,
+    как требует AGENTS.md: сначала новый релиз, затем удаление старого.
+    """
+    token = _token()
+    slug = _repo_slug()
+    status, data = _api("GET", f"/repos/{slug}/releases?per_page=100", token)
+    if status != 200 or not isinstance(data, list):
+        print(f"  [предупреждение] список релизов не получен: {status}")
+        return []
+    releases = [item for item in data if not item.get("draft")]
+    releases.sort(key=lambda item: str(item.get("created_at") or ""),
+                  reverse=True)
+    removed: list[str] = []
+    for item in releases[limit:]:
+        tag = str(item.get("tag_name") or "")
+        code, _answer = _api(
+            "DELETE", f"/repos/{slug}/releases/{item.get('id')}", token
+        )
+        if code not in (200, 204, 404):
+            print(f"  [ошибка] релиз {tag} не удалён: {code}")
+            continue
+        if tag:
+            _api("DELETE", f"/repos/{slug}/git/refs/tags/{tag}", token)
+        removed.append(tag)
+        print(f"  удалён старый релиз: {tag}")
+    if not removed:
+        print(f"  релизов не больше {limit}: удалять нечего")
+    return removed
+
+
 def main(argv: list[str] | None = None) -> int:
     """Собирает релиз из dist/CMDB.exe с проверкой результата."""
     parser = argparse.ArgumentParser(description="Публикация CMDB.exe в релиз")
@@ -321,6 +361,11 @@ def main(argv: list[str] | None = None) -> int:
             print("Проверка не прошла: в релизе лежит не тот файл.")
             return 1
     print(f"\nГотово: {executable.name} опубликован в {tag} и совпадает побайтно.")
+    try:
+        _rotate_releases(MAX_RELEASES)
+    except SystemExit as exc:
+        print(f"[ошибка] старые релизы не удалены: {exc}")
+        return 1
     return 0
 
 

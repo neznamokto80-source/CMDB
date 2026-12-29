@@ -1,0 +1,30 @@
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+# Тесты и служебные каталоги сборки не линтуются.
+# ui/ подключается в линтер позже: там идут активные правки интерфейса.
+extend-exclude = ["build", "dist", "dist_previous", "dist_backup_*", "scanner", ".venv"]
+
+[tool.ruff.lint]
+select = ["E9", "F"]
+
+[tool.bandit]
+skips = [
+    "B101",  # assert в тестовых утилитах
+    "B104",  # адрес 0.0.0.0 — явный сетевой режим веб-версии
+    "B105",  # строки «пароль» в описаниях схемы — не секреты
+    "B107",  # пустой токен по умолчанию в параметрах — не пароль
+    "B110",  # try/except/pass в проверках необязательных операций
+    "B112",  # continue в разборе строк импорта
+    "B311",  # random с фиксированным seed в демо-данных
+    "B405",  # xml.etree: разбор ODS, см. пометку nosec B314 в utils/importer.py
+    "B310",  # urllib только с https-адресами GitHub
+    "B404",  # subprocess нужен для PyInstaller, git и службы Windows
+    "B603",  # команды собираются из списка без оболочки
+    "B607",  # частичный путь: gh, git, powershell ищутся в PATH
+    "B608",  # SQL собирается из имён таблиц схемы, ввод параметризован
+]
+exclude_dirs = [
+    ".venv", "build", "dist", "dist_previous", "dist_backup_pre_3_24_0",
+    "tests", "scanner", "scripts",
+]

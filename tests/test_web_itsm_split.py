@@ -1,6 +1,8 @@
 """Тесты разделения веба на ядро CMDB и модуль ITSM."""
 from __future__ import annotations
 
+import os
+import secrets
 
 import pytest
 
@@ -14,7 +16,9 @@ from web.main import create_app
 from web.security import WebSettings
 
 
-SECRET = "test-secret-key-0123456789"
+SECRET = secrets.token_urlsafe(32)
+ADMIN_PASSWORD = "Adm-" + secrets.token_hex(8) + "!aA1"
+PASSWORD = "Req-" + secrets.token_hex(8) + "!aA1"
 
 
 def _client(tmp_path, portal_enabled, monkeypatch):
@@ -38,20 +42,24 @@ def _csrf(client):
 
 
 def _admin(client):
-    response = client.post("/login", data={"login": "admin", "password": ""})
+    response = client.post(
+        "/login",
+        data={"login": "admin",
+              "password": os.environ["CMDB_ADMIN_PASSWORD"]},
+    )
     assert response.status_code == 303
     if "/password" in response.headers.get("location", ""):
         token = _csrf(client)
         response = client.post(
             "/password",
-            data={"new_password": "Chief-Pass-2026!",
-                  "repeat_password": "Chief-Pass-2026!",
+            data={"new_password": ADMIN_PASSWORD,
+                  "repeat_password": ADMIN_PASSWORD,
                   "csrf_token": token},
             headers={"x-csrf-token": token},
         )
         assert response.status_code == 303
     response = client.post("/login", data={"login": "admin",
-                                         "password": "Chief-Pass-2026!"})
+                                         "password": ADMIN_PASSWORD})
     assert response.status_code == 303
 
 
@@ -83,8 +91,8 @@ def test_enabled_portal_keeps_itsm_routes(tmp_path, monkeypatch):
 def test_disabled_portal_requester_cannot_login(tmp_path, monkeypatch):
     client = _client(tmp_path, False, monkeypatch)
     auth = AuthService(client.app.state.database, iterations=1000)
-    auth.add("requester", "Chief-Pass-2026!", "requester")
+    auth.add("requester", PASSWORD, "requester")
     response = client.post("/login", data={"login": "requester",
-                                          "password": "Chief-Pass-2026!"})
+                                          "password": PASSWORD})
     assert response.status_code == 403
     assert client.get("/portal").status_code == 404

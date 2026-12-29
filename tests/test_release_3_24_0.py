@@ -599,7 +599,7 @@ def test_migration_v36_v37_on_copy_keeps_data_and_normalizes_mac(tmp_path):
     finally:
         database.close()
 
-    copies = list(tmp_path.joinpath("backup").glob("old_before_v38_*.db"))
+    copies = list(tmp_path.joinpath("backup").glob(f"old_before_v{SCHEMA_VERSION}_*.db"))
     assert copies, "перед миграцией обязательна копия базы"
 
 

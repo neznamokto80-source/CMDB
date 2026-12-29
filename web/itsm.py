@@ -21,16 +21,13 @@ def register(application, config) -> None:
 
     from web.main import (
         _page, _denied, _login_or_none, _login_redirect,
-        services_for, access, current_account, esc,
+        services_for, access, esc,
     )
-    from web.ui import (card, Table, render_table, error_block, esc,
-                        icon, layout, login_layout, chip)
-    from web import forms
+    from web.ui import (card, Table, render_table, error_block)
     from utils.errors import CmdbError
     from utils.validators import EQUIPMENT_LABELS
     from services.attachment_service import MAX_FILE_BYTES
-    from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
-    from fastapi import Request
+    from fastapi.responses import JSONResponse
     from urllib.parse import quote
 
     async def _payload(request: Request) -> dict:
@@ -247,12 +244,12 @@ def register(application, config) -> None:
             ])
         filters = (
             "<p class='actions'>"
-            f"<a class='btn btn-ghost' href='/tickets?mine=1'>Мои тикеты</a>"
-            f"<a class='btn btn-ghost' href='/tickets?mygroups=1'>"
+            "<a class='btn btn-ghost' href='/tickets?mine=1'>Мои тикеты</a>"
+            "<a class='btn btn-ghost' href='/tickets?mygroups=1'>"
             "Тикеты моих групп (неназначенные)</a>"
-            f"<a class='btn btn-ghost' href='/tickets?overdue=1'>Просроченные SLA</a>"
-            f"<a class='btn btn-ghost' href='/tickets?type=incident'>Инциденты</a>"
-            f"<a class='btn btn-ghost' href='/tickets?type=change'>Изменения</a>"
+            "<a class='btn btn-ghost' href='/tickets?overdue=1'>Просроченные SLA</a>"
+            "<a class='btn btn-ghost' href='/tickets?type=incident'>Инциденты</a>"
+            "<a class='btn btn-ghost' href='/tickets?type=change'>Изменения</a>"
             "</p>"
             + "<form method='get' action='/tickets' class='actions'>"
             f"<input name='device' placeholder='КЕ: инв. номер' value='{esc(device)}'>"
@@ -682,10 +679,6 @@ def register(application, config) -> None:
                 + f"<form method='post' action='/itsm/groups/{int(group['group_id'])}/delete'>"
                 "<button class='btn btn-danger'>Удалить группу</button></form>",
             ))
-        group_options = "".join(
-            f"<option value='{int(item['group_id'])}'>{esc(item['name'])}</option>"
-            for item in itsm.list_groups()
-        )
         create_group = card(
             "Новая рабочая группа",
             "<form method='post' action='/itsm/groups' class='grid'>"

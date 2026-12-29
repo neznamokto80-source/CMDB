@@ -13,6 +13,7 @@ from datetime import datetime
 from db.connection import Database
 from repositories.links import LinkRepository
 from repositories.workplaces import WorkplaceRepository
+from utils.errors import NotFoundError
 
 logger = logging.getLogger(__name__)
 

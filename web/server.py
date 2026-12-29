@@ -16,6 +16,7 @@ from __future__ import annotations
 import datetime
 import ipaddress
 import json
+import logging
 import os
 import secrets
 import shlex
@@ -34,7 +35,9 @@ from pathlib import Path
 from utils.config import load_config
 from utils.paths import app_dir
 from web.install import ensure_web_dependencies
-from web.security import is_local_host
+from web.security import MIN_SECRET_LENGTH, PLACEHOLDER_SECRET, is_local_host
+
+logger = logging.getLogger(__name__)
 
 #: Адрес и порт по умолчанию.
 DEFAULT_HOST = "127.0.0.1"
@@ -171,8 +174,28 @@ def server_command(host: str, port: int, certfile: str = "",
     return command
 
 
+def _tls_context(cafile: str = ""):
+    """Контекст TLS с обязательной проверкой сертификата и хоста.
+
+    cafile — доверенный сертификат (например, свой самоподписанный).
+    Отключение проверки запрещено: по каналу идёт ключ управления.
+    """
+    context = ssl.create_default_context()
+    path = str(cafile or "").strip()
+    if path:
+        try:
+            context.load_verify_locations(cafile=path)
+        except (OSError, ssl.SSLError) as exc:
+            return None, f"Сертификат {path} не прочитан: {exc}"
+        # Самоподписанный сертификат без признака CA тоже можно сделать
+        # доверенным: частичная цепочка принимает его как якорь.
+        if hasattr(ssl, "VERIFY_X509_PARTIAL_CHAIN"):
+            context.verify_flags |= ssl.VERIFY_X509_PARTIAL_CHAIN
+    return context, ""
+
+
 def _http_json(url: str, method: str = "GET", token: str = "",
-               timeout: float = 5.0) -> dict:
+               timeout: float = 5.0, cafile: str = "") -> dict:
     """Запрос к серверу веб-версии. Ошибку возвращает словарём."""
     request = urllib.request.Request(url, method=method)
     if token:
@@ -183,11 +206,9 @@ def _http_json(url: str, method: str = "GET", token: str = "",
     try:
         options: dict = {"timeout": timeout}
         if url.lower().startswith("https://"):
-            # Сертификат может быть самоподписанным: проверяем доступность,
-            # но не требуем доверия к сертификату.
-            context = ssl.create_default_context()
-            context.check_hostname = False
-            context.verify_mode = ssl.CERT_NONE
+            context, error = _tls_context(cafile)
+            if context is None:
+                return {"ok": False, "detail": error}
             options["context"] = context
         with urllib.request.urlopen(request, **options) as response:
             text = response.read().decode("utf-8", "replace")
@@ -285,7 +306,8 @@ class WebServerController:
         address = self.url(host, port, tls)
         token = str(state.get("token") or self.token)
         probe = _probe_url(host, port, tls)
-        answer = _http_json(probe + "/health", token=token, timeout=2.5)
+        answer = _http_json(probe + "/health", token=token, timeout=2.5,
+                            cafile=self.cert_file() if tls else "")
         owned = self.process is not None and self.process.poll() is None
         return {
             "running": bool(answer.get("ok")),
@@ -299,10 +321,12 @@ class WebServerController:
             if answer.get("ok") else str(answer.get("detail") or "нет ответа"),
         }
 
-    def remote_status(self, address: str, token: str = "") -> dict:
+    def remote_status(self, address: str, token: str = "",
+                      cafile: str = "") -> dict:
         """Работает ли сервер по адресу (другой компьютер)."""
         url = normalize_url(address)
-        answer = _http_json(url + "/health", token=token, timeout=4.0)
+        answer = _http_json(url + "/health", token=token, timeout=4.0,
+                            cafile=cafile)
         return {
             "running": bool(answer.get("ok")),
             "url": url,
@@ -477,7 +501,8 @@ class WebServerController:
                 return {"ok": False, "message":
                         f"Сервер завершился. Причина в logs/web_server.log.{detail}"}
             answer = _http_json(probe + "/health", token=self.token,
-                                timeout=1.5)
+                                timeout=1.5,
+                                cafile=self.cert_file() if use_tls else "")
             if answer.get("ok"):
                 address = self.url(self.host, self.port, use_tls)
                 return {"ok": True, "message": f"Сервер запущен: {address}"}
@@ -493,7 +518,8 @@ class WebServerController:
         host, port, tls = self._endpoint(state)
         address = _probe_url(host, port, tls)
         answer = _http_json(address + "/api/server/stop", method="POST",
-                            token=token, timeout=4.0)
+                            token=token, timeout=4.0,
+                            cafile=self.cert_file() if tls else "")
         stopped = bool(answer.get("ok"))
         time.sleep(1.0)
         if self.process is not None and self.process.poll() is None:
@@ -518,11 +544,16 @@ class WebServerController:
                                             or "Сервер не ответил")}
 
     def secret_key(self) -> str:
-        """Ключ подписи сеанса из конфига; при отсутствии — новый.
+        """Ключ подписи сеанса из окружения или конфига; при отсутствии — новый.
 
-        Ключ сохраняется в config.json: после перезапуска программы сеансы
-        остаются действительными. Ключ-пример из документации не годится.
+        Переменная CMDB_WEB_SECRET важнее config.json. Если её нет, ключ
+        читается из config.json с предупреждением в лог. Ключ-пример из
+        документации не годится.
         """
+        from_env = str(os.environ.get("CMDB_WEB_SECRET") or "").strip()
+        if (from_env and from_env != PLACEHOLDER_SECRET
+                and len(from_env) >= MIN_SECRET_LENGTH):
+            return from_env
         try:
             config = load_config()
         except Exception:  # noqa: BLE001 - без конфига работаем по умолчанию
@@ -530,7 +561,12 @@ class WebServerController:
         current = ""
         if config is not None:
             current = str(config.value("web", "secret", "") or "").strip()
-        if current and current != "change-me-please" and len(current) >= 16:
+        if (current and current != PLACEHOLDER_SECRET
+                and len(current) >= MIN_SECRET_LENGTH):
+            logger.warning(
+                "Переменная CMDB_WEB_SECRET не задана: используется web.secret "
+                "из config.json. Задайте ключ в окружении."
+            )
             return current
         generated = secrets.token_urlsafe(32)
         if config is not None:
@@ -539,6 +575,10 @@ class WebServerController:
                 config.save()
             except OSError:
                 pass
+        logger.warning(
+            "Переменная CMDB_WEB_SECRET не задана: новый web.secret сохранён "
+            "в config.json. Задайте ключ в окружении."
+        )
         return generated
 
     def cert_dir(self) -> Path:
@@ -837,11 +877,13 @@ Write-Output ('PID ' + $result.ProcessId)
                                f"{result.returncode}: {detail[:300]}"}
         return {"ok": True, "message": "Команда запуска выполнена"}
 
-    def remote_stop(self, address: str, token: str) -> dict:
+    def remote_stop(self, address: str, token: str,
+                    cafile: str = "") -> dict:
         """Останавливает сервер на другом компьютере по ключу управления."""
         url = normalize_url(address)
         answer = _http_json(url + "/api/server/stop", method="POST",
-                            token=str(token or ""), timeout=6.0)
+                            token=str(token or ""), timeout=6.0,
+                            cafile=cafile)
         if answer.get("ok"):
             return {"ok": True, "message": f"Сервер {url} останавливается"}
         return {"ok": False, "message": str(answer.get("detail")

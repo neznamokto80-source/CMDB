@@ -33,7 +33,7 @@ from PyQt5.QtWidgets import (
 )
 
 from services import AppServices
-from utils.fields import ENTITY_KEYS, ENTITY_LABELS, ENTITY_LABELS_PLURAL, FIELDS
+from utils.fields import ENTITY_KEYS, ENTITY_LABELS_PLURAL, FIELDS
 from utils.importer import (
     ImportFileError,
     ImportRow,

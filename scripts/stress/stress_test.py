@@ -22,7 +22,6 @@ import re
 import secrets
 import shutil
 import socket
-import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -47,10 +46,11 @@ from utils.demo import seed_demo  # noqa: E402
 from utils.export import export_csv, export_excel  # noqa: E402
 from utils.fields import FIELDS  # noqa: E402
 
-PASSWORD = "K9m#Q2v!Lp7@Xw4z"
-NEW_PASSWORD = "R7#nQ4@mL9!vX2pZ"
-RESET_KEYWORD = "resetword"
-SECRET = "stress-test-secret-key-0123456789"
+PASSWORD = "Stress-" + secrets.token_urlsafe(12) + "!aA1"
+NEW_PASSWORD = "Stress2-" + secrets.token_urlsafe(12) + "!aA1"
+RESET_KEYWORD = "rk" + secrets.token_hex(4)
+WRONG_PASSWORD = "Wrong-" + secrets.token_urlsafe(8) + "!aA1"
+SECRET = secrets.token_urlsafe(32)
 CSRF_RE = re.compile(r"name='csrf_token' value='([^']+)'")
 TAG = secrets.token_hex(3)
 
@@ -260,8 +260,10 @@ def prepare_data(db_path: Path, args) -> dict:
 
 
 def new_client(base_url: str) -> httpx.Client:
-    return httpx.Client(base_url=base_url, verify=False, timeout=120.0,
-                        follow_redirects=False)
+    """Клиент стресс-теста: TLS проверяется по своему сертификату."""
+    cafile = os.environ.get("CMDB_STRESS_CAFILE", "")
+    return httpx.Client(base_url=base_url, verify=cafile or True,
+                        timeout=120.0, follow_redirects=False)
 
 
 def login_client(base_url: str, login: str, password: str) -> httpx.Client:
@@ -654,7 +656,7 @@ def web_failed_logins(report: Report, base_url: str, lock_users: list[str],
         try:
             def send():
                 return client.post("/login", data={
-                    "login": login, "password": "Wrong-Pass-2026!",
+                    "login": login, "password": WRONG_PASSWORD,
                 })
             logged_request(report, "web: неудачные входы",
                            f"bad login {login}", send, {401})
@@ -1083,6 +1085,7 @@ def main(argv: list[str] | None = None) -> int:
         cert_path = workdir / "cert.pem"
         key_path = workdir / "key.pem"
         make_certificate(cert_path, key_path)
+        os.environ["CMDB_STRESS_CAFILE"] = str(cert_path)
         port = free_port()
         base_url = f"https://127.0.0.1:{port}"
         server_script = Path(__file__).resolve().parent / "web_stress_server.py"

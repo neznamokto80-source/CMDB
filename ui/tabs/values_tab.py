@@ -10,18 +10,16 @@ from __future__ import annotations
 from PyQt5.QtCore import Qt, pyqtSignal
 from PyQt5.QtWidgets import (
     QAbstractItemView,
-    QHBoxLayout,
     QHeaderView,
     QInputDialog,
     QLabel,
     QMessageBox,
-    QPushButton,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
     QWidget,
 )
-from ui.design.widgets import Card, EmptyState, PageHeader, make_button
+from ui.design.widgets import Card, EmptyState, FlowLayout, PageHeader, make_button
 from ui.tablefit import fit_columns
 
 
@@ -80,16 +78,15 @@ class ValuesTab(QWidget):
         table_layout.addWidget(self.empty_state)
         root.addWidget(table_card, 1)
 
-        row = QHBoxLayout()
-        row.setSpacing(8)
+        row_container = QWidget(self)
+        row = FlowLayout(row_container, margin=0, spacing=8)
         rename = make_button("Переименовать", "primary", parent=self)
         rename.clicked.connect(self.rename_value)
         delete = make_button("Удалить", "danger", parent=self)
         delete.clicked.connect(self.delete_value)
         row.addWidget(rename)
         row.addWidget(delete)
-        row.addStretch(1)
-        root.addLayout(row)
+        root.addWidget(row_container)
 
     def refresh(self) -> None:
         """Перечитывает справочник."""

@@ -15,14 +15,12 @@ from db.attrs import (
     DICT_TITLES,
     ENTITY_TYPE,
     FIELD_ATTRS,
-    attr_column,
-    attr_table,
     current_values,
     entities_for,
 )
 from repositories.attributes import AttributeValueRepository
 from utils.errors import AccessDeniedError
-from utils.fields import ENTITY_LABELS, ENTITY_LABELS_PLURAL, FIELDS, field_map
+from utils.fields import FIELDS
 
 logger = logging.getLogger(__name__)
 

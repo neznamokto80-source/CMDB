@@ -2,15 +2,13 @@
 from __future__ import annotations
 
 import copy
+import secrets
 import sys
 from types import SimpleNamespace
 
-import copy
-import time
 
 import pytest
-from PyQt5.QtCore import QCoreApplication, QEvent, Qt
-from PyQt5.QtTest import QTest
+from PyQt5.QtCore import QCoreApplication, QEvent
 
 from ui import style
 from ui.design import tokens
@@ -19,8 +17,8 @@ from utils.config import AppConfig, DEFAULTS
 
 from ui.dialogs.help_dialog import HelpDialog
 from ui.dialogs.database_dialog import DatabaseDialog
-from utils.config import AppConfig, DEFAULTS
 
+SECRET = secrets.token_urlsafe(32)
 
 
 class FakeSettings:
@@ -200,7 +198,7 @@ def test_serve_web_admin_starts(monkeypatch, tmp_path, capsys):
     config.set("access", "role", "admin")
     config.set("user", "current_user", "")
     monkeypatch.setattr("utils.config.load_config", lambda: config)
-    monkeypatch.setenv("CMDB_WEB_SECRET", "test-secret-key-0123456789")
+    monkeypatch.setenv("CMDB_WEB_SECRET", SECRET)
 
     called = {"run": 0}
 

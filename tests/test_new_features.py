@@ -1,6 +1,9 @@
 """Три блока «Программы и лицензии», мультивыбор КЕ, портал и справка."""
 from __future__ import annotations
 
+import os
+import secrets
+
 import pytest
 
 from db.connection import Database
@@ -14,8 +17,8 @@ from fastapi.testclient import TestClient  # noqa: E402
 
 from web.main import create_app  # noqa: E402
 
-ADMIN_PASSWORD = "Chief-Pass-2026!"
-REQUESTER_PASSWORD = "Req-Portal-2026!"
+ADMIN_PASSWORD = "Adm-" + secrets.token_hex(8) + "!aA1"
+REQUESTER_PASSWORD = "Req-" + secrets.token_hex(8) + "!aA1"
 
 
 class CsrfClient(TestClient):
@@ -58,7 +61,11 @@ def services(app):
 
 
 def _admin(client: TestClient) -> None:
-    response = client.post("/login", data={"login": "admin", "password": ""})
+    response = client.post(
+        "/login",
+        data={"login": "admin",
+              "password": os.environ["CMDB_ADMIN_PASSWORD"]},
+    )
     assert response.status_code == 303
     if "/password" in response.headers.get("location", ""):
         response = client.post("/password", data={
@@ -344,13 +351,6 @@ def test_portal_templates_and_other_ke(client, services):
     services.computers.create({"inventory_no": "PC-REQ-1", "name": "Свой ПК"})
     services.computers.create({"inventory_no": "PC-OTHER-1", "name": "Другой ПК"})
     services.printers.create({"inventory_no": "PR-PORTAL-1", "model": "HP"})
-    user = services.database.query_one(
-        "SELECT user_id FROM users WHERE login = 'user1' AND valid_to IS NULL"
-    )
-    device = services.database.query_one(
-        "SELECT device_id FROM devices WHERE inventory_no = 'PC-REQ-1'"
-        " AND valid_to IS NULL"
-    )
     services.assignments.attach("user1", "pc", "PC-REQ-1", "owner", "", "admin")
 
     home = client.get("/portal")

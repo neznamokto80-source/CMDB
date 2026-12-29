@@ -6,6 +6,8 @@ QR-код рисуется без интернета библиотекой segn
 """
 from __future__ import annotations
 
+import os
+import secrets
 from pathlib import Path
 
 import pytest
@@ -89,13 +91,16 @@ def test_web_server_page_shows_link_and_qr(tmp_path):
     app.state.config.set("web", "public_url", "https://cmdb.company.local:8000")
     client = TestClient(app, base_url="https://testserver",
                         follow_redirects=False)
-    assert client.post("/login", data={"login": "admin", "password": ""}
-                       ).status_code == 303
+    assert client.post(
+        "/login",
+        data={"login": "admin",
+              "password": os.environ["CMDB_ADMIN_PASSWORD"]},
+    ).status_code == 303
     rows = app.state.database.query(
         "SELECT csrf_token FROM web_sessions WHERE revoked = 0"
         " ORDER BY created_at DESC LIMIT 1"
     )
-    password = "Chief-Pass-2026!"
+    password = "Adm-" + secrets.token_hex(8) + "!aA1"
     assert client.post("/password", data={
         "new_password": password, "repeat_password": password,
         "csrf_token": str(rows[0][0]),

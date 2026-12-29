@@ -80,7 +80,7 @@ CREATE VIEW devices AS
            ip.value_text AS ip, mac.value_text AS mac,
            sn.value_text AS serial_no,
            ow.value_text AS owner,
-           (SELECT fios.value_text
+           COALESCE(fo.value_text, (SELECT fios.value_text
               FROM user_equipment_data uex
               JOIN users_data udx ON udx.user_id = uex.user_id
               JOIN attr_fio fios ON fios.id = udx.fio_attr_id
@@ -88,7 +88,7 @@ CREATE VIEW devices AS
                AND uex.valid_to IS NOT NULL
              ORDER BY uex.valid_to DESC, uex.row_id DESC,
                       udx.valid_to IS NULL DESC, udx.row_id DESC
-             LIMIT 1) AS former_owner,
+             LIMIT 1)) AS former_owner,
            COALESCE(wl.value_text, cb.value_text) AS cabinet,
            pu.value_text AS profile_url, hn.value_text AS host_name,
            d.manufacture_date, d.inventory_date, ke.value_text AS ke,
@@ -109,6 +109,7 @@ CREATE VIEW devices AS
     LEFT JOIN attr_mac mac ON mac.id = d.mac_attr_id
     LEFT JOIN attr_serial sn ON sn.id = d.serial_no_attr_id
     LEFT JOIN attr_fio ow ON ow.id = d.owner_attr_id
+    LEFT JOIN attr_fio fo ON fo.id = d.former_owner_attr_id
     LEFT JOIN attr_room cb ON cb.id = d.cabinet_attr_id
     LEFT JOIN workplace_equipment_data wpe
            ON wpe.device_id = d.device_id AND wpe.valid_to IS NULL

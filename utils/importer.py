@@ -472,7 +472,9 @@ def _read_ods_sheets(path: Path) -> list[tuple[str, list[list]]]:
 
     try:
 
-        root = ElementTree.fromstring(content)
+        # Локальный файл ODS, внешние сущности не загружаются;
+        # защита expat от «миллиона смехов» включена в Python.
+        root = ElementTree.fromstring(content)  # nosec B314
 
     except ElementTree.ParseError as exc:
 
@@ -1353,8 +1355,6 @@ def prepare_scanner_rows(
 
 
         if current is None:
-
-            key_text = serial or inventory
 
             if serial:
 

@@ -12,7 +12,6 @@ from PyQt5.QtCore import QSize, Qt, pyqtSignal
 from PyQt5.QtWidgets import QTreeWidget, QTreeWidgetItem, QWidget
 
 from ui.design import icons, theme
-from ui.design import tokens
 
 #: Роли данных пункта меню.
 TITLE_ROLE = Qt.UserRole + 1

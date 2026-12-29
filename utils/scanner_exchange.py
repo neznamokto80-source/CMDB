@@ -11,7 +11,6 @@ import json
 from pathlib import Path
 from typing import Any
 
-from utils.errors import NotFoundError, ValidationError
 from utils.fields import ENTITY_EQUIPMENT_TYPE, FIELDS
 from utils.importer import scanner_entity_for_inventory
 from utils.timeutil import now_utc

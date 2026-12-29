@@ -1,7 +1,6 @@
 """Entry point для PyInstaller (GUI-сборка)."""
 from __future__ import annotations
 
-import sys
 
 from main import main
 

@@ -10,7 +10,6 @@ from __future__ import annotations
 from PyQt5.QtCore import Qt, pyqtSignal
 from PyQt5.QtWidgets import (
     QAbstractItemView,
-    QHBoxLayout,
     QHeaderView,
     QLabel,
     QMessageBox,
@@ -21,9 +20,8 @@ from PyQt5.QtWidgets import (
 )
 
 from services import AppServices
-from ui import style
 from ui.design import icons as design_icons
-from ui.design.widgets import Card, EmptyState, PageHeader, make_button
+from ui.design.widgets import Card, EmptyState, FlowLayout, PageHeader, make_button
 from utils.errors import CmdbError
 from utils.timeutil import to_local_text
 from utils.validators import STATUS_LABELS
@@ -69,7 +67,8 @@ class DraftsTab(QWidget):
         hint.setWordWrap(True)
         root.addWidget(hint)
 
-        actions = QHBoxLayout()
+        actions_container = QWidget(self)
+        actions = FlowLayout(actions_container, margin=0, spacing=6)
         actions.setSpacing(8)
         self.open_button = make_button("Открыть", "primary", parent=self)
         self.open_button.clicked.connect(self.open_selected)
@@ -77,8 +76,7 @@ class DraftsTab(QWidget):
         self.delete_button.clicked.connect(self.delete_selected)
         actions.addWidget(self.open_button)
         actions.addWidget(self.delete_button)
-        actions.addStretch(1)
-        root.addLayout(actions)
+        root.addWidget(actions_container)
 
         table_card = Card(self)
         table_layout = QVBoxLayout(table_card)

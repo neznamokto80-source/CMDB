@@ -5,6 +5,8 @@
 """
 from __future__ import annotations
 
+import os
+import secrets
 import sqlite3
 
 import pytest
@@ -16,10 +18,15 @@ from services.auth_service import AuthService
 from services.web_sessions import WebSessionService
 from utils.errors import AccessDeniedError, ConflictError, ValidationError
 
-PASSWORD = "Strong-Pass-2026!"
-OLD_PASSWORD = "Old-Pass-2026!"
-NEW_PASSWORD = "New-Pass-2026!"
-SECRET = "test-secret-key-0123456789"
+PASSWORD = "Str-" + secrets.token_hex(8) + "!aA1"
+OLD_PASSWORD = "Old-" + secrets.token_hex(8) + "!aA1"
+NEW_PASSWORD = "New-" + secrets.token_hex(8) + "!aA1"
+OTHER_PASSWORD = "Oth-" + secrets.token_hex(8) + "!aA1"
+THIRD_PASSWORD = "Thi-" + secrets.token_hex(8) + "!aA1"
+VIEWER_PASSWORD = "View-" + secrets.token_hex(8) + "!aA1"
+HACKED_PASSWORD = "Hack-" + secrets.token_hex(8) + "!aA1"
+EDITOR_PASSWORD = "Ed-" + secrets.token_hex(8) + "!aA1"
+SECRET = secrets.token_urlsafe(32)
 
 
 # --------------------------------------------------------------------- #
@@ -56,7 +63,7 @@ def test_admin_reset_requires_admin_forces_change_and_logs(database):
         "UPDATE app_users SET allow_admin_reset = 0 WHERE id = ?", (user_id,)
     )
     with pytest.raises(ConflictError):
-        auth.reset_password(user_id, "Other-Pass-2026!", actor="chief")
+        auth.reset_password(user_id, OTHER_PASSWORD, actor="chief")
     # Одноразовый сброс тоже уважает запрет.
     with pytest.raises(ConflictError):
         auth.reset_password_once(user_id, actor="chief")
@@ -116,8 +123,8 @@ def test_keyword_reset_forbids_recent_passwords(database):
         auth.reset_password_by_keyword("ivan", "word123", OLD_PASSWORD)
     assert auth.authenticate("ivan", NEW_PASSWORD) is not None
     # Совсем новый пароль принимается.
-    auth.reset_password_by_keyword("ivan", "word123", "Third-Pass-2026!")
-    assert auth.authenticate("ivan", "Third-Pass-2026!") is not None
+    auth.reset_password_by_keyword("ivan", "word123", THIRD_PASSWORD)
+    assert auth.authenticate("ivan", THIRD_PASSWORD) is not None
 
 
 def test_keyword_reset_message_does_not_reveal_login(database):
@@ -415,22 +422,22 @@ def test_viewer_cannot_reset_password_via_accounts_endpoint(tmp_path):
     client = _client(tmp_path)
     database = client.app.state.database
     auth = AuthService(database, iterations=1000)
-    viewer_id = auth.add("guest", "Viewer-Pass-2026!", "viewer")
+    viewer_id = auth.add("guest", VIEWER_PASSWORD, "viewer")
     admin_id = auth.add("chief", PASSWORD, "admin")
-    _login(client, "guest", "Viewer-Pass-2026!")
+    _login(client, "guest", VIEWER_PASSWORD)
     token = _token(client, "guest")
 
     response = client.post(
         f"/accounts/{viewer_id}/password",
-        data={"password": "Hacked-Pass-2026!", "csrf_token": token},
+        data={"password": HACKED_PASSWORD, "csrf_token": token},
     )
     assert response.status_code == 403
-    assert auth.authenticate("guest", "Viewer-Pass-2026!") is not None
-    assert auth.authenticate("guest", "Hacked-Pass-2026!") is None
+    assert auth.authenticate("guest", VIEWER_PASSWORD) is not None
+    assert auth.authenticate("guest", HACKED_PASSWORD) is None
 
     response = client.post(
         f"/accounts/{admin_id}/password",
-        data={"password": "Hacked-Pass-2026!", "csrf_token": token},
+        data={"password": HACKED_PASSWORD, "csrf_token": token},
     )
     assert response.status_code == 403
     assert auth.authenticate("chief", PASSWORD) is not None
@@ -441,9 +448,9 @@ def test_web_admin_password_reset_forces_change_and_revokes_session(tmp_path):
     client = _client(tmp_path)
     database = client.app.state.database
     auth = AuthService(database, iterations=1000)
-    viewer_id = auth.add("guest", "Viewer-Pass-2026!", "viewer")
+    viewer_id = auth.add("guest", VIEWER_PASSWORD, "viewer")
     # Администратор из bootstrap: задаём постоянный пароль через вход.
-    _login(client, "admin", "")
+    _login(client, "admin", os.environ["CMDB_ADMIN_PASSWORD"])
     admin_token = _token(client, "admin")
     assert client.post("/password", data={
         "new_password": PASSWORD, "repeat_password": PASSWORD,
@@ -453,7 +460,7 @@ def test_web_admin_password_reset_forces_change_and_revokes_session(tmp_path):
 
     viewer = TestClient(client.app, base_url="https://testserver",
                         follow_redirects=False)
-    _login(viewer, "guest", "Viewer-Pass-2026!")
+    _login(viewer, "guest", VIEWER_PASSWORD)
     assert viewer.get("/search").status_code == 200
 
     weak = client.post(
@@ -462,7 +469,7 @@ def test_web_admin_password_reset_forces_change_and_revokes_session(tmp_path):
     )
     assert weak.status_code == 303
     assert "error=" in weak.headers.get("location", "")
-    assert auth.authenticate("guest", "Viewer-Pass-2026!") is not None
+    assert auth.authenticate("guest", VIEWER_PASSWORD) is not None
 
     response = client.post(
         f"/accounts/{viewer_id}/password",
@@ -481,7 +488,7 @@ def test_web_account_events_record_actor(tmp_path):
     client = _client(tmp_path)
     database = client.app.state.database
     auth = AuthService(database, iterations=1000)
-    _login(client, "admin", "")
+    _login(client, "admin", os.environ["CMDB_ADMIN_PASSWORD"])
     token = _token(client, "admin")
     assert client.post("/password", data={
         "new_password": PASSWORD, "repeat_password": PASSWORD,
@@ -515,11 +522,11 @@ def test_editor_cannot_change_roles_or_delete_via_web(tmp_path):
     database = client.app.state.database
     auth = AuthService(database, iterations=1000)
     admin_id = auth.add("chief", PASSWORD, "admin")
-    editor_id = auth.add("boss", "Editor-Pass-2026!", "editor")
+    editor_id = auth.add("boss", EDITOR_PASSWORD, "editor")
     AppServices(database, user="setup").workplaces.create(
         {"code": "РМ-1", "location": "101"}
     )
-    _login(client, "boss", "Editor-Pass-2026!")
+    _login(client, "boss", EDITOR_PASSWORD)
     token = _token(client, "boss")
     for url, data in (
         (f"/accounts/{admin_id}/role", {"role": "viewer"}),
@@ -540,8 +547,8 @@ def test_new_forms_require_csrf_token(tmp_path):
     client = _client(tmp_path)
     database = client.app.state.database
     auth = AuthService(database, iterations=1000)
-    viewer_id = auth.add("guest", "Viewer-Pass-2026!", "viewer")
-    _login(client, "admin", "")
+    viewer_id = auth.add("guest", VIEWER_PASSWORD, "viewer")
+    _login(client, "admin", os.environ["CMDB_ADMIN_PASSWORD"])
     token = _token(client, "admin")
     assert client.post("/password", data={
         "new_password": PASSWORD, "repeat_password": PASSWORD,

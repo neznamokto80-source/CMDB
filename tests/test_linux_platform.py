@@ -5,7 +5,6 @@ import importlib
 import sys
 from types import SimpleNamespace
 
-import pytest
 
 from ui.dialogs.web_server_dialog import WebServerDialog
 

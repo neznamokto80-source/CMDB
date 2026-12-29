@@ -301,9 +301,9 @@ def run_staged_build(args: list[str], project_root: Path | str = PROJECT_ROOT
     """Собирает во временной ASCII-папке и переносит результат в dist."""
     root, python_exe = prepare_ascii_build(project_root)
     staged_project = root / "project"
-    print(f"\n=== Путь с кириллицей: временная сборка ===")
+    print("\n=== Путь с кириллицей: временная сборка ===")
     print(f"  Временная папка: {root}")
-    print(f"  Скопированы: исходники проекта и .venv")
+    print("  Скопированы: исходники проекта и .venv")
     print(f"  Python: {python_exe}")
     command = [str(python_exe), str(staged_project / "build_exe.py"), *args]
     try:

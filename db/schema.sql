@@ -92,6 +92,7 @@ CREATE TABLE IF NOT EXISTS devices_data (
     mac_attr_id   INTEGER,
     serial_no_attr_id INTEGER,
     owner_attr_id INTEGER,
+    former_owner_attr_id INTEGER,
     cabinet_attr_id INTEGER,
     profile_url_attr_id INTEGER,
     host_name_attr_id INTEGER,

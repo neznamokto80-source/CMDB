@@ -5,6 +5,8 @@
 """
 from __future__ import annotations
 
+import os
+import secrets
 from types import SimpleNamespace
 
 import pytest
@@ -23,7 +25,7 @@ from web.security import (  # noqa: E402
 )
 from web.server import WebServerController  # noqa: E402
 
-SECRET = "test-secret-key-0123456789"
+SECRET = secrets.token_urlsafe(32)
 HTTPS_ERROR = "Служба работает только по HTTPS"
 
 
@@ -36,7 +38,11 @@ def _client(tmp_path, base_url: str = "https://testserver") -> TestClient:
 
 
 def _login(client: TestClient):
-    return client.post("/login", data={"login": "admin", "password": ""})
+    return client.post(
+        "/login",
+        data={"login": "admin",
+              "password": os.environ["CMDB_ADMIN_PASSWORD"]},
+    )
 
 
 # --------------------------------------------------------------------- #
@@ -138,7 +144,7 @@ def _controller(tmp_path, monkeypatch, cert: str = "", key: str = ""):
 def test_start_local_without_cert_on_local_host(tmp_path, monkeypatch, host):
     calls = {"http": 0}
 
-    def fake_json(url, method="GET", token="", timeout=5.0):
+    def fake_json(url, method="GET", token="", timeout=5.0, **_kwargs):
         calls["http"] += 1
         if calls["http"] == 1:
             return {"ok": False, "detail": "нет ответа"}
@@ -183,3 +189,34 @@ def test_start_local_without_cert_on_network_host_fails(
     assert result["ok"] is False
     assert "HTTPS не настроен" in result["message"]
     assert "web.ssl_certfile" in result["message"]
+
+
+def test_plain_http_requires_loopback_peer():
+    """Заголовок Host нельзя подделать: сеть по peer — только HTTPS."""
+    assert plain_http_allowed("/login", "127.0.0.1", "127.0.0.1") is True
+    assert plain_http_allowed("/login", "127.0.0.1", "testclient") is True
+    assert plain_http_allowed("/login", "127.0.0.1", "192.168.1.10") is False
+    assert plain_http_allowed("/login", "127.0.0.1", "10.0.0.5") is False
+
+
+def test_http_json_keeps_tls_verification(monkeypatch):
+    """Ключ управления не идёт по каналу без проверки сертификата."""
+    import ssl
+
+    contexts: list = []
+    original = ssl.create_default_context
+
+    def spy(*args, **kwargs):
+        context = original(*args, **kwargs)
+        contexts.append(context)
+        return context
+
+    monkeypatch.setattr(server_module.ssl, "create_default_context", spy)
+    answer = server_module._http_json(
+        "https://127.0.0.1:1/health", token="x", timeout=0.2
+    )
+    assert answer["ok"] is False
+    assert contexts
+    for context in contexts:
+        assert context.verify_mode == ssl.CERT_REQUIRED
+        assert context.check_hostname is True

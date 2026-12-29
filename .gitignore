@@ -12,7 +12,8 @@ dist/
 
 # Рабочие данные приложения
 data/*
-!data/cmdb_test.db
+# Тестовая база пересоздаётся: python tools/make_test_db.py
+data/cmdb_test.db
 logs/
 exports/
 attachments/
@@ -29,9 +30,18 @@ web_cmdb.db
 # Служебные артефакты локальной проверки
 backup/
 dist_previous/
+dist_backup_*/
 docs/design/
 scripts/stress_3_20_1.py
 stress_run.py
-build_new.log
 release_info.json
 upload_result.json
+*.log
+pytest_*.log
+build_*.log
+build_candidate*.log
+
+# Рабочие файлы БД и сертификаты
+*.db-shm
+*.db-wal
+data/certs/

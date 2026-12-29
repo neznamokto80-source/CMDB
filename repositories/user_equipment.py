@@ -18,7 +18,7 @@ from db import keys as db_keys
 from db.connection import Database
 from repositories.audit import AuditRepository
 from utils import validators
-from utils.errors import NotFoundError, ValidationError
+from utils.errors import NotFoundError
 from utils.timeutil import next_after, now_utc
 
 logger = logging.getLogger(__name__)

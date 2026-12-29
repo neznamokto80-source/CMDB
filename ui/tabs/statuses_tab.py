@@ -12,14 +12,11 @@ from PyQt5.QtWidgets import (
     QAbstractItemView,
     QComboBox,
     QDialog,
-    QDialogButtonBox,
     QFormLayout,
-    QHBoxLayout,
     QHeaderView,
     QLabel,
     QLineEdit,
     QMessageBox,
-    QPushButton,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
@@ -28,7 +25,7 @@ from PyQt5.QtWidgets import (
 
 from services import AppServices
 from ui import style
-from ui.design.widgets import Card, EmptyState, PageHeader, make_button
+from ui.design.widgets import Card, EmptyState, FlowLayout, PageHeader, make_button
 from ui.dialogs.changes_dialog import (
     ReviewField,
     diff_fields,
@@ -91,15 +88,15 @@ class StatusDialog(QDialog):
 
         self._initial_values = snapshot(self._review_fields())
 
-        buttons = QHBoxLayout()
-        buttons.addStretch(1)
+        buttons_container = QWidget(self)
+        buttons = FlowLayout(buttons_container, margin=0, spacing=6)
         cancel_button = make_button("Отмена", "ghost", parent=self)
         cancel_button.clicked.connect(self.reject)
         save_button = make_button("Проверить", "primary", parent=self)
         save_button.clicked.connect(self.review)
         buttons.addWidget(cancel_button)
         buttons.addWidget(save_button)
-        layout.addLayout(buttons)
+        layout.addWidget(buttons_container)
 
     def _confirm_scope(self, scope: str) -> bool:
         """Предупреждает, что у записей остался бы неподходящий статус.
@@ -231,8 +228,8 @@ class StatusesTab(QWidget):
         self.search.searchTriggered.connect(lambda _text: self.refresh())
         root.addWidget(self.search)
 
-        actions = QHBoxLayout()
-        actions.setSpacing(8)
+        actions_container = QWidget(self)
+        actions = FlowLayout(actions_container, margin=0, spacing=8)
         self.add_button = make_button("Добавить", "primary", parent=self)
         self.add_button.clicked.connect(self.open_create)
         self.edit_button = make_button("Изменить", "secondary", parent=self)
@@ -245,8 +242,7 @@ class StatusesTab(QWidget):
             self.delete_button,
         ):
             actions.addWidget(button)
-        actions.addStretch(1)
-        root.addLayout(actions)
+        root.addWidget(actions_container)
 
         table_card = Card(self)
         table_layout = QVBoxLayout(table_card)

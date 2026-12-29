@@ -4,7 +4,6 @@ from __future__ import annotations
 import sys
 import types
 
-import pytest
 
 from db.external import _connect_mssql
 from utils.config import AppConfig, DEFAULTS

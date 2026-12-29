@@ -2,11 +2,15 @@
 from __future__ import annotations
 
 import base64
+import secrets
 import subprocess
 
 from db.connection import Database
 from ui.dialogs.help_dialog import GUIDE_HTML, WEB_HTML
 from utils.testdb import create_test_database
+
+REMOTE_USER = "user-" + secrets.token_hex(4)
+REMOTE_PASSWORD = "Rem-" + secrets.token_hex(8)
 
 
 def test_test_database_contains_software_and_licenses(tmp_path):
@@ -72,14 +76,14 @@ def test_remote_start_windows_uses_wmi_and_sanitizes_token(tmp_path, monkeypatch
 
     monkeypatch.setattr(web_server.subprocess, "run", fake_run)
     result = controller.remote_start_windows(
-        "http://192.168.0.105:8000", "Administrator", "secret",
+        "http://192.168.0.105:8000", REMOTE_USER, REMOTE_PASSWORD,
         r"D:\CMDB", token="abc\" & calc",
     )
     assert result["ok"] is True
     assert "192.168.0.105" in result["message"]
     assert captured["env"]["CMDB_REMOTE_HOST"] == "192.168.0.105"
-    assert captured["env"]["CMDB_REMOTE_USER"] == "Administrator"
-    assert captured["env"]["CMDB_REMOTE_PASSWORD"] == "secret"
+    assert captured["env"]["CMDB_REMOTE_USER"] == REMOTE_USER
+    assert captured["env"]["CMDB_REMOTE_PASSWORD"] == REMOTE_PASSWORD
     assert captured["env"]["CMDB_REMOTE_FOLDER"] == r"D:\CMDB"
     assert captured["env"]["CMDB_REMOTE_TOKEN"] == "abccalc"
     args = captured["args"]
@@ -92,7 +96,7 @@ def test_remote_start_windows_uses_wmi_and_sanitizes_token(tmp_path, monkeypatch
     assert "ensure_https" in script
     assert "uvicorn web.main:app" in script
     assert "CMDB_REMOTE_PASSWORD" in script
-    assert "secret" not in " ".join(args)
+    assert REMOTE_PASSWORD not in " ".join(args)
     assert "cmd /c" not in " ".join(args)
 
 
@@ -108,7 +112,7 @@ def test_remote_start_windows_requires_credentials(tmp_path):
     assert result["ok"] is False
     assert "пользователя и пароль" in result["message"]
     result = controller.remote_start_windows(
-        "http://127.0.0.1:8000", "Administrator", "secret"
+        "http://127.0.0.1:8000", REMOTE_USER, REMOTE_PASSWORD
     )
     assert result["ok"] is False
     assert "другого компьютера" in result["message"]
@@ -123,7 +127,8 @@ def test_remote_start_windows_rejects_bad_folder_and_maps_errors(
         root=tmp_path, db_path=tmp_path / "cmdb.db"
     )
     result = controller.remote_start_windows(
-        "http://192.168.0.105:8000", "Administrator", "secret", r'C:\CMDB" & calc'
+        "http://192.168.0.105:8000", REMOTE_USER, REMOTE_PASSWORD,
+        r'C:\CMDB" & calc'
     )
     assert result["ok"] is False
     assert "недопустимые символы" in result["message"]
@@ -135,7 +140,8 @@ def test_remote_start_windows_rejects_bad_folder_and_maps_errors(
 
     monkeypatch.setattr(web_server.subprocess, "run", fake_run)
     result = controller.remote_start_windows(
-        "http://192.168.0.105:8000", "Administrator", "secret", r"C:\CMDB"
+        "http://192.168.0.105:8000", REMOTE_USER, REMOTE_PASSWORD,
+        r"C:\CMDB"
     )
     assert result["ok"] is False
     assert "Нет доступа к WMI" in result["message"]

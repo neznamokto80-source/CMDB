@@ -6,6 +6,8 @@
 from __future__ import annotations
 
 import argparse
+import os
+import secrets
 import sqlite3
 import zipfile
 from pathlib import Path
@@ -31,8 +33,10 @@ from web.security import (  # noqa: E402
     plain_http_allowed,
 )
 
-SECRET = "test-secret-key-0123456789"
-PASSWORD = "Chief-Pass-2026!"
+SECRET = secrets.token_urlsafe(32)
+PASSWORD = "Str-" + secrets.token_hex(8) + "!aA1"
+AUTHOR_PASSWORD = "Auth-" + secrets.token_hex(8) + "!aA1"
+VIEWER_PASSWORD = "View-" + secrets.token_hex(8) + "!aA1"
 PDF = b"%PDF-1.4\n%test\n"
 
 
@@ -56,7 +60,7 @@ def _login(client: TestClient, login: str, password: str = ""):
 # --------------------------------------------------------------------- #
 def test_cookie_is_always_secure(tmp_path):
     client = _client(tmp_path)
-    response = _login(client, "admin", "")
+    response = _login(client, "admin", os.environ["CMDB_ADMIN_PASSWORD"])
     assert response.status_code == 303
     cookie = response.headers.get("set-cookie", "")
     assert "Secure" in cookie
@@ -98,7 +102,7 @@ def test_health_without_login_is_short(tmp_path):
 
 def test_health_details_need_admin_session(tmp_path):
     client = _client(tmp_path)
-    _login(client, "admin", "")
+    _login(client, "admin", os.environ["CMDB_ADMIN_PASSWORD"])
     details = client.get("/health")
     assert details.status_code == 200
     assert "schema_version" in details.json()
@@ -120,7 +124,7 @@ def test_forwarded_for_is_ignored_from_untrusted_peer():
 
 def test_forged_forwarded_for_is_not_logged(tmp_path):
     client = _client(tmp_path, trusted_proxies=("10.0.0.5",))
-    _login(client, "admin", "")
+    _login(client, "admin", os.environ["CMDB_ADMIN_PASSWORD"])
     row = client.app.state.database.query_one(
         "SELECT address FROM auth_events WHERE event_type = 'login'"
         " ORDER BY event_id DESC LIMIT 1"
@@ -136,8 +140,8 @@ def _attachment_app(tmp_path):
     client = _client(tmp_path)
     database = client.app.state.database
     auth = AuthService(database, iterations=1000)
-    auth.add("author", "Editor-Pass-2026!", "editor")
-    auth.add("other", "Viewer-Pass-2026!", "editor")
+    auth.add("author", AUTHOR_PASSWORD, "editor")
+    auth.add("other", VIEWER_PASSWORD, "editor")
     services = AppServices(database, user="setup")
     services.computers.create({"inventory_no": "INV-AV-1"})
     source = tmp_path / "act.pdf"
@@ -150,14 +154,14 @@ def _attachment_app(tmp_path):
 
 def test_unchecked_attachment_is_not_downloaded(tmp_path, monkeypatch):
     client, database, attachment_id = _attachment_app(tmp_path)
-    _login(client, "other", "Viewer-Pass-2026!")
+    _login(client, "other", VIEWER_PASSWORD)
     response = client.get(f"/attachment/{attachment_id}")
     assert response.status_code == 403
     assert "не проверен" in response.text
 
     # Антивирус есть: «не проверен» не отдаётся даже автору.
     monkeypatch.setattr("web.main.antivirus.available", lambda: True)
-    _login(client, "author", "Editor-Pass-2026!")
+    _login(client, "author", AUTHOR_PASSWORD)
     assert client.get(f"/attachment/{attachment_id}").status_code == 403
 
     # Статус «чистый» — отдаётся.
@@ -170,9 +174,9 @@ def test_unchecked_attachment_is_not_downloaded(tmp_path, monkeypatch):
 
 def test_author_can_download_while_antivirus_is_absent(tmp_path):
     client, _database, attachment_id = _attachment_app(tmp_path)
-    _login(client, "author", "Editor-Pass-2026!")
+    _login(client, "author", AUTHOR_PASSWORD)
     assert client.get(f"/attachment/{attachment_id}").status_code == 200
-    _login(client, "other", "Viewer-Pass-2026!")
+    _login(client, "other", VIEWER_PASSWORD)
     response = client.get(f"/attachment/{attachment_id}")
     assert response.status_code == 403
     assert "не проверен" in response.text

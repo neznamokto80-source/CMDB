@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import asyncio
 import csv
-import hashlib
 import hmac
 import io
 import json
@@ -123,7 +122,6 @@ from web.security import (
 )
 from web.ui import (
     inventory_script,
-    filter_script,
     Table,
     card,
     chip,
@@ -1329,9 +1327,11 @@ def create_app(path: str | None = None,
         request.state.nonce = nonce
         https = request.url.scheme == "https"
         host = request.url.hostname or ""
+        peer = str(request.client.host) if getattr(request, "client", None) else ""
         # Без TLS HTTP разрешён только для локального адреса (127.0.0.1, ::1,
         # localhost). По сети сервер обслуживает запросы только по HTTPS.
-        if not https and not plain_http_allowed(request.url.path, host):
+        # Решение по адресу соединения, а не по заголовку Host.
+        if not https and not plain_http_allowed(request.url.path, host, peer):
             if settings.https_only and settings.ssl_certfile:
                 return RedirectResponse(
                     str(request.url.replace(scheme="https")), status_code=307
@@ -5151,10 +5151,6 @@ def create_app(path: str | None = None,
     # ------------------------------------------------------------------ #
     #  Граф связей КЕ, иерархия, ITSM и портал заявителя
     # ------------------------------------------------------------------ #
-    from services.itsm_service import (
-        ACTIVITY_LABELS, ALLOWED_TRANSITIONS, PRIORITY_LABELS,
-        STATUS_LABELS, TICKET_TYPES,
-    )
 
     async def _payload(request: Request) -> dict:
         """Тело запроса: JSON или поля формы."""
@@ -6414,8 +6410,6 @@ if __name__ == "__main__":
 __all__ = [
     "app",
     "create_app",
-    "make_session",
-    "read_session",
     "department_scope",
     "ENTITY_BY_TYPE",
 ]

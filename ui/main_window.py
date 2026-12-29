@@ -27,13 +27,12 @@ from PyQt5.QtWidgets import (
     QMessageBox,
     QPushButton,
     QStackedWidget,
-    QTreeWidget,
     QTreeWidgetItem,
     QVBoxLayout,
     QWidget,
 )
 
-from gui.version import APP_NAME, app_title
+from gui.version import app_title
 from services import AppServices
 from ui import style
 from ui.design import icons as design_icons
@@ -66,8 +65,8 @@ from ui.tabs.software_tab import SoftwareTab
 from ui.tabs.statuses_tab import StatusesTab
 from ui.tabs.users_tab import UsersTab
 from ui.tabs.workplaces_tab import WorkplacesTab
-from ui.themes import DEFAULT_THEME, THEMES
-from ui.widgets.sidebar import ICON_ROLE, TITLE_ROLE, Sidebar
+from ui.themes import THEMES
+from ui.widgets.sidebar import Sidebar
 from ui.widgets.status_bar import AppStatusBar
 from ui.widgets.topbar import TopBar
 from db.attrs import ATTRS, DICT_MENU_CODES, DICT_TITLES

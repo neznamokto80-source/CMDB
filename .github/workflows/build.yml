@@ -18,12 +18,18 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+          cache: "pip"
       - name: Зависимости
         run: |
           python -m pip install --upgrade pip
-          python -m pip install -r requirements.txt
-          python -m pip install -r web/requirements.txt
-          python -m pip install pytest pytest-qt
+          python -m pip install -r requirements.txt -c constraints.txt
+          python -m pip install -r requirements-dev.txt
+      - name: Проверки качества
+        run: |
+          python -m ruff check .
+          python -m bandit -q -c pyproject.toml -r db services repositories utils web tools main.py main_cli.py
+      - name: Аудит зависимостей
+        run: python -m pip_audit -r requirements.txt -s osv
       - name: pytest
         env:
           QT_QPA_PLATFORM: offscreen
@@ -38,11 +44,12 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+          cache: "pip"
       - name: Зависимости
         run: |
           python -m pip install --upgrade pip
-          python -m pip install -r requirements.txt
-          python -m pip install pytest pytest-qt
+          python -m pip install -r requirements.txt -c constraints.txt
+          python -m pip install -r requirements-dev.txt
       - name: Тесты в среде сборки
         env:
           QT_QPA_PLATFORM: offscreen
@@ -62,5 +69,6 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          gh release create "${{ github.ref_name }}" "dist/CMDB.exe" --title "${{ github.ref_name }}" --notes-file ChangeLog.md
+        # publish_release.py: создание релиза, загрузка байтами, сверка
+        # SHA-256 и MZ/PE, затем удаление самых старых релизов свыше 5.
+        run: python tools/publish_release.py --tag "${{ github.ref_name }}" --notes ChangeLog.md

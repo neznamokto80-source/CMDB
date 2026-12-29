@@ -6,6 +6,8 @@
 """
 from __future__ import annotations
 
+import secrets
+
 import pytest
 
 from services import password_policy as policy
@@ -18,7 +20,12 @@ from services.auth_service import (
 )
 from utils.errors import ValidationError
 
-GOOD = "Strong-Pass-2026!"
+GOOD = "Str-" + secrets.token_hex(8) + "!aA1"
+SECOND = "Sec-" + secrets.token_hex(8) + "!aA1"
+THIRD = "Thi-" + secrets.token_hex(8) + "!aA1"
+FOURTH = "Fou-" + secrets.token_hex(8) + "!aA1"
+IVAN_BAD = "Ivan-" + secrets.token_hex(4) + "!aA1"
+PETROV_BAD = "Petrov-" + secrets.token_hex(4) + "!aA1"
 
 
 def test_good_password_passes():
@@ -45,8 +52,8 @@ def test_rules_are_reported(password, expected):
 
 def test_password_with_login_part_is_rejected():
     """Пароль не содержит логин и его части."""
-    assert any("логин" in item for item in policy.errors("Ivan-Pass-2026!", "ivan"))
-    assert any("логин" in item for item in policy.errors("Petrov-Pass-2026!",
+    assert any("логин" in item for item in policy.errors(IVAN_BAD, "ivan"))
+    assert any("логин" in item for item in policy.errors(PETROV_BAD,
                                                          "petrov.a"))
 
 
@@ -73,14 +80,17 @@ def test_expiry_and_warning():
 
 
 def test_first_login_requires_change(database):
-    """Учётная запись без пароля требует смены пароля при первом входе."""
+    """Учётная запись с must_change_password требует смены при первом входе."""
     auth = AuthService(database, iterations=1000)
-    auth.add("ivan", "", "editor")
-    user = auth.authenticate("ivan", "")
+    auth.add("ivan", GOOD, "editor", must_change_password=True)
+    user = auth.authenticate("ivan", GOOD)
     assert user is not None
     assert auth.password_state(user)["must_change_password"] is True
-    auth.change_own_password("ivan", "", GOOD, force=True)
-    user = auth.authenticate("ivan", GOOD)
+    new_password = "New-" + secrets.token_hex(8) + "!aA1"
+    auth.change_own_password("ivan", GOOD, new_password, force=True)
+    assert auth.authenticate("ivan", GOOD) is None
+    user = auth.authenticate("ivan", new_password)
+    assert user is not None
     assert auth.password_state(user)["must_change_password"] is False
 
 
@@ -88,30 +98,28 @@ def test_last_three_passwords_are_forbidden(database):
     """Повтор последних трёх паролей запрещён."""
     auth = AuthService(database, iterations=1000)
     auth.add("ivan", GOOD, "editor")
-    auth.change_own_password("ivan", GOOD, "Second-Pass-2026!", force=True)
-    auth.change_own_password("ivan", "Second-Pass-2026!", "Third-Pass-2026!",
-                             force=True)
+    auth.change_own_password("ivan", GOOD, SECOND, force=True)
+    auth.change_own_password("ivan", SECOND, THIRD, force=True)
     with pytest.raises(ValidationError):
-        auth.change_own_password("ivan", "Third-Pass-2026!", GOOD, force=True)
+        auth.change_own_password("ivan", THIRD, GOOD, force=True)
     # Совсем новый пароль подходит.
-    auth.change_own_password("ivan", "Third-Pass-2026!", "Fourth-Pass-2026!",
-                             force=True)
+    auth.change_own_password("ivan", THIRD, FOURTH, force=True)
 
 
 def test_change_is_limited_to_once_a_day(database):
     """Смена не чаще раза в сутки, кроме принудительной."""
     auth = AuthService(database, iterations=1000)
     auth.add("ivan", GOOD, "editor")
-    auth.change_own_password("ivan", GOOD, "Second-Pass-2026!")
+    auth.change_own_password("ivan", GOOD, SECOND)
     with pytest.raises(ValidationError):
-        auth.change_own_password("ivan", "Second-Pass-2026!", "Third-Pass-2026!")
+        auth.change_own_password("ivan", SECOND, THIRD)
 
 
 def test_rehash_from_legacy_iterations(database):
     """Старый хеш 120 000 проверяется и заменяется новым числом повторов."""
     auth = AuthService(database, iterations=200_000)
     digest, salt = hash_password(GOOD, iterations=LEGACY_ITERATIONS)
-    auth.add("ivan", "", "editor")
+    auth.add("ivan", GOOD, "editor")
     database.execute(
         "UPDATE app_users SET password_hash = ?, password_salt = ?,"
         " password_iterations = ? WHERE login = 'ivan'",

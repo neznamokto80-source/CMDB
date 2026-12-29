@@ -1,6 +1,8 @@
 """Тесты этапов v26–v29: связи КЕ, иерархия, ITSM и портал заявителя."""
 from __future__ import annotations
 
+import os
+import secrets
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -11,10 +13,12 @@ pytest.importorskip("httpx")
 from fastapi.testclient import TestClient  # noqa: E402
 
 from services import AppServices  # noqa: E402
-from utils.errors import ConflictError, NotFoundError, ValidationError  # noqa: E402
+from utils.errors import ConflictError, NotFoundError  # noqa: E402
 from web.main import create_app  # noqa: E402
 
-ADMIN_PASSWORD = "Chief-Pass-2026!"
+ADMIN_PASSWORD = "Adm-" + secrets.token_hex(8) + "!aA1"
+ENG_PASSWORD = "Ed-" + secrets.token_hex(8) + "!aA1"
+REQUESTER_PASSWORD = "Portal-" + secrets.token_hex(8) + "!aA1"
 
 
 class ApiClient(TestClient):
@@ -60,7 +64,11 @@ def services(app):
 
 
 def _admin(client: TestClient) -> None:
-    response = client.post("/login", data={"login": "admin", "password": ""})
+    response = client.post(
+        "/login",
+        data={"login": "admin",
+              "password": os.environ["CMDB_ADMIN_PASSWORD"]},
+    )
     assert response.status_code == 303
     if "/password" in response.headers.get("location", ""):
         response = client.post(
@@ -209,7 +217,7 @@ def test_sla_pause_and_resume(services):
 
 
 def test_groups_routing_and_transitions(services):
-    services.auth.add("eng", "Strong-Pass-2026", "editor",
+    services.auth.add("eng", ENG_PASSWORD, "editor",
                       full_name="Инженер")
     itsm = services.itsm
     group = itsm.create_group("L1", "Первая линия")
@@ -234,7 +242,7 @@ def test_groups_routing_and_transitions(services):
 
 def test_escalation_chain_and_sync(services):
     services.users.create({"login": "user1", "fio": "Иванов Иван"})
-    services.auth.add("req1", "Request-Pass-2026", "requester")
+    services.auth.add("req1", REQUESTER_PASSWORD, "requester")
     app_user = services.database.query_one(
         "SELECT id FROM app_users WHERE login = 'req1'"
     )
@@ -310,7 +318,7 @@ def test_tickets_api(client, services):
 # --------------------------------------------------------------------- #
 def _requester(client, services) -> None:
     services.users.create({"login": "user1", "fio": "Иванов Иван"})
-    services.auth.add("req1", "Request-Pass-2026", "requester")
+    services.auth.add("req1", REQUESTER_PASSWORD, "requester")
     row = services.database.query_one(
         "SELECT id FROM app_users WHERE login = 'req1'"
     )
@@ -319,7 +327,7 @@ def _requester(client, services) -> None:
     )
     services.auth.link_user(int(row["id"]), int(user["user_id"]), actor="admin")
     response = client.post("/login", data={
-        "login": "req1", "password": "Request-Pass-2026",
+        "login": "req1", "password": REQUESTER_PASSWORD,
     })
     assert response.status_code == 303
     assert response.headers["location"] == "/portal"

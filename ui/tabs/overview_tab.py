@@ -8,10 +8,8 @@
 """
 from __future__ import annotations
 
-import json
 import logging
 from collections import Counter
-from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from PyQt5.QtCore import QRectF, Qt, pyqtSignal
@@ -36,8 +34,7 @@ from PyQt5.QtWidgets import (
 )
 
 from repositories.auth_events import EVENT_LABELS
-from ui import style
-from ui.design import icons, theme, tokens
+from ui.design import icons, theme
 from ui.design.widgets import (
     ActionButton,
     Badge,
@@ -291,7 +288,11 @@ class DistributionRow(QWidget):
             layout.addWidget(self._icon_label)
             self._title_label = QLabel(title, self)
             self._title_label.setObjectName("stat_label")
-            self._title_label.setMinimumWidth(110)
+            # Ширина подписи по метрикам шрифта, а не фиксированное число.
+            metrics = self._title_label.fontMetrics()
+            self._title_label.setMinimumWidth(
+                metrics.horizontalAdvance(title) + 8
+            )
             layout.addWidget(self._title_label)
 
         self.count_label = QLabel("0", self)
@@ -323,6 +324,7 @@ class DistributionRow(QWidget):
         """Обновляет иконку строки при смене темы."""
         if self._icon_label is not None and self.icon_name:
             self._icon_label.setPixmap(icons.icon_pixmap(self.icon_name, 18))
+
 
 
 class OverviewTab(QWidget):

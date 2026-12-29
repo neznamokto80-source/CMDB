@@ -41,6 +41,7 @@ DEVICE = {
     "mac_attr_id": "MAC-адрес: attr_mac.id",
     "serial_no_attr_id": "Серийный номер: attr_serial.id",
     "owner_attr_id": "Ответственное лицо: attr_fio.id",
+    "former_owner_attr_id": "Бывший ответственный: attr_fio.id",
     "cabinet_attr_id": "Кабинет: attr_room.id",
     "profile_url_attr_id": "Ссылка на профиль: attr_profile_url.id",
     "host_name_attr_id": "Сетевое имя: attr_hostname.id",
@@ -60,7 +61,6 @@ DEVICE = {
     "reserved_for_id": "Зарезервировано для: users_data.user_id",
     "status": "Код статуса из справочника statuses",
     "is_draft": "1 — черновик записи, 0 — готовая запись",
-    "mac_attr_id": "MAC-адрес: attr_mac.id",
 }
 
 DEVICE.update(VERSIONED)

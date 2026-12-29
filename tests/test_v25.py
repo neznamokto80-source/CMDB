@@ -7,7 +7,6 @@ from utils.export import export_workbook
 from utils.importer import (
     apply_rows,
     detect_entity,
-    map_columns,
     prepare_rows,
     read_sheets,
 )
@@ -97,7 +96,7 @@ def test_quality_finds_missing_serial(services):
 
 def test_export_workbook_and_labels(tmp_path):
     """Книга Excel с листами и страница наклеек пишутся."""
-    openpyxl = pytest.importorskip("openpyxl")
+    pytest.importorskip("openpyxl")
     path = tmp_path / "all.xlsx"
     total = export_workbook(path, [("Лист1", [("code", "Код")], [{"code": "РМ-1"}])])
     assert total == 1 and path.exists()

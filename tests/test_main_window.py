@@ -8,7 +8,7 @@ import pytest
 from PyQt5.QtCore import QCoreApplication, QEvent, Qt
 from PyQt5.QtTest import QTest
 
-from db.attrs import ATTRS, DICT_MENU_CODES, DICT_TITLES
+from db.attrs import ATTRS, DICT_TITLES
 from repositories.auth_events import EVENT_LOGIN
 from ui import style
 from ui.design import icons, tokens
@@ -786,7 +786,6 @@ def test_reports_tab_action(window, services, qapp):
     window.show_section(reports)
     reports.refresh()
     qapp.processEvents()
-    first_rows = reports.table.rowCount()
 
     if reports.report_combo.count() > 1:
         reports.report_combo.setCurrentIndex(1)

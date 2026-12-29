@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import copy
-import os
+import secrets
 
 import pytest
 
@@ -17,7 +17,8 @@ from web.main import create_app  # noqa: E402
 from web.security import WebSettings  # noqa: E402
 
 
-SECRET = "test-secret-key-0123456789"
+SECRET = secrets.token_urlsafe(32)
+PASSWORD = "Req-" + secrets.token_hex(8) + "!aA1"
 
 
 def _client(tmp_path, portal_enabled=True, monkeypatch=None):
@@ -55,9 +56,9 @@ def test_portal_config_persist(tmp_path):
 def test_portal_disabled_returns_404(tmp_path, monkeypatch):
     client = _client(tmp_path, portal_enabled=False, monkeypatch=monkeypatch)
     auth = AuthService(client.app.state.database, iterations=1000)
-    auth.add("requester", "Chief-Pass-2026!", "requester")
+    auth.add("requester", PASSWORD, "requester")
     assert client.post("/login", data={"login": "requester",
-                                     "password": "Chief-Pass-2026!"}).status_code == 403
+                                     "password": PASSWORD}).status_code == 403
     # no session established; portal pages still 404
     assert client.get("/portal").status_code == 404
     assert client.get("/portal/new").status_code == 404
@@ -67,9 +68,9 @@ def test_portal_disabled_returns_404(tmp_path, monkeypatch):
 def test_portal_enabled_works(tmp_path, monkeypatch):
     client = _client(tmp_path, portal_enabled=True, monkeypatch=monkeypatch)
     auth = AuthService(client.app.state.database, iterations=1000)
-    auth.add("requester", "Chief-Pass-2026!", "requester")
+    auth.add("requester", PASSWORD, "requester")
     assert client.post("/login", data={"login": "requester",
-                                     "password": "Chief-Pass-2026!"}).status_code == 303
+                                     "password": PASSWORD}).status_code == 303
     assert client.get("/portal").status_code == 200
 
 
@@ -93,7 +94,6 @@ def test_settings_tab_has_portal_controls(qapp, services, tmp_path, monkeypatch)
 
 def test_portal_settings_dialog_opens_and_saves(qapp, tmp_path):
     pytest.importorskip("PyQt5")
-    from PyQt5.QtWidgets import QApplication
     from ui.dialogs.portal_settings_dialog import PortalSettingsDialog
     from utils.config import DEFAULTS, AppConfig
     import copy
@@ -105,3 +105,98 @@ def test_portal_settings_dialog_opens_and_saves(qapp, tmp_path):
     assert config.section("portal").get("enabled") is False
     # reload
     assert config.section("portal").get("enabled") is False
+
+
+def test_settings_tab_portal_button_opens_itsm_settings(qapp, services, tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        "ui.main_window.QSettings",
+        lambda *a, **k: type(
+            "S", (), {"value": lambda self, key, default=None: default,
+                      "setValue": lambda self, key, value: None}
+        )(),
+    )
+    from ui.main_window import MainWindow
+    from utils.config import DEFAULTS, AppConfig
+    from ui.dialogs.portal_settings_dialog import PortalSettingsDialog
+    import copy
+
+    config = AppConfig(path=tmp_path / "config.json", data=copy.deepcopy(DEFAULTS))
+    config.set("database", "path", str(services.database.path))
+    win = MainWindow(services, config)
+    qapp.processEvents()
+    tab = win.settings_tab
+
+    opened = {}
+
+    def fake_exec(self):
+        opened["dlg"] = self
+        return 0
+
+    orig_exec = PortalSettingsDialog.exec_
+    PortalSettingsDialog.exec_ = fake_exec
+    try:
+        tab.portal_settings_btn.click()
+        qapp.processEvents()
+    finally:
+        PortalSettingsDialog.exec_ = orig_exec
+
+    assert "dlg" in opened, "Диалог настроек портала не открылся"
+    dlg = opened["dlg"]
+    assert dlg.windowTitle() == "Настройки портала заявителя"
+    assert hasattr(dlg, "enabled_box")
+    assert hasattr(dlg, "itsm_db_edit")
+    assert dlg.itsm_db_edit is not None
+
+    win.close()
+    win.deleteLater()
+    qapp.processEvents()
+
+
+def test_portal_settings_defaults(qapp, tmp_path):
+    from ui.dialogs.portal_settings_dialog import PortalSettingsDialog
+    from utils.config import DEFAULTS, AppConfig
+    import copy
+
+    config = AppConfig(path=tmp_path / "config.json", data=copy.deepcopy(DEFAULTS))
+    dlg = PortalSettingsDialog(config)
+    assert dlg.enabled_box.isChecked() is True
+    assert dlg.host_edit.text() == "127.0.0.1"
+    assert dlg.port_spin.value() == 8000
+    assert dlg.session_spin.value() == 480
+    assert dlg.type_interaction_box.isChecked() is True
+    assert dlg.type_incident_box.isChecked() is True
+    assert dlg.type_change_box.isChecked() is True
+    assert dlg.attachments_dir_edit.text() == "data/attachments"
+    assert dlg.ticket_prefix_edit.text() == "HD-"
+    assert dlg.ticket_counter_spin.value() == 1
+
+
+def test_portal_settings_save_and_reload(qapp, tmp_path):
+    from ui.dialogs.portal_settings_dialog import PortalSettingsDialog
+    from utils.config import DEFAULTS, AppConfig, load_config
+    import copy
+
+    config = AppConfig(path=tmp_path / "config.json", data=copy.deepcopy(DEFAULTS))
+    dlg = PortalSettingsDialog(config)
+    dlg.enabled_box.setChecked(False)
+    dlg.host_edit.setText("0.0.0.0")
+    dlg.port_spin.setValue(9000)
+    dlg.session_spin.setValue(30)
+    dlg.type_incident_box.setChecked(False)
+    dlg.attachments_dir_edit.setText("data/files")
+    dlg.ticket_prefix_edit.setText("TK-")
+    dlg.ticket_counter_spin.setValue(42)
+    dlg.itsm_db_edit.setText("data/custom_itsm.db")
+    dlg._save()
+
+    reloaded = load_config(tmp_path / "config.json")
+    section = reloaded.section("portal")
+    assert section.get("enabled") is False
+    assert section.get("host") == "0.0.0.0"
+    assert section.get("port") == 9000
+    assert section.get("session_minutes") == 30
+    assert section.get("ticket_types") == ["interaction", "change"]
+    assert section.get("attachments_dir") == "data/files"
+    assert section.get("ticket_prefix") == "TK-"
+    assert section.get("ticket_counter") == 42
+    assert section.get("db") == "data/custom_itsm.db"

@@ -20,7 +20,6 @@ from PyQt5.QtWidgets import (
     QLabel,
     QMenu,
     QMessageBox,
-    QPushButton,
     QTableView,
     QVBoxLayout,
     QWidget,
@@ -43,6 +42,7 @@ from ui.widgets.search_widget import SearchLineEdit
 from ui.design.widgets import (
     Card,
     EmptyState,
+    FlowLayout,
     PageHeader,
     make_button,
 )
@@ -148,9 +148,9 @@ class EntityTab(QWidget):
         self.filters.add_action_button(self.save_filter_button)
         self.filters.add_action_button(self.filters_button)
 
-        # Кнопки действий: один ряд, сгруппированы по смыслу.
-        actions = QHBoxLayout()
-        actions.setSpacing(6)
+        # Кнопки действий: переносятся по ширине текста.
+        actions_container = QWidget(self)
+        actions = FlowLayout(actions_container, margin=0, spacing=6)
         self.add_button = make_button("Добавить", "primary", parent=self)
         self.add_button.clicked.connect(self.open_create)
 
@@ -267,8 +267,7 @@ class EntityTab(QWidget):
         ):
             if button is not None:
                 actions.addWidget(button)
-        actions.addStretch(1)
-        root.addLayout(actions)
+        root.addWidget(actions_container)
 
         # Таблица с сортировкой через прокси.
         table_card = Card(self)

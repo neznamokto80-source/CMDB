@@ -27,7 +27,7 @@ from PyQt5.QtWidgets import (
     QWidget,
 )
 
-from ui.design.widgets import Card, EmptyState, PageHeader, make_button
+from ui.design.widgets import Card, EmptyState, FlowLayout, PageHeader, make_button
 from ui.dialogs.column_settings_dialog import ColumnSettingsDialog
 from ui.dialogs.changes_dialog import (
     ReviewField,
@@ -165,15 +165,15 @@ class ModelDialog(QDialog):
 
         self._initial_values = snapshot(self._review_fields())
 
-        buttons = QHBoxLayout()
-        buttons.addStretch(1)
+        buttons_container = QWidget(self)
+        buttons = FlowLayout(buttons_container, margin=0, spacing=6)
         cancel_button = make_button("Отмена", "ghost", parent=self)
         cancel_button.clicked.connect(self.reject)
         save_button = make_button("Проверить", "primary", parent=self)
         save_button.clicked.connect(self.review)
         buttons.addWidget(cancel_button)
         buttons.addWidget(save_button)
-        layout.addLayout(buttons)
+        layout.addWidget(buttons_container)
 
     def _fill_cartridges(self) -> None:
         """Заполняет список моделей картриджей из справочника."""
@@ -379,7 +379,8 @@ class ModelsTab(QWidget):
         self.search.textChanged.connect(lambda _text: self.refresh())
         root.addWidget(self.search)
 
-        actions = QHBoxLayout()
+        actions_container = QWidget(self)
+        actions = FlowLayout(actions_container, margin=0, spacing=6)
         actions.setSpacing(8)
         self.add_button = make_button("Добавить", "primary", parent=self)
         self.add_button.clicked.connect(self.open_create)
@@ -397,8 +398,7 @@ class ModelsTab(QWidget):
             self.columns_button,
         ):
             actions.addWidget(button)
-        actions.addStretch(1)
-        root.addLayout(actions)
+        root.addWidget(actions_container)
 
         table_card = Card(self)
         table_layout = QVBoxLayout(table_card)
