@@ -44,11 +44,29 @@
 ## Проверки перед сдачей
 
 ```bash
+python -m pip install -r requirements-dev.txt   # ruff, bandit, pip-audit, coverage
+python -m ruff check .
+python -m bandit -q -c pyproject.toml -r db services repositories utils web tools main.py main_cli.py
+python -m pip_audit -r requirements.txt -s osv
 python -m compileall -q .
 python -m pytest -q
 python -u tools/smoke_gui.py
 python build_exe.py --gui
 ```
+
+Версии зависимостей для CI закреплены в `constraints.txt`:
+`python -m pip install -r requirements.txt -c constraints.txt`.
+
+## CI и релизы
+
+* `tests.yml` — на push в main и на pull request: ruff, bandit, pip-audit,
+  pytest с покрытием (без порога, отчёт в логе).
+* `build.yml` — на тег `v*`: тесты, сборка EXE, проверка `MZ`, затем
+  `tools/publish_release.py`: загрузка, сверка SHA-256 и `MZ`/`PE`, удаление
+  самых старых релизов свыше пяти (правило из `AGENTS.md`).
+* `ui/` пока исключён из ruff в `pyproject.toml`: там идут активные правки.
+* Аудит `pip-audit` ходит в OSV; при недоступности сети шаг упадёт — это
+  повод повторить запуск, а не отключать проверку.
 
 Смоук делает снимки в `%TEMP%\cmdb_shots`: главное окно, карточка, справка.
 

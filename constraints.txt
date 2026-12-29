@@ -1,0 +1,17 @@
+# Pinned dependency versions (checked on 3.26.1, Python 3.12 in CI).
+# Usage: python -m pip install -r requirements.txt -c constraints.txt
+PyQt5==5.15.11
+PyQt5-Qt5==5.15.2
+PyQt5-sip==12.20.1
+pyinstaller==6.22.3
+openpyxl==3.1.5
+cryptography==51.0.1
+psycopg2-binary==2.9.13
+oracledb==26.2.0
+fastapi==0.168.0
+uvicorn==0.56.0
+python-multipart==0.0.34
+httpx==0.29.0
+segno==1.6.6
+pytest==9.2.0
+pytest-qt==4.5.0
