@@ -206,13 +206,28 @@ def is_local_host(host: str) -> bool:
     return _plain_host(host) in LOCAL_HOSTS
 
 
-def plain_http_allowed(path: str, host: str) -> bool:
+def plain_http_allowed(path: str, host: str, peer: str | None = None) -> bool:
     """Разрешён ли HTTP без TLS: только для локального адреса.
 
     Локально (127.0.0.1, ::1, localhost) HTTP разрешён для всех страниц.
     По сети и с внешнего адреса нужен HTTPS.
+
+    Решение принимается по адресу соединения (peer), а не по заголовку
+    Host: заголовок может подделать кто угодно. Если peer не передан
+    (старые вызовы и тесты), проверяется только host.
     """
-    return is_local_host(host)
+    if not is_local_host(host):
+        return False
+    if peer is None:
+        return True
+    text = str(peer or "").strip().lower()
+    if text in ("", "testclient", "localhost", "127.0.0.1", "::1"):
+        return True
+    try:
+        address = ipaddress.ip_address(text)
+    except ValueError:
+        return False
+    return bool(address.is_loopback)
 
 
 def _host_of(value: str) -> str:
