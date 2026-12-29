@@ -494,16 +494,48 @@ class DatabaseHelper {
     return maps.map((m) => m['name'] as String).toList()..sort();
   }
 
+  /// SQLite limits the number of bound variables in one statement (999 on
+  /// Android 11), so large exports must update ids in small batches.
+  static const int exportChunkSize = 500;
+
+  static List<List<int>> chunkIds(List<int> ids, {int size = exportChunkSize}) {
+    if (size <= 0) throw ArgumentError.value(size, 'size');
+    final chunks = <List<int>>[];
+    for (var i = 0; i < ids.length; i += size) {
+      final end = i + size < ids.length ? i + size : ids.length;
+      chunks.add(ids.sublist(i, end));
+    }
+    return chunks;
+  }
+
   Future<void> markEntriesExported(List<int> ids) async {
     if (ids.isEmpty) return;
     final db = await database;
-    await db.update('entries', {'exported': 1}, where: 'id IN (${ids.map((_) => '?').join(',')})', whereArgs: ids);
+    await db.transaction((txn) async {
+      for (final chunk in chunkIds(ids)) {
+        await txn.update(
+          'entries',
+          {'exported': 1},
+          where: 'id IN (${chunk.map((_) => '?').join(',')})',
+          whereArgs: chunk,
+        );
+      }
+    });
   }
 
   Future<void> markDevicesExported(List<int> ids) async {
     if (ids.isEmpty) return;
     final db = await database;
-    await db.update('devices', {'exported': 1}, where: 'id IN (${ids.map((_) => '?').join(',')})', whereArgs: ids);
+    await db.transaction((txn) async {
+      for (final chunk in chunkIds(ids)) {
+        await txn.update(
+          'devices',
+          {'exported': 1},
+          where: 'id IN (${chunk.map((_) => '?').join(',')})',
+          whereArgs: chunk,
+        );
+      }
+    });
   }
 
   Future<void> close() async {

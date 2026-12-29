@@ -135,6 +135,7 @@ class _EditEntryDialogState extends State<_EditEntryDialog> {
   late TextEditingController _model;
   late TextEditingController _ip;
   late TextEditingController _host;
+  late TextEditingController _mac;
 
   @override
   void initState() {
@@ -153,6 +154,7 @@ class _EditEntryDialogState extends State<_EditEntryDialog> {
     _model = TextEditingController(text: widget.entry.model);
     _ip = TextEditingController(text: widget.entry.ip);
     _host = TextEditingController(text: widget.entry.hostname);
+    _mac = TextEditingController(text: Validators.formatMac(widget.entry.mac));
   }
 
   @override
@@ -164,6 +166,7 @@ class _EditEntryDialogState extends State<_EditEntryDialog> {
     _model.dispose();
     _ip.dispose();
     _host.dispose();
+    _mac.dispose();
     super.dispose();
   }
 
@@ -195,6 +198,13 @@ class _EditEntryDialogState extends State<_EditEntryDialog> {
       );
       return;
     }
+    final mac = Validators.formatMac(_mac.text);
+    if (!Validators.isValidMac(_mac.text.trim())) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Неверный формат MAC')),
+      );
+      return;
+    }
     final updated = widget.entry.copyWith(
       inventoryNumber: inventoryNumber,
       responsible: _resp.text.trim(),
@@ -203,6 +213,7 @@ class _EditEntryDialogState extends State<_EditEntryDialog> {
       model: _model.text.trim(),
       ip: ip,
       hostname: _host.text.trim(),
+      mac: mac,
     );
     if (updated.id == null) return;
     await DatabaseHelper.instance.updateEntry(updated);
@@ -300,6 +311,23 @@ class _EditEntryDialogState extends State<_EditEntryDialog> {
               },
             ),
             TextField(controller: _host, decoration: const InputDecoration(labelText: 'Имя хоста')),
+            TextField(
+              controller: _mac,
+              keyboardType: TextInputType.visiblePassword,
+              autocorrect: false,
+              enableSuggestions: false,
+              textCapitalization: TextCapitalization.characters,
+              decoration: const InputDecoration(labelText: 'MAC', hintText: 'AA:BB:CC:DD:EE:FF'),
+              onChanged: (v) {
+                final f = Validators.formatMac(v);
+                if (f != v) {
+                  _mac.value = TextEditingValue(
+                    text: f,
+                    selection: TextSelection.collapsed(offset: f.length),
+                  );
+                }
+              },
+            ),
           ],
         ),
       ),

@@ -31,6 +31,25 @@ class Validators {
 
   static List<String> ipSuggestions() => const [];
 
+  static String formatMac(String raw) {
+    // Leave only hex digits, uppercase them and split into pairs.
+    final hex = raw.toUpperCase().replaceAll(RegExp(r'[^0-9A-F]'), '');
+    final limited = hex.length > 12 ? hex.substring(0, 12) : hex;
+    final parts = <String>[];
+    for (var i = 0; i < limited.length; i += 2) {
+      parts.add(i + 2 <= limited.length ? limited.substring(i, i + 2) : limited.substring(i));
+    }
+    return parts.join(':');
+  }
+
+  static bool isValidMac(String value) {
+    final trimmed = value.trim();
+    if (trimmed.isEmpty) return true;
+    if (!RegExp(r'^[0-9A-Fa-f:.\-]+$').hasMatch(trimmed)) return false;
+    final hex = trimmed.replaceAll(RegExp(r'[^0-9A-Fa-f]'), '');
+    return hex.length == 12;
+  }
+
   static bool isDuplicateConsecutive(String? lastCode, String newCode) {
     if (lastCode == null) return false;
     return lastCode.trim() == newCode.trim() && newCode.trim().isNotEmpty;

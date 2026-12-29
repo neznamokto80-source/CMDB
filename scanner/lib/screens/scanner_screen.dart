@@ -232,6 +232,7 @@ class _ReviewEntryDialogState extends State<_ReviewEntryDialog> {
   late final TextEditingController _os;
   late final TextEditingController _ip;
   late final TextEditingController _host;
+  late final TextEditingController _mac;
 
   CmdbDevice? get _cmdb => widget.cmdbDevice;
 
@@ -260,6 +261,7 @@ class _ReviewEntryDialogState extends State<_ReviewEntryDialog> {
     _os = TextEditingController(text: cmdb?.os ?? '');
     _ip = TextEditingController(text: cmdb?.ip ?? '');
     _host = TextEditingController(text: cmdb?.name ?? '');
+    _mac = TextEditingController(text: Validators.formatMac(cmdb?.mac ?? ''));
   }
 
   @override
@@ -273,6 +275,7 @@ class _ReviewEntryDialogState extends State<_ReviewEntryDialog> {
     _os.dispose();
     _ip.dispose();
     _host.dispose();
+    _mac.dispose();
     super.dispose();
   }
 
@@ -316,6 +319,13 @@ class _ReviewEntryDialogState extends State<_ReviewEntryDialog> {
       }
     }
 
+    final mac = Validators.formatMac(_mac.text);
+    if (!Validators.isValidMac(_mac.text.trim())) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Неверный формат MAC')),
+      );
+      return;
+    }
     final entry = Entry(
       scannedCode: _scanned.text.trim(),
       serialNumber: _serial.text.trim(),
@@ -326,7 +336,7 @@ class _ReviewEntryDialogState extends State<_ReviewEntryDialog> {
       os: _os.text.trim(),
       ip: ip,
       hostname: _host.text.trim(),
-      mac: cmdb?.mac ?? '',
+      mac: mac,
       cpu: cpu,
       ramGb: cmdb?.ramGb,
       diskGb: diskGb,
@@ -404,6 +414,23 @@ class _ReviewEntryDialogState extends State<_ReviewEntryDialog> {
               },
             ),
             TextField(controller: _host, decoration: const InputDecoration(labelText: 'Имя хоста')),
+            TextField(
+              controller: _mac,
+              keyboardType: TextInputType.visiblePassword,
+              autocorrect: false,
+              enableSuggestions: false,
+              textCapitalization: TextCapitalization.characters,
+              decoration: const InputDecoration(labelText: 'MAC', hintText: 'AA:BB:CC:DD:EE:FF'),
+              onChanged: (v) {
+                final f = Validators.formatMac(v);
+                if (f != v) {
+                  _mac.value = TextEditingValue(
+                    text: f,
+                    selection: TextSelection.collapsed(offset: f.length),
+                  );
+                }
+              },
+            ),
             if (_cmdb != null)
               const Padding(
                 padding: EdgeInsets.only(top: 8),

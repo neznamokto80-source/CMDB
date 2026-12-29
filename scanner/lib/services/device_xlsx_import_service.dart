@@ -8,6 +8,7 @@ import 'package:excel/excel.dart';
 
 import 'xls_biff_parser.dart';
 import 'spreadsheet_parsers.dart';
+import 'xlsx_reader.dart';
 
 
 import '../models/device.dart';
@@ -75,7 +76,7 @@ class DeviceXlsxImportService {
     'model': ['модель', 'model', 'мод'],
     'serialNumber': ['серийныйномер', 'серийный', 'serial', 'serialnumber', 'sn', 'серийник', 'serialno', 'серийныйномер'],
     'inventoryNumber': ['инвентарныйномер', 'инвентарный', 'inventory', 'inventorynumber', 'инвномер', 'инв', 'инвентарныйномер'],
-    'responsible': ['ответственный', 'фио', 'owner', 'user', 'сотрудник', 'пользователь', 'responsible', 'материальноответственный'],
+    'responsible': ['фио', 'ответственный', 'owner', 'user', 'сотрудник', 'пользователь', 'responsible', 'материальноответственный'],
     'room': ['кабинет', 'комната', 'room', 'cabinet', 'помещение', 'каб'],
     'os': ['ос', 'операционнаясистема', 'os', 'operatingsystem', 'операционка'],
     'ip': ['ip', 'ipадрес', 'ipaddress'],
@@ -86,8 +87,8 @@ class DeviceXlsxImportService {
   };
 
   static XlsxHeaderInfo inspect(Uint8List bytes, {SendPort? progressPort}) {
-    final excel = _decode(bytes);
-    final sheet = _selectSheet(excel);
+    final tables = _decodeTables(bytes);
+    final sheet = _selectSheet(tables);
     if (sheet.maxRows == 0) {
       throw const FormatException('Файл пуст: нет листов с данными');
     }
@@ -95,7 +96,7 @@ class DeviceXlsxImportService {
     final headerRow = _findHeaderRow(sheet);
     final headers = _readHeaderRow(sheet, headerRow);
     progressPort?.send(sheet.maxRows);
-    final cleanHeaders = headers.map((h) => h.trim()).toList();
+    final cleanHeaders = headers.map(_cleanHeader).toList();
     final mapping = _autoMap(cleanHeaders);
     return XlsxHeaderInfo(
       headers: cleanHeaders,
@@ -105,15 +106,15 @@ class DeviceXlsxImportService {
   }
 
   static XlsxImportData parseBytes(Uint8List bytes, {Map<String, int>? columnMap, SendPort? progressPort}) {
-    final excel = _decode(bytes);
-    final sheet = _selectSheet(excel);
+    final tables = _decodeTables(bytes);
+    final sheet = _selectSheet(tables);
     if (sheet.maxRows == 0) {
       throw const FormatException('Файл пуст: нет листов с данными');
     }
 
     final headerRow = _findHeaderRow(sheet);
     final headers = _readHeaderRow(sheet, headerRow);
-    final cleanHeaders = headers.map((h) => h.trim()).toList();
+    final cleanHeaders = headers.map(_cleanHeader).toList();
     final columnCount = cleanHeaders.length;
     final totalRows = sheet.maxRows - headerRow - 1;
     progressPort?.send(0);
@@ -129,9 +130,9 @@ class DeviceXlsxImportService {
       );
     }
 
-    String getCell(List<Data?> row, int idx) {
+    String getCell(List<String> row, int idx) {
       if (idx < 0 || idx >= row.length) return '';
-      return _cellToString(row[idx]);
+      return row[idx];
     }
 
     final devices = <Device>[];
@@ -141,11 +142,11 @@ class DeviceXlsxImportService {
       // Normalize row length to the header width: pad missing cells with empty
       // values and ignore cells beyond the header columns. This prevents column
       // shift on jagged rows, blank columns and skipped parser cells.
-      final row = List<Data?>.filled(columnCount > 0 ? columnCount : rawRow.length, null);
+      final row = List<String>.filled(columnCount > 0 ? columnCount : rawRow.length, '');
       for (int i = 0; i < rawRow.length && i < row.length; i++) {
-        row[i] = rawRow[i];
+        row[i] = XlsxReader.cleanText(rawRow[i]).trim();
       }
-      final allEmpty = row.every((c) => _cellToString(c).trim().isEmpty);
+      final allEmpty = row.every((c) => c.isEmpty);
       if (allEmpty) continue;
       progressPort?.send(r - headerRow);
 
@@ -288,59 +289,150 @@ class DeviceXlsxImportService {
     return completer.future;
   }
 
-  static Excel _decode(Uint8List bytes) {
+  /// Turns any read error into a short Russian message without Dart exception
+  /// class names, so the UI can show a clear reason.
+  static String describeError(Object error) {
+    var msg = error is FormatException ? error.message : error.toString();
+    msg = msg.trim();
+    msg = msg.replaceFirst(
+      RegExp(r'^(FormatException|Exception|StateError|Error|ArgumentError|UnsupportedError|RangeError|XmlParserException|FileSystemException)\s*:\s*'),
+      '',
+    );
+    final lower = msg.toLowerCase();
+    if (lower.contains('null check operator')) {
+      return 'в файле есть пустые или повреждённые ячейки, которые не удалось прочитать';
+    }
+    if (lower.contains('out of memory') || lower.contains('outofmemory')) {
+      return 'файл слишком большой для обработки на телефоне';
+    }
+    if (lower.contains('rangeerror') || lower.contains('index out of')) {
+      return 'файл содержит некорректные ссылки на ячейки или стили';
+    }
+    if (lower.contains('xml') && (lower.contains('parse') || lower.contains('expected'))) {
+      return 'файл повреждён: не удалось прочитать внутренние данные Excel';
+    }
+    if (msg.isEmpty) return 'неизвестная ошибка';
+    return msg;
+  }
+
+  static String _cleanHeader(String s) => XlsxReader.cleanText(s).trim();
+
+  static List<XlsxTable> _decodeTables(Uint8List bytes) {
     // OLE2 compound file -> legacy .xls (BIFF8).
     if (bytes.length >= 4 &&
         bytes[0] == 0xD0 && bytes[1] == 0xCF && bytes[2] == 0x11 && bytes[3] == 0xE0) {
       try {
-        return XlsBiffParser.parse(bytes);
+        return _tablesFromExcel(XlsBiffParser.parse(bytes));
       } catch (e) {
-        throw FormatException('Не удалось прочитать файл .xls: $e');
+        throw FormatException('Не удалось прочитать файл .xls: ${describeError(e)}');
       }
     }
     // ZIP container -> xlsx / xlsb / ods
     if (bytes.length >= 4 && bytes[0] == 0x50 && bytes[1] == 0x4B && bytes[2] == 0x03 && bytes[3] == 0x04) {
+      var isOds = false;
+      var isXlsb = false;
       try {
         final zip = ZipDecoder().decodeBytes(bytes);
-        final names = zip.files.map((f) => f.name).toList();
-        final isOds = names.contains('mimetype') &&
-            zip.files.firstWhere((f) => f.name == 'mimetype', orElse: () => throw Exception()).content != null &&
-            utf8.decode(zip.files.firstWhere((f) => f.name == 'mimetype').content as List<int>).contains('opendocument.spreadsheet');
-        final isXlsb = names.contains('xl/workbook.bin');
-        if (isOds) {
-          return OdsParser.parse(bytes);
+        for (final f in zip.files) {
+          final lower = f.name.toLowerCase().replaceAll('\\', '/');
+          if (lower == 'xl/workbook.bin' || lower.endsWith('/workbook.bin')) {
+            isXlsb = true;
+          }
+          if (lower == 'mimetype') {
+            final content = f.content;
+            if (content is List<int>) {
+              try {
+                if (utf8
+                    .decode(content, allowMalformed: true)
+                    .contains('opendocument.spreadsheet')) {
+                  isOds = true;
+                }
+              } catch (_) {}
+            }
+          }
         }
-        if (isXlsb) {
-          return XlsbParser.parse(bytes);
-        }
-        return Excel.decodeBytes(bytes);
-      } catch (e) {
-        throw FormatException('Не удалось прочитать Excel-файл: $e');
+      } catch (_) {
+        // Not a readable ZIP: the XLSX reader reports a clear error below.
       }
+      if (isOds) {
+        try {
+          return _tablesFromExcel(OdsParser.parse(bytes));
+        } catch (e) {
+          throw FormatException('Не удалось прочитать файл ODS: ${describeError(e)}');
+        }
+      }
+      if (isXlsb) {
+        try {
+          return _tablesFromExcel(XlsbParser.parse(bytes));
+        } catch (e) {
+          throw FormatException('Не удалось прочитать файл XLSB: ${describeError(e)}');
+        }
+      }
+      return XlsxReader.read(bytes);
     }
     // Text -> CSV
     try {
       // Heuristic: treat as text if no NUL bytes in first chunk.
       final sample = bytes.length > 512 ? bytes.sublist(0, 512) : bytes;
       if (!sample.contains(0)) {
-        return CsvTableParser.parse(bytes);
+        return _tablesFromExcel(CsvTableParser.parse(bytes));
       }
-    } catch (_) {}
-    // Fallback
-    try {
-      return Excel.decodeBytes(bytes);
     } catch (e) {
-      throw FormatException('Не удалось прочитать файл: $e');
+      throw FormatException('Не удалось прочитать текстовую таблицу: ${describeError(e)}');
     }
+    throw const FormatException(
+        'Файл не похож на таблицу Excel, CSV, XLS, XLSB или ODS');
   }
 
-  static Sheet _selectSheet(Excel excel) {
-    Sheet? best;
-    int bestScore = -1;
-    int bestRows = -1;
-    for (final name in excel.tables.keys) {
-      final s = excel.tables[name];
-      if (s == null || s.maxRows == 0) continue;
+  /// Converts workbooks created by the legacy parsers (.xls, .xlsb, .ods, .csv)
+  /// into the same plain text tables as the XLSX reader.
+  static List<XlsxTable> _tablesFromExcel(Excel excel) {
+    final tables = <XlsxTable>[];
+    Map<String, Sheet> sheets;
+    try {
+      sheets = excel.tables;
+    } catch (_) {
+      return tables;
+    }
+    for (final entry in sheets.entries) {
+      final sheet = entry.value;
+      final maxRows = sheet.maxRows;
+      final maxCols = sheet.maxColumns;
+      final rows = <int, List<String>>{};
+      for (int r = 0; r < maxRows; r++) {
+        List<Data?> raw;
+        try {
+          raw = sheet.row(r);
+        } catch (_) {
+          continue;
+        }
+        final cells = List<String>.filled(maxCols > 0 ? maxCols : raw.length, '');
+        var hasValue = false;
+        for (int c = 0; c < cells.length && c < raw.length; c++) {
+          final text = XlsxReader.cleanText(_cellToString(raw[c]));
+          cells[c] = text;
+          if (text.trim().isNotEmpty) hasValue = true;
+        }
+        if (hasValue) rows[r] = cells;
+      }
+      var last = -1;
+      rows.forEach((r, _) {
+        if (r > last) last = r;
+      });
+      tables.add(XlsxTable(
+        name: entry.key,
+        rows: rows,
+        maxRows: last + 1,
+        maxColumns: maxCols,
+      ));
+    }
+    return tables;
+  }
+
+  static XlsxTable _selectSheet(List<XlsxTable> tables) {
+    XlsxTable? best;
+    for (final s in tables) {
+      if (s.maxRows == 0) continue;
       int hr;
       try {
         hr = _findHeaderRow(s);
@@ -355,10 +447,7 @@ class DeviceXlsxImportService {
         best = s;
         break;
       }
-      if (best == null) {
-        best = s;
-        bestRows = s.maxRows;
-      }
+      best ??= s;
     }
     if (best == null) {
       throw const FormatException('Файл пуст: нет листов с данными');
@@ -366,7 +455,7 @@ class DeviceXlsxImportService {
     return best;
   }
 
-  static int _findHeaderRow(Sheet sheet) {
+  static int _findHeaderRow(XlsxTable sheet) {
     int bestRow = -1;
     int bestMatch = -1;
     int bestNonEmpty = -1;
@@ -396,42 +485,14 @@ class DeviceXlsxImportService {
     return bestRow;
   }
 
-  static List<String> _readHeaderRow(Sheet sheet, int rowIndex) {
-    List<Data?> row;
+  static List<String> _readHeaderRow(XlsxTable sheet, int rowIndex) {
+    List<String> row;
     try {
       row = sheet.row(rowIndex);
     } catch (_) {
       return <String>[];
     }
-    final cells = row.map(_cellToString).toList();
-    // Expand merged cells so a merged header fills all its columns.
-    for (final span in sheet.spannedItems) {
-      final parts = span.split(':');
-      if (parts.length != 2) continue;
-      CellIndex start;
-      CellIndex end;
-      try {
-        start = CellIndex.indexByString(parts[0]);
-        end = CellIndex.indexByString(parts[1]);
-      } catch (_) {
-        continue;
-      }
-      if (rowIndex < start.rowIndex || rowIndex > end.rowIndex) continue;
-      Data? topLeft;
-      try {
-        topLeft = sheet.cell(start);
-      } catch (_) {
-        topLeft = null;
-      }
-      final val = _cellToString(topLeft);
-      if (val.trim().isEmpty) continue;
-      for (int c = start.columnIndex; c <= end.columnIndex; c++) {
-        if (c >= 0 && c < cells.length && cells[c].trim().isEmpty) {
-          cells[c] = val;
-        }
-      }
-    }
-    return cells;
+    return row.map(_cleanHeader).toList();
   }
 
   static int _matchedCount(List<String> headers) {
@@ -457,18 +518,24 @@ class DeviceXlsxImportService {
         }
       }
     }
-    // Fallback: substring match.
+    // Fallback: substring match. Synonyms are checked in their listed order,
+    // so «ФИО» wins over the generic «пользователь» in «Описание (пользователь)».
     for (final entry in _synonyms.entries) {
       if (colIndex.containsKey(entry.key)) continue;
-      for (int i = 0; i < headers.length; i++) {
-        if (used.contains(i)) continue;
-        final n = _norm(headers[i]);
-        if (n.isEmpty) continue;
-        if (entry.value.any((s) => n.contains(s) || s.contains(n))) {
-          colIndex[entry.key] = i;
-          used.add(i);
-          break;
+      for (final syn in entry.value) {
+        var matched = false;
+        for (int i = 0; i < headers.length; i++) {
+          if (used.contains(i)) continue;
+          final n = _norm(headers[i]);
+          if (n.isEmpty) continue;
+          if (n == syn || n.contains(syn) || syn.contains(n)) {
+            colIndex[entry.key] = i;
+            used.add(i);
+            matched = true;
+            break;
+          }
         }
+        if (matched) break;
       }
     }
     return colIndex;
@@ -499,22 +566,27 @@ class DeviceXlsxImportService {
     if (cell == null) return '';
     final v = cell.value;
     if (v == null) return '';
-    if (v is IntCellValue) return v.value.toString();
-    if (v is DoubleCellValue) {
+    String result;
+    if (v is IntCellValue) {
+      result = v.value.toString();
+    } else if (v is DoubleCellValue) {
       final d = v.value;
-      if (d == d.truncateToDouble()) return d.toInt().toString();
-      return d.toString();
+      result = (d == d.truncateToDouble()) ? d.toInt().toString() : d.toString();
+    } else if (v is TextCellValue) {
+      result = v.value.toString();
+    } else if (v is DateCellValue) {
+      result =
+          '${v.year.toString().padLeft(4, '0')}-${v.month.toString().padLeft(2, '0')}-${v.day.toString().padLeft(2, '0')}';
+    } else if (v is TimeCellValue) {
+      result = v.toString();
+    } else if (v is BoolCellValue) {
+      result = v.value.toString();
+    } else if (v is FormulaCellValue) {
+      result = v.toString();
+    } else {
+      result = v.toString();
     }
-    if (v is TextCellValue) {
-      return v.value.toString();
-    }
-    if (v is DateCellValue) {
-      return '${v.year.toString().padLeft(4, '0')}-${v.month.toString().padLeft(2, '0')}-${v.day.toString().padLeft(2, '0')}';
-    }
-    if (v is TimeCellValue) return v.toString();
-    if (v is BoolCellValue) return v.value.toString();
-    if (v is FormulaCellValue) return v.toString();
-    return v.toString();
+    return XlsxReader.cleanText(result);
   }
 }
 void _inspectIsolateEntry(List<Object?> message) {
@@ -524,7 +596,10 @@ void _inspectIsolateEntry(List<Object?> message) {
     final info = DeviceXlsxImportService.inspect(bytes, progressPort: response);
     response.send(<String, Object?>{'ok': true, 'value': info});
   } catch (e) {
-    response.send(<String, Object?>{'ok': false, 'error': e.toString()});
+    response.send(<String, Object?>{
+      'ok': false,
+      'error': DeviceXlsxImportService.describeError(e),
+    });
   }
 }
 
@@ -540,6 +615,9 @@ void _parseBytesIsolateEntry(List<Object?> message) {
     );
     response.send(<String, Object?>{'ok': true, 'value': data});
   } catch (e) {
-    response.send(<String, Object?>{'ok': false, 'error': e.toString()});
+    response.send(<String, Object?>{
+      'ok': false,
+      'error': DeviceXlsxImportService.describeError(e),
+    });
   }
 }

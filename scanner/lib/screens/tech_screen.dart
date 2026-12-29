@@ -1,11 +1,8 @@
 import 'dart:convert';
-import 'dart:io';
-import 'dart:typed_data';
+import 'dart:isolate';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
-import 'package:path_provider/path_provider.dart';
-import 'package:share_plus/share_plus.dart';
 
 import '../db/database_helper.dart';
 import '../models/device.dart';
@@ -14,9 +11,11 @@ import '../services/device_cmdb_mapper.dart';
 import '../services/device_import_service.dart';
 import '../services/device_export_service.dart';
 import '../services/device_xlsx_import_service.dart';
+import '../services/export_file_service.dart';
 import '../services/export_service.dart';
 import 'device_scan_screen.dart';
 import 'device_detail_screen.dart';
+import '../widgets/device_card.dart';
 
 class TechScreen extends StatefulWidget {
   const TechScreen({super.key});
@@ -192,7 +191,11 @@ class _TechScreenState extends State<TechScreen> {
       } catch (e2) {
         if (!mounted) return;
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Ошибка разбора Excel: $e2')),
+          SnackBar(
+            content: Text(
+              'Ошибка разбора Excel: ${DeviceXlsxImportService.describeError(e2)}',
+            ),
+          ),
         );
         return;
       }
@@ -203,7 +206,11 @@ class _TechScreenState extends State<TechScreen> {
       } catch (e2) {
         if (!mounted) return;
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Ошибка разбора Excel: $e2')),
+          SnackBar(
+            content: Text(
+              'Ошибка разбора Excel: ${DeviceXlsxImportService.describeError(e2)}',
+            ),
+          ),
         );
         return;
       }
@@ -442,78 +449,117 @@ class _TechScreenState extends State<TechScreen> {
     );
   }
 
+  void _snack(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(message), duration: const Duration(seconds: 5)),
+    );
+  }
+
+  Future<T> _runWithProgress<T>(String message, Future<T> Function() task) async {
+    showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => AlertDialog(
+        content: Row(
+          children: [
+            const CircularProgressIndicator(),
+            const SizedBox(width: 16),
+            Expanded(child: Text(message)),
+          ],
+        ),
+      ),
+    );
+    try {
+      return await task();
+    } finally {
+      if (mounted) Navigator.of(context, rootNavigator: true).pop();
+    }
+  }
+
   Future<void> _exportCmdb() async {
     final devices = await DatabaseHelper.instance.getDevices();
     if (devices.isEmpty) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Нет устройств для выгрузки')));
+      _snack('Нет устройств для выгрузки');
       return;
     }
+    final now = DateTime.now();
     try {
-      final now = DateTime.now();
-      final json = DeviceExportService.buildExportJson(devices, now);
-      // Пишем во временную папку приложения: она всегда доступна для записи
-      // на Android (scoped storage), в отличие от папки «Загрузки».
-      final dir = await getTemporaryDirectory();
-      await dir.create(recursive: true);
-      final name =
-          'cmdb_${now.year.toString().padLeft(4, '0')}${now.month.toString().padLeft(2, '0')}${now.day.toString().padLeft(2, '0')}_${now.hour.toString().padLeft(2, '0')}${now.minute.toString().padLeft(2, '0')}.cmdb.json';
-      final file = File('${dir.path}/$name');
-      await file.writeAsString(json, encoding: utf8, flush: true);
-      await SharePlus.instance.share(ShareParams(files: [XFile(file.path)], text: 'Выгрузка для CMDB'));
-      await DatabaseHelper.instance.markDevicesExported(devices.where((d) => d.id != null).map((d) => d.id!).toList());
-      if (!mounted) return;
-      _load();
-    } catch (e) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Не удалось выгрузить для CMDB: $e')),
+      final json = await _runWithProgress(
+        'Формирование файла…',
+        () => Isolate.run(() => DeviceExportService.buildExportJson(devices, now)),
       );
+      final result = await ExportFileService.saveBytes(
+        fileName: ExportFileService.cmdbFileName(now),
+        bytes: Uint8List.fromList(utf8.encode(json)),
+        mimeType: ExportFileService.mimeJson,
+        dialogTitle: 'Сохранить выгрузку для CMDB',
+      );
+      _snack(result.userMessage);
+      if (result.isSuccess) {
+        await DatabaseHelper.instance.markDevicesExported(
+          devices.where((d) => d.id != null).map((d) => d.id!).toList(),
+        );
+        if (!mounted) return;
+        _load();
+      }
+    } catch (e) {
+      _snack('Не удалось выгрузить для CMDB: $e');
     }
   }
 
   Future<void> _exportCsv() async {
     final devices = await DatabaseHelper.instance.getDevices();
-    if (devices.isEmpty) return;
+    if (devices.isEmpty) {
+      _snack('Нет устройств для экспорта');
+      return;
+    }
+    final now = DateTime.now();
     try {
-      final csv = ExportService.generateCsvDevices(devices);
-      final dir = await getTemporaryDirectory();
-      await dir.create(recursive: true);
-      final now = DateTime.now();
-      final name = 'devices_${now.year}${now.month}${now.day}.csv';
-      final file = File('${dir.path}/$name');
-      await file.writeAsString(csv, encoding: utf8, flush: true);
-      await SharePlus.instance.share(ShareParams(files: [XFile(file.path)], text: 'Экспорт устройств'));
-    } catch (e) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Не удалось экспортировать CSV: $e')),
+      final csv = await _runWithProgress(
+        'Формирование файла…',
+        () => Isolate.run(() => ExportService.generateCsvDevices(devices)),
       );
+      final result = await ExportFileService.saveBytes(
+        fileName: ExportFileService.deviceFileName(now, 'csv'),
+        bytes: Uint8List.fromList(utf8.encode(csv)),
+        mimeType: ExportFileService.mimeCsv,
+        dialogTitle: 'Сохранить CSV',
+      );
+      _snack(result.userMessage);
+    } catch (e) {
+      _snack('Не удалось экспортировать CSV: $e');
     }
   }
 
   Future<void> _exportXlsx() async {
     final devices = await DatabaseHelper.instance.getDevices();
-    if (devices.isEmpty) return;
+    if (devices.isEmpty) {
+      _snack('Нет устройств для экспорта');
+      return;
+    }
+    final now = DateTime.now();
     try {
-      final bytes = ExportService.generateXlsxDevices(devices);
-      final dir = await getTemporaryDirectory();
-      await dir.create(recursive: true);
-      final now = DateTime.now();
-      final name = 'devices_${now.year}${now.month}${now.day}.xlsx';
-      final file = File('${dir.path}/$name');
-      await file.writeAsBytes(bytes, flush: true);
-      await SharePlus.instance.share(ShareParams(files: [XFile(file.path)], text: 'Экспорт устройств'));
-    } catch (e) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Не удалось экспортировать XLSX: $e')),
+      final raw = await _runWithProgress(
+        'Формирование файла…',
+        () => Isolate.run(() => ExportService.generateXlsxDevices(devices)),
       );
+      final result = await ExportFileService.saveBytes(
+        fileName: ExportFileService.deviceFileName(now, 'xlsx'),
+        bytes: Uint8List.fromList(raw),
+        mimeType: ExportFileService.mimeXlsx,
+        dialogTitle: 'Сохранить XLSX',
+      );
+      _snack(result.userMessage);
+    } catch (e) {
+      _snack('Не удалось экспортировать XLSX: $e');
     }
   }
 
   @override
   Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final hasFilter = _query.trim().isNotEmpty || _type != 'ALL';
     return Scaffold(
       appBar: AppBar(
         title: const Text('Техника'),
@@ -540,15 +586,93 @@ class _TechScreenState extends State<TechScreen> {
       ),
       body: Column(
         children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+            child: Row(
+              children: [
+                Container(
+                  width: 44,
+                  height: 44,
+                  decoration: BoxDecoration(
+                    color: scheme.primaryContainer,
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Icon(
+                    Icons.inventory_2_outlined,
+                    color: scheme.onPrimaryContainer,
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Мини-CMDB',
+                        style: Theme.of(context)
+                            .textTheme
+                            .titleLarge
+                            ?.copyWith(fontWeight: FontWeight.w700),
+                      ),
+                      Text(
+                        hasFilter
+                            ? 'Найдено: ${_devices.length}'
+                            : 'Всего устройств: ${_devices.length}',
+                        style: Theme.of(context)
+                            .textTheme
+                            .bodySmall
+                            ?.copyWith(color: scheme.onSurfaceVariant),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+            child: TextField(
+              controller: _searchCtrl,
+              textInputAction: TextInputAction.search,
+              decoration: InputDecoration(
+                hintText: 'Модель, серийный номер, кабинет…',
+                prefixIcon: const Icon(Icons.search),
+                suffixIcon: _query.trim().isEmpty
+                    ? null
+                    : IconButton(
+                        icon: const Icon(Icons.clear),
+                        tooltip: 'Очистить',
+                        onPressed: () {
+                          _searchCtrl.clear();
+                          setState(() => _query = '');
+                          _load();
+                        },
+                      ),
+                filled: true,
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(14),
+                  borderSide: BorderSide.none,
+                ),
+              ),
+              onChanged: (v) {
+                setState(() => _query = v);
+                _load();
+              },
+            ),
+          ),
           SingleChildScrollView(
             scrollDirection: Axis.horizontal,
-            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
             child: Row(
               children: [
                 for (final t in const ['ALL', 'PC', 'LT', 'MON', 'PH', 'PRN'])
                   Padding(
-                    padding: const EdgeInsets.only(right: 6),
+                    padding: const EdgeInsets.only(right: 8),
                     child: ChoiceChip(
+                      avatar: Icon(
+                        t == 'ALL' ? Icons.apps : DeviceCard.iconForType(t),
+                        size: 18,
+                      ),
                       label: Text(_typeLabel(t)),
                       selected: _type == t,
                       onSelected: (_) {
@@ -560,40 +684,54 @@ class _TechScreenState extends State<TechScreen> {
               ],
             ),
           ),
-          Padding(
-            padding: const EdgeInsets.all(8),
-            child: TextField(
-              controller: _searchCtrl,
-              decoration: const InputDecoration(
-                labelText: 'Поиск',
-                prefixIcon: Icon(Icons.search),
-                border: OutlineInputBorder(),
-              ),
-              onChanged: (v) {
-                _query = v;
-                _load();
-              },
-            ),
-          ),
           Expanded(
             child: _devices.isEmpty
-                ? const Center(child: Text('Нет устройств'))
+                ? Center(
+                    child: Padding(
+                      padding: const EdgeInsets.all(24),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            hasFilter
+                                ? Icons.search_off
+                                : Icons.inventory_2_outlined,
+                            size: 56,
+                            color: scheme.onSurfaceVariant,
+                          ),
+                          const SizedBox(height: 12),
+                          Text(
+                            hasFilter ? 'Ничего не найдено' : 'Нет устройств',
+                            style: Theme.of(context).textTheme.titleMedium,
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            hasFilter
+                                ? 'Измените запрос или выберите другой тип.'
+                                : 'Нажмите +, чтобы добавить устройство, или загрузите базу.',
+                            textAlign: TextAlign.center,
+                            style: Theme.of(context)
+                                .textTheme
+                                .bodySmall
+                                ?.copyWith(color: scheme.onSurfaceVariant),
+                          ),
+                        ],
+                      ),
+                    ),
+                  )
                 : ListView.builder(
+                    padding: const EdgeInsets.only(top: 4, bottom: 16),
                     itemCount: _devices.length,
                     itemBuilder: (ctx, i) {
                       final d = _devices[i];
-                      return ListTile(
-                        title: Text(d.model.isNotEmpty ? d.model : (d.serialNumber.isNotEmpty ? d.serialNumber : 'Устройство')),
-                        subtitle: Text(
-                          [d.inventoryNumber, d.serialNumber, d.responsible, d.room, d.hostname, d.ip]
-                              .where((s) => s.trim().isNotEmpty)
-                              .join(' • '),
-                        ),
-                        leading: CircleAvatar(child: Text(d.type)),
+                      return DeviceCard(
+                        device: d,
                         onTap: () async {
                           await Navigator.push(
                             context,
-                            MaterialPageRoute(builder: (_) => DeviceDetailScreen(device: d)),
+                            MaterialPageRoute(
+                              builder: (_) => DeviceDetailScreen(device: d),
+                            ),
                           );
                           _load();
                         },

@@ -1,6 +1,7 @@
 import 'dart:convert';
 import '../models/entry.dart';
 import '../models/cmdb_exchange.dart';
+import '../utils/validators.dart';
 
 class CmdbExportService {
   static const Map<String, String> prefixToEntity = {
@@ -44,7 +45,7 @@ class CmdbExportService {
       diskGb: e.diskGb,
       os: e.os.trim().isEmpty ? null : e.os.trim(),
       ip: e.ip.trim().isEmpty ? null : e.ip.trim(),
-      mac: e.mac.trim().isEmpty ? null : e.mac.trim(),
+      mac: Validators.formatMac(e.mac).isEmpty ? null : Validators.formatMac(e.mac),
       serialNo: e.serialNumber.trim().isEmpty ? null : e.serialNumber.trim(),
       owner: e.responsible.trim().isEmpty ? null : e.responsible.trim(),
       cabinet: e.room.trim().isEmpty ? null : e.room.trim(),

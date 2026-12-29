@@ -27,6 +27,7 @@ class _DeviceDetailScreenState extends State<DeviceDetailScreen> {
   late final TextEditingController _host;
   late final TextEditingController _manufacture;
   late final TextEditingController _comment;
+  late final TextEditingController _mac;
 
   List<String> _modelHints = [];
   List<String> _responsibleHints = [];
@@ -55,6 +56,7 @@ class _DeviceDetailScreenState extends State<DeviceDetailScreen> {
     _host = TextEditingController(text: d?.hostname ?? '');
     _manufacture = TextEditingController(text: d?.manufactureDate ?? '');
     _comment = TextEditingController(text: d?.comment ?? '');
+    _mac = TextEditingController(text: Validators.formatMac(d?.mac ?? ''));
     _loadHints();
   }
 
@@ -85,6 +87,7 @@ class _DeviceDetailScreenState extends State<DeviceDetailScreen> {
     _host.dispose();
     _manufacture.dispose();
     _comment.dispose();
+    _mac.dispose();
     super.dispose();
   }
 
@@ -138,6 +141,13 @@ class _DeviceDetailScreenState extends State<DeviceDetailScreen> {
       );
       return;
     }
+    final mac = Validators.formatMac(_mac.text);
+    if (!Validators.isValidMac(_mac.text.trim())) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Неверный формат MAC')),
+      );
+      return;
+    }
     final device = (widget.device ?? Device()).copyWith(
       type: _type,
       model: _model.text.trim(),
@@ -148,6 +158,7 @@ class _DeviceDetailScreenState extends State<DeviceDetailScreen> {
       os: _os.text.trim(),
       ip: ip,
       hostname: _host.text.trim(),
+      mac: mac,
       manufactureDate: _manufacture.text.trim(),
       comment: _comment.text.trim(),
     );
@@ -202,7 +213,6 @@ class _DeviceDetailScreenState extends State<DeviceDetailScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final d = widget.device;
     return Scaffold(
       appBar: AppBar(
         title: Text(widget.device == null ? 'Новое устройство' : 'Карточка устройства'),
@@ -276,9 +286,21 @@ class _DeviceDetailScreenState extends State<DeviceDetailScreen> {
             TextField(controller: _host, decoration: const InputDecoration(labelText: 'Имя хоста')),
             const SizedBox(height: 8),
             TextField(
-              controller: TextEditingController(text: d?.mac ?? ''),
-              readOnly: true,
-              decoration: const InputDecoration(labelText: 'MAC (не редактируется)'),
+              controller: _mac,
+              keyboardType: TextInputType.visiblePassword,
+              autocorrect: false,
+              enableSuggestions: false,
+              textCapitalization: TextCapitalization.characters,
+              onChanged: (v) {
+                final f = Validators.formatMac(v);
+                if (f != v) {
+                  _mac.value = TextEditingValue(
+                    text: f,
+                    selection: TextSelection.collapsed(offset: f.length),
+                  );
+                }
+              },
+              decoration: const InputDecoration(labelText: 'MAC', hintText: 'AA:BB:CC:DD:EE:FF'),
             ),
             const SizedBox(height: 8),
             TextField(controller: _manufacture, decoration: const InputDecoration(labelText: 'Дата производства')),
