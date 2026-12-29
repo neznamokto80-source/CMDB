@@ -1,5 +1,5 @@
 # Веб-версия CMDB: сервер и формы. База — файл SQLite, отдельная библиотека не нужна.
-fastapi>=0.110
+fastapi>=0.168.5
 uvicorn>=0.27
 python-multipart>=0.0.9
 
