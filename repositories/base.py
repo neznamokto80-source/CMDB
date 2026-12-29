@@ -658,7 +658,7 @@ class VersionedRepository:
                             )
                 moment = next_after(str(current["valid_from"]))
                 self._close_version(conn, int(current["row_id"]), moment)
-                row_id = self._insert_version(conn, merged, moment, author)
+                self._insert_version(conn, merged, moment, author)
                 store_record(conn, self.entity, merged, author, moment)
                 AuditRepository.write(conn, self.table, key, "UPDATE", moment, author, diff)
                 result.append((key, True))

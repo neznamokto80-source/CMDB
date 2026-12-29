@@ -34,16 +34,12 @@ def _no_real_antivirus(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def _reset_portal_enabled():
-    """Глобальная настройка портала по умолчанию включена для тестов."""
-    try:
-        from utils.config import load_config
+def _reset_portal_enabled(monkeypatch):
+    """Портал в тестах включён через окружение.
 
-        cfg = load_config()
-        cfg.set("portal", "enabled", True)
-        cfg.save()
-    except Exception:  # noqa: BLE001
-        pass
+    Рабочий config.json не меняем: раньше фикстура записывала его на диск.
+    """
+    monkeypatch.setenv("CMDB_PORTAL_ENABLED", "1")
 
 
 @pytest.fixture()

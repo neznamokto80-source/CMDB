@@ -1,7 +1,6 @@
 """Тесты 2.8.0: слой атрибутов, применимость значений и статусов."""
 from __future__ import annotations
 
-import sqlite3
 
 import pytest
 

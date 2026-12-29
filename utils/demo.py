@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import logging
 import random
-from datetime import datetime, timedelta
+from datetime import timedelta
 
 from db.attrs import FIELD_ATTRS, resolve_value
 from db.connection import Database

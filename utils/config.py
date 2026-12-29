@@ -22,7 +22,7 @@ import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from utils.paths import app_dir, data_dir, is_writable, user_data_dir
+from utils.paths import data_dir, is_writable, user_data_dir
 
 CONFIG_NAME = "config.json"
 

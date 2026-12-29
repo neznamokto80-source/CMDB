@@ -2,7 +2,6 @@
 
 from pathlib import Path
 
-import pytest
 
 from utils.scanner_exchange import FORMAT_NAME, FORMAT_VERSION
 

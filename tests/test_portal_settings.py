@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import copy
-import os
 import secrets
 
 import pytest
@@ -95,7 +94,6 @@ def test_settings_tab_has_portal_controls(qapp, services, tmp_path, monkeypatch)
 
 def test_portal_settings_dialog_opens_and_saves(qapp, tmp_path):
     pytest.importorskip("PyQt5")
-    from PyQt5.QtWidgets import QApplication
     from ui.dialogs.portal_settings_dialog import PortalSettingsDialog
     from utils.config import DEFAULTS, AppConfig
     import copy

@@ -33,7 +33,7 @@ from utils.logging import (
     log_file_path,
     setup_logging,
 )
-from utils.paths import app_dir, data_dir, has_legacy_data, has_profile_data, migrate_legacy_data, user_data_dir
+from utils.paths import app_dir, has_legacy_data, has_profile_data, migrate_legacy_data, user_data_dir
 from utils.db_warning import take_warning
 from utils.startup import ask_move_plaintext_password, open_log, prepare_database
 

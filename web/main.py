@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import asyncio
 import csv
-import hashlib
 import hmac
 import io
 import json
@@ -123,7 +122,6 @@ from web.security import (
 )
 from web.ui import (
     inventory_script,
-    filter_script,
     Table,
     card,
     chip,
@@ -5153,10 +5151,6 @@ def create_app(path: str | None = None,
     # ------------------------------------------------------------------ #
     #  Граф связей КЕ, иерархия, ITSM и портал заявителя
     # ------------------------------------------------------------------ #
-    from services.itsm_service import (
-        ACTIVITY_LABELS, ALLOWED_TRANSITIONS, PRIORITY_LABELS,
-        STATUS_LABELS, TICKET_TYPES,
-    )
 
     async def _payload(request: Request) -> dict:
         """Тело запроса: JSON или поля формы."""
@@ -6416,8 +6410,6 @@ if __name__ == "__main__":
 __all__ = [
     "app",
     "create_app",
-    "make_session",
-    "read_session",
     "department_scope",
     "ENTITY_BY_TYPE",
 ]

@@ -6,12 +6,9 @@ import secrets
 import sys
 from types import SimpleNamespace
 
-import copy
-import time
 
 import pytest
-from PyQt5.QtCore import QCoreApplication, QEvent, Qt
-from PyQt5.QtTest import QTest
+from PyQt5.QtCore import QCoreApplication, QEvent
 
 from ui import style
 from ui.design import tokens
@@ -20,7 +17,6 @@ from utils.config import AppConfig, DEFAULTS
 
 from ui.dialogs.help_dialog import HelpDialog
 from ui.dialogs.database_dialog import DatabaseDialog
-from utils.config import AppConfig, DEFAULTS
 
 SECRET = secrets.token_urlsafe(32)
 

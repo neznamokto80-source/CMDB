@@ -479,8 +479,6 @@ def _act(
     location: str,
 ) -> str:
     """Общий шаблон акта приёма-передачи оборудования."""
-    from utils.validators import STATUS_LABELS
-
     is_issue = kind == "issue"
     type_text = "на выдачу" if is_issue else "на возврат"
     act_type_text = "Выдача" if is_issue else "Возврат"
@@ -489,9 +487,6 @@ def _act(
     serial = str(device.get("serial_no") or "")
     inv = str(device.get("inventory_no") or "")
     place = location or str(device.get("cabinet") or "")
-    status_text = status or STATUS_LABELS.get(
-        str(device.get("status") or ""), str(device.get("status") or "")
-    )
     model_text = model or "—"
     is_issue = kind == "issue"
     left_title = "Сдал"
@@ -542,7 +537,6 @@ def _act(
 def build_act_document(services, entity: str, key: str,
                       act_type: str, act_no: str) -> tuple[str, str]:
     """Имя файла и HTML акта для устройства."""
-    from utils.fields import ENTITY_LABELS
     from utils.validators import EQUIPMENT_LABELS, STATUS_LABELS
 
     equipment_type = EQUIPMENT_ENTITY.get(entity, "")
@@ -583,9 +577,6 @@ def build_act_document(services, entity: str, key: str,
 def build_act_document_multi(services, entity: str, keys: list,
                       act_type: str, act_no: str) -> tuple[str, str]:
     """Имя файла и HTML акта для нескольких устройств."""
-    from utils.fields import ENTITY_LABELS
-    from utils.validators import EQUIPMENT_LABELS, STATUS_LABELS
-
     equipment_type = EQUIPMENT_ENTITY.get(entity, "")
     if not equipment_type:
         raise ValueError(f"Для раздела {entity} акт не предусмотрен")
@@ -608,8 +599,6 @@ def build_act_document_multi(services, entity: str, keys: list,
             "serial_no": str(device.get("serial_no") or "—"),
             "inventory_no": str(device.get("inventory_no") or key),
         })
-    equipment_label = EQUIPMENT_LABELS.get(equipment_type, equipment_type)
-    location = ""
     date_text = _today()
     is_issue = act_type == "issue"
     type_text = "на выдачу" if is_issue else "на возврат"

@@ -33,7 +33,6 @@ from ui.dialogs.help_dialog import HelpDialog  # noqa: E402
 from ui.dialogs.history_dialog import HistoryDialog  # noqa: E402
 from ui.dialogs.link_dialog import LinkDialog  # noqa: E402
 from ui.dialogs.state_at_date_dialog import StateAtDateDialog  # noqa: E402
-from ui.dialogs.workplace_dialog import WorkplaceDialog  # noqa: E402
 from ui.main_window import MainWindow  # noqa: E402
 from utils.config import DEFAULTS, AppConfig  # noqa: E402
 from utils.demo import seed_demo  # noqa: E402

@@ -13,7 +13,7 @@ pytest.importorskip("httpx")
 from fastapi.testclient import TestClient  # noqa: E402
 
 from services import AppServices  # noqa: E402
-from utils.errors import ConflictError, NotFoundError, ValidationError  # noqa: E402
+from utils.errors import ConflictError, NotFoundError  # noqa: E402
 from web.main import create_app  # noqa: E402
 
 ADMIN_PASSWORD = "Adm-" + secrets.token_hex(8) + "!aA1"

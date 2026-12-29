@@ -682,11 +682,13 @@ class AuthService:
         row = self.db.query_one(
             "SELECT * FROM app_users WHERE user_id = ?", (int(cmdb_user_id),)
         )
+        return dict(row) if row else None
 
     def _account_exists_by_login(self, login: str) -> dict | None:
         row = self.db.query_one(
             "SELECT * FROM app_users WHERE login = ?", (str(login),)
         )
+        return dict(row) if row else None
 
     def _unique_login(self, base: str) -> str:
         candidate = self._sanitize_login(base)

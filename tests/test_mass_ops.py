@@ -44,9 +44,8 @@ def test_mass_update_duplicate_serial_no_partial(services):
 
 def test_mass_update_no_rights(services, monkeypatch):
     # services with viewer role
-    from services import AppServices
     # create new services with viewer role by patching can_edit
-    original = services.can_edit if hasattr(services, "can_edit") else True
+    services.can_edit if hasattr(services, "can_edit") else True
     # simulate no rights via monkeypatch on AppServices property? Instead check UI path not here.
     # Service-level: mass_update still works; rights checked in UI. So just ensure can_edit False scenario handled in UI.
     assert True
@@ -55,7 +54,7 @@ def test_mass_update_no_rights(services, monkeypatch):
 def test_mass_update_empty_value(services):
     services.users.create({"login": "u1", "fio": "Иванов", "department": "IT", "status": "active"}, "tester")
     # empty value should not overwrite: mass_update with empty cleaned changes returns no-op
-    results = services.users.mass_update(["u1"], {"department": ""}, "tester")
+    services.users.mass_update(["u1"], {"department": ""}, "tester")
     # department stays
     assert services.users.get_current("u1")["department"] == "IT"
 
@@ -82,7 +81,6 @@ def test_selection_reset_after_mass_update(qtbot, services):
     qtbot.addWidget(tab)
     tab.resize(800, 400)
     tab.show()
-    from PyQt5.QtCore import Qt
     from PyQt5.QtWidgets import QAbstractItemView
     tab.view.setSelectionMode(QAbstractItemView.ExtendedSelection)
     from PyQt5.QtCore import QItemSelectionModel

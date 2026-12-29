@@ -6,7 +6,6 @@ import sqlite3
 import pytest
 
 from utils.errors import ValidationError
-from utils.timeutil import now_utc
 
 WORKPLACE = {
     "code": "РМ-0001",

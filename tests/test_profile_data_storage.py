@@ -2,12 +2,10 @@
 
 from __future__ import annotations
 
-import os
 import sqlite3
 import sys
 from pathlib import Path
 
-import pytest
 
 from utils import paths, secrets_store
 from db.connection import app_version_newer, stored_app_version

@@ -351,13 +351,6 @@ def test_portal_templates_and_other_ke(client, services):
     services.computers.create({"inventory_no": "PC-REQ-1", "name": "Свой ПК"})
     services.computers.create({"inventory_no": "PC-OTHER-1", "name": "Другой ПК"})
     services.printers.create({"inventory_no": "PR-PORTAL-1", "model": "HP"})
-    user = services.database.query_one(
-        "SELECT user_id FROM users WHERE login = 'user1' AND valid_to IS NULL"
-    )
-    device = services.database.query_one(
-        "SELECT device_id FROM devices WHERE inventory_no = 'PC-REQ-1'"
-        " AND valid_to IS NULL"
-    )
     services.assignments.attach("user1", "pc", "PC-REQ-1", "owner", "", "admin")
 
     home = client.get("/portal")

@@ -60,7 +60,6 @@ DEVICE = {
     "reserved_for_id": "Зарезервировано для: users_data.user_id",
     "status": "Код статуса из справочника statuses",
     "is_draft": "1 — черновик записи, 0 — готовая запись",
-    "mac_attr_id": "MAC-адрес: attr_mac.id",
 }
 
 DEVICE.update(VERSIONED)

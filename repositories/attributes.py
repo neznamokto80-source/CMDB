@@ -410,7 +410,7 @@ class AttributeValueRepository:
                 " WHERE value_text = ? AND valid_to IS NULL",
                 (text,),
             ).fetchone()
-            attr_id = resolve_value(conn, code, text, entity_type, user, moment)
+            resolve_value(conn, code, text, entity_type, user, moment)
             if exists is None:
                 AuditRepository.write(
                     conn,

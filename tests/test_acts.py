@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import re
-from pathlib import Path
 
 import pytest
 
@@ -66,7 +65,7 @@ def test_last_act_none_when_missing(services):
 
 def test_last_act_returns_latest(services):
     device_id = _device_id(services)
-    first = services.acts.save_act(device_id, "issue", act_date="2026-01-01")
+    services.acts.save_act(device_id, "issue", act_date="2026-01-01")
     second = services.acts.save_act(device_id, "issue", act_date="2026-02-02")
     last = services.acts.last_act(device_id, "issue")
     assert last is not None
@@ -84,8 +83,7 @@ def test_number_persists_after_reopen(tmp_path):
         {"inventory_no": "INV-ACT-002", "status": "active"}, services.user
     )
     device_id = int(services.computers.get_current("INV-ACT-002")["device_id"])
-    act = services.acts.save_act(device_id, "issue")
-    no = act["act_no"]
+    services.acts.save_act(device_id, "issue")
     db.close()
 
     db2 = Database(path)

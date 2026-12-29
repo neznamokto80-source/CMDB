@@ -13,7 +13,7 @@ from pathlib import Path
 
 from PyQt5.QtCore import QUrl
 from PyQt5.QtGui import QDesktopServices
-from PyQt5.QtWidgets import QFileDialog, QMessageBox
+from PyQt5.QtWidgets import QMessageBox
 
 from db.connection import (Database, ensure_database, file_state, verify_schema,
                            app_version_newer, stored_app_version)
@@ -115,7 +115,7 @@ def ask_move_plaintext_password(cfg: AppConfig, parent=None) -> bool:
         "Перенести пароль в защищённое хранилище и убрать его из config.json?"
     )
     move = box.addButton("Перенести в хранилище", QMessageBox.AcceptRole)
-    keep = box.addButton("Оставить", QMessageBox.RejectRole)
+    box.addButton("Оставить", QMessageBox.RejectRole)
     box.setDefaultButton(move)
     box.exec_()
     if box.clickedButton() is not move:
