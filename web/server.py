@@ -174,8 +174,28 @@ def server_command(host: str, port: int, certfile: str = "",
     return command
 
 
+def _tls_context(cafile: str = ""):
+    """Контекст TLS с обязательной проверкой сертификата и хоста.
+
+    cafile — доверенный сертификат (например, свой самоподписанный).
+    Отключение проверки запрещено: по каналу идёт ключ управления.
+    """
+    context = ssl.create_default_context()
+    path = str(cafile or "").strip()
+    if path:
+        try:
+            context.load_verify_locations(cafile=path)
+        except (OSError, ssl.SSLError) as exc:
+            return None, f"Сертификат {path} не прочитан: {exc}"
+        # Самоподписанный сертификат без признака CA тоже можно сделать
+        # доверенным: частичная цепочка принимает его как якорь.
+        if hasattr(ssl, "VERIFY_X509_PARTIAL_CHAIN"):
+            context.verify_flags |= ssl.VERIFY_X509_PARTIAL_CHAIN
+    return context, ""
+
+
 def _http_json(url: str, method: str = "GET", token: str = "",
-               timeout: float = 5.0) -> dict:
+               timeout: float = 5.0, cafile: str = "") -> dict:
     """Запрос к серверу веб-версии. Ошибку возвращает словарём."""
     request = urllib.request.Request(url, method=method)
     if token:
@@ -186,11 +206,9 @@ def _http_json(url: str, method: str = "GET", token: str = "",
     try:
         options: dict = {"timeout": timeout}
         if url.lower().startswith("https://"):
-            # Сертификат может быть самоподписанным: проверяем доступность,
-            # но не требуем доверия к сертификату.
-            context = ssl.create_default_context()
-            context.check_hostname = False
-            context.verify_mode = ssl.CERT_NONE
+            context, error = _tls_context(cafile)
+            if context is None:
+                return {"ok": False, "detail": error}
             options["context"] = context
         with urllib.request.urlopen(request, **options) as response:
             text = response.read().decode("utf-8", "replace")
@@ -288,7 +306,8 @@ class WebServerController:
         address = self.url(host, port, tls)
         token = str(state.get("token") or self.token)
         probe = _probe_url(host, port, tls)
-        answer = _http_json(probe + "/health", token=token, timeout=2.5)
+        answer = _http_json(probe + "/health", token=token, timeout=2.5,
+                            cafile=self.cert_file() if tls else "")
         owned = self.process is not None and self.process.poll() is None
         return {
             "running": bool(answer.get("ok")),
@@ -302,10 +321,12 @@ class WebServerController:
             if answer.get("ok") else str(answer.get("detail") or "нет ответа"),
         }
 
-    def remote_status(self, address: str, token: str = "") -> dict:
+    def remote_status(self, address: str, token: str = "",
+                      cafile: str = "") -> dict:
         """Работает ли сервер по адресу (другой компьютер)."""
         url = normalize_url(address)
-        answer = _http_json(url + "/health", token=token, timeout=4.0)
+        answer = _http_json(url + "/health", token=token, timeout=4.0,
+                            cafile=cafile)
         return {
             "running": bool(answer.get("ok")),
             "url": url,
@@ -480,7 +501,8 @@ class WebServerController:
                 return {"ok": False, "message":
                         f"Сервер завершился. Причина в logs/web_server.log.{detail}"}
             answer = _http_json(probe + "/health", token=self.token,
-                                timeout=1.5)
+                                timeout=1.5,
+                                cafile=self.cert_file() if use_tls else "")
             if answer.get("ok"):
                 address = self.url(self.host, self.port, use_tls)
                 return {"ok": True, "message": f"Сервер запущен: {address}"}
@@ -496,7 +518,8 @@ class WebServerController:
         host, port, tls = self._endpoint(state)
         address = _probe_url(host, port, tls)
         answer = _http_json(address + "/api/server/stop", method="POST",
-                            token=token, timeout=4.0)
+                            token=token, timeout=4.0,
+                            cafile=self.cert_file() if tls else "")
         stopped = bool(answer.get("ok"))
         time.sleep(1.0)
         if self.process is not None and self.process.poll() is None:
@@ -854,11 +877,13 @@ Write-Output ('PID ' + $result.ProcessId)
                                f"{result.returncode}: {detail[:300]}"}
         return {"ok": True, "message": "Команда запуска выполнена"}
 
-    def remote_stop(self, address: str, token: str) -> dict:
+    def remote_stop(self, address: str, token: str,
+                    cafile: str = "") -> dict:
         """Останавливает сервер на другом компьютере по ключу управления."""
         url = normalize_url(address)
         answer = _http_json(url + "/api/server/stop", method="POST",
-                            token=str(token or ""), timeout=6.0)
+                            token=str(token or ""), timeout=6.0,
+                            cafile=cafile)
         if answer.get("ok"):
             return {"ok": True, "message": f"Сервер {url} останавливается"}
         return {"ok": False, "message": str(answer.get("detail")

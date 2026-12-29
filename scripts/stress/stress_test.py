@@ -22,7 +22,6 @@ import re
 import secrets
 import shutil
 import socket
-import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -261,8 +260,10 @@ def prepare_data(db_path: Path, args) -> dict:
 
 
 def new_client(base_url: str) -> httpx.Client:
-    return httpx.Client(base_url=base_url, verify=False, timeout=120.0,
-                        follow_redirects=False)
+    """Клиент стресс-теста: TLS проверяется по своему сертификату."""
+    cafile = os.environ.get("CMDB_STRESS_CAFILE", "")
+    return httpx.Client(base_url=base_url, verify=cafile or True,
+                        timeout=120.0, follow_redirects=False)
 
 
 def login_client(base_url: str, login: str, password: str) -> httpx.Client:
@@ -1084,6 +1085,7 @@ def main(argv: list[str] | None = None) -> int:
         cert_path = workdir / "cert.pem"
         key_path = workdir / "key.pem"
         make_certificate(cert_path, key_path)
+        os.environ["CMDB_STRESS_CAFILE"] = str(cert_path)
         port = free_port()
         base_url = f"https://127.0.0.1:{port}"
         server_script = Path(__file__).resolve().parent / "web_stress_server.py"

@@ -65,7 +65,7 @@ def test_start_local_in_frozen_uses_serve_web(tmp_path, monkeypatch):
 
     calls = {"http": 0, "command": None}
 
-    def fake_json(url, method="GET", token="", timeout=5.0):
+    def fake_json(url, method="GET", token="", timeout=5.0, **_kwargs):
         calls["http"] += 1
         if calls["http"] == 1:
             return {"ok": False, "detail": "нет ответа"}
