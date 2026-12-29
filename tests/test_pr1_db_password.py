@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import secrets
 import sys
 from pathlib import Path
 
@@ -24,6 +25,17 @@ from repositories.audit import record_settings_change
 from utils import secrets_store, startup
 from utils.config import DEFAULTS, AppConfig, load_config
 from utils.errors import DatabaseError
+
+SECRET = secrets.token_urlsafe(32)
+ADMIN_PASSWORD = "Adm-" + secrets.token_hex(8) + "!aA1"
+DB_SECRET = "Db-" + secrets.token_hex(8) + "!"
+LINUX_SECRET = "Linux-" + secrets.token_hex(8) + "!"
+OLD_OPEN_SECRET = "OldOpen-" + secrets.token_hex(8)
+OPEN_SECRET = "Open-" + secrets.token_hex(8)
+GUI_OPEN_SECRET = "GuiOpen-" + secrets.token_hex(8)
+LEGACY_SECRET = "Legacy-" + secrets.token_hex(8)
+STORED_SECRET = "Stored-" + secrets.token_hex(8)
+ENV_SECRET = "Env-" + secrets.token_hex(8)
 
 
 def _config(tmp_path) -> AppConfig:
@@ -37,71 +49,71 @@ def _config(tmp_path) -> AppConfig:
 def test_dpapi_store_roundtrip(monkeypatch):
     if sys.platform != "win32":
         pytest.skip("DPAPI доступен только в Windows")
-    ref = secrets_store.store_password("Db-Secret-2026!")
+    ref = secrets_store.store_password(DB_SECRET)
     assert ref.startswith("dpapi:")
-    assert "Db-Secret-2026!" not in ref
-    assert secrets_store.read_password_ref(ref) == "Db-Secret-2026!"
+    assert DB_SECRET not in ref
+    assert secrets_store.read_password_ref(ref) == DB_SECRET
 
 
 def test_linux_file_store_600(tmp_path, monkeypatch):
     monkeypatch.setattr(secrets_store.sys, "platform", "linux")
     monkeypatch.delenv("CMDB_DB_PASSWORD_STORE", raising=False)
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
-    ref = secrets_store.store_password("Linux-Secret-2026!")
+    ref = secrets_store.store_password(LINUX_SECRET)
     assert ref.startswith("file:")
     path = Path(ref.split(":", 1)[1])
     assert path == tmp_path / "cfg" / "cmdb" / "db_password"
-    assert path.read_text(encoding="utf-8") == "Linux-Secret-2026!"
-    assert secrets_store.read_password_ref(ref) == "Linux-Secret-2026!"
+    assert path.read_text(encoding="utf-8") == LINUX_SECRET
+    assert secrets_store.read_password_ref(ref) == LINUX_SECRET
     if os.name != "nt":
         assert (path.stat().st_mode & 0o777) == 0o600
 
 
 def test_password_ref_priority_and_legacy(tmp_path):
     ref_file = tmp_path / "db_password"
-    ref_file.write_text("stored-secret", encoding="utf-8")
+    ref_file.write_text(STORED_SECRET, encoding="utf-8")
     section = {
         "password_ref": f"file:{ref_file}",
-        "password": "legacy-secret",
+        "password": LEGACY_SECRET,
     }
-    env = {"CMDB_DB_PASSWORD": "env-secret"}
-    assert secrets_store.resolve_password(section, env) == "stored-secret"
+    env = {"CMDB_DB_PASSWORD": ENV_SECRET}
+    assert secrets_store.resolve_password(section, env) == STORED_SECRET
     assert secrets_store.resolve_password(
-        {"password": "legacy-secret"}, env
-    ) == "env-secret"
+        {"password": LEGACY_SECRET}, env
+    ) == ENV_SECRET
     assert secrets_store.resolve_password(
-        {"password": "legacy-secret"}, {}
-    ) == "legacy-secret"
+        {"password": LEGACY_SECRET}, {}
+    ) == LEGACY_SECRET
     assert secrets_store.resolve_password(
         {"password_ref": "env:CMDB_DB_PASSWORD"}, env
-    ) == "env-secret"
+    ) == ENV_SECRET
 
 
 def test_move_plaintext_password_clears_config(tmp_path, monkeypatch):
     monkeypatch.setattr(secrets_store.sys, "platform", "linux")
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
     config = _config(tmp_path)
-    config.set("database", "password", "Old-Open-Secret")
+    config.set("database", "password", OLD_OPEN_SECRET)
     config.save()
-    assert "Old-Open-Secret" in config.path.read_text(encoding="utf-8")
+    assert OLD_OPEN_SECRET in config.path.read_text(encoding="utf-8")
 
     ref = secrets_store.move_plaintext_password(config)
     saved = load_config(config.path)
     assert saved.value("database", "password") == ""
     assert saved.value("database", "password_ref") == ref
-    assert "Old-Open-Secret" not in config.path.read_text(encoding="utf-8")
+    assert OLD_OPEN_SECRET not in config.path.read_text(encoding="utf-8")
     assert secrets_store.resolve_password(saved.section("database")) == \
-        "Old-Open-Secret"
+        OLD_OPEN_SECRET
 
 
 def test_plaintext_warning_logged(caplog):
     config = _config(Path("."))
-    config.set("database", "password", "Open-Secret")
+    config.set("database", "password", OPEN_SECRET)
     logger = logging.getLogger("test.pr1.warning")
     with caplog.at_level(logging.WARNING, logger="test.pr1.warning"):
         assert secrets_store.log_plaintext_warning(config, logger) is True
     assert "Пароль в config.json — небезопасно" in caplog.text
-    assert "Open-Secret" not in caplog.text
+    assert OPEN_SECRET not in caplog.text
 
 
 def test_gui_startup_dialog_moves_password(tmp_path, monkeypatch, caplog):
@@ -148,22 +160,22 @@ def test_gui_startup_dialog_moves_password(tmp_path, monkeypatch, caplog):
     monkeypatch.setattr(secrets_store.sys, "platform", "linux")
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
     config = _config(tmp_path)
-    config.set("database", "password", "Gui-Open-Secret")
+    config.set("database", "password", GUI_OPEN_SECRET)
     config.save()
     with caplog.at_level(logging.WARNING, logger="utils.startup"):
         assert startup.ask_move_plaintext_password(config) is True
     saved = load_config(config.path)
     assert saved.value("database", "password") == ""
     assert saved.value("database", "password_ref").startswith("file:")
-    assert "Gui-Open-Secret" not in config.path.read_text(encoding="utf-8")
+    assert GUI_OPEN_SECRET not in config.path.read_text(encoding="utf-8")
 
 
 def test_env_password_applied_without_dsn(tmp_path, monkeypatch):
     config = _config(tmp_path)
     config.set("database", "engine", "postgresql")
-    config.set("database", "password", "legacy")
-    monkeypatch.setenv("CMDB_DB_PASSWORD", "Env-Secret-2026")
-    assert config.db_settings["password"] == "Env-Secret-2026"
+    config.set("database", "password", LEGACY_SECRET)
+    monkeypatch.setenv("CMDB_DB_PASSWORD", ENV_SECRET)
+    assert config.db_settings["password"] == ENV_SECRET
 
 
 def _fake_psycopg(monkeypatch):
@@ -200,35 +212,38 @@ def test_env_password_applied_with_dsn(tmp_path, monkeypatch):
     config = _config(tmp_path)
     config.set("database", "engine", "postgresql")
     config.set("database", "dsn", "postgresql://cmdb@db.local:5432/cmdb")
-    monkeypatch.setenv("CMDB_DB_PASSWORD", "Dsn-Env-Secret")
+    dsn_env_secret = "Dsn-" + secrets.token_hex(8)
+    monkeypatch.setenv("CMDB_DB_PASSWORD", dsn_env_secret)
     settings = config.db_settings
-    assert settings["password"] == "Dsn-Env-Secret"
+    assert settings["password"] == dsn_env_secret
     conn = external.connect_external("postgresql", settings, timeout=5)
     conn.close()
     assert calls
     args, kwargs = calls[0]
-    assert "Dsn-Env-Secret" in args[0]
-    assert "Dsn-Env-Secret" not in str(kwargs)
+    assert dsn_env_secret in args[0]
+    assert dsn_env_secret not in str(kwargs)
 
 
 def test_dsn_password_has_priority_over_env(monkeypatch):
     calls = _fake_psycopg(monkeypatch)
     config = _config(Path("."))
     config.set("database", "engine", "postgresql")
+    dsn_secret = "Dsn-" + secrets.token_hex(8)
+    env_secret = "Env-" + secrets.token_hex(8)
     config.set(
         "database", "dsn",
-        "postgresql://cmdb:Inside-Dsn-Secret@db.local:5432/cmdb",
+        f"postgresql://cmdb:{dsn_secret}@db.local:5432/cmdb",
     )
-    monkeypatch.setenv("CMDB_DB_PASSWORD", "Env-Secret")
+    monkeypatch.setenv("CMDB_DB_PASSWORD", env_secret)
     conn = external.connect_external("postgresql", config.db_settings, timeout=5)
     conn.close()
     args, _kwargs = calls[0]
-    assert "Inside-Dsn-Secret" in args[0]
-    assert "Env-Secret" not in args[0]
+    assert dsn_secret in args[0]
+    assert env_secret not in args[0]
 
 
 def test_connection_error_is_sanitized(monkeypatch):
-    secret = "VerySecretPass"
+    secret = "Very-" + secrets.token_hex(8)
     def _fail(_settings, _timeout):
         raise RuntimeError(
             f"connection failed: postgresql://user:{secret}@db.local/cmdb "
@@ -247,7 +262,7 @@ def test_connection_error_is_sanitized(monkeypatch):
 
 
 def test_sanitize_patterns():
-    secret = "S3cret!"
+    secret = "S3-" + secrets.token_hex(8) + "!"
     sample = (
         f"password={secret}; pwd={secret}; "
         f"postgresql://user:{secret}@host/db "
@@ -263,13 +278,14 @@ def test_record_settings_change_has_no_password(tmp_path):
     path = tmp_path / "cmdb.db"
     ensure_database(path)
     database = Database(path)
+    secret = "Super-" + secrets.token_hex(8)
     try:
         record_settings_change(database, "admin", ["engine", "password"])
         rows = database.query("SELECT * FROM audit_log")
         assert rows
         text = json.dumps([dict(row) for row in rows], ensure_ascii=False)
         assert "password" in text
-        assert "SuperSecret" not in text
+        assert secret not in text
     finally:
         database.close()
 
@@ -279,7 +295,7 @@ def test_web_startup_error_logged_without_password(tmp_path, monkeypatch, caplog
 
     config = _config(tmp_path)
     monkeypatch.setattr(web_main, "load_config", lambda: config)
-    secret = "WebStart-Secret"
+    secret = "WebStart-" + secrets.token_hex(8)
     def _fail(*_args, **_kwargs):
         raise DatabaseError(
             f"Не удалось подключиться: password={secret} "
@@ -290,7 +306,7 @@ def test_web_startup_error_logged_without_password(tmp_path, monkeypatch, caplog
         with pytest.raises(DatabaseError) as info:
             web_main.create_app(str(tmp_path / "cmdb.db"),
                                 settings=web_main.WebSettings(
-                                    secret="test-secret-key-0123456789",
+                                    secret=SECRET,
                                     password_iterations=1000,
                                 ))
     assert secret not in str(info.value)
@@ -308,7 +324,7 @@ def _web_client(tmp_path, monkeypatch, **config_values):
     app = web_main.create_app(
         str(tmp_path / "cmdb.db"),
         settings=web_main.WebSettings(
-            secret="test-secret-key-0123456789",
+            secret=SECRET,
             password_iterations=1000,
         ),
     )
@@ -320,15 +336,18 @@ def _web_client(tmp_path, monkeypatch, **config_values):
 
 
 def _login_admin(client) -> None:
-    assert client.post("/login", data={"login": "admin", "password": ""}
-                       ).status_code == 303
+    assert client.post(
+        "/login",
+        data={"login": "admin",
+              "password": os.environ["CMDB_ADMIN_PASSWORD"]},
+    ).status_code == 303
     token = client.app.state.database.query(
         "SELECT csrf_token FROM web_sessions WHERE revoked = 0"
         " ORDER BY created_at DESC LIMIT 1"
     )[0][0]
     assert client.post("/password", data={
-        "new_password": "Chief-Pass-2026!",
-        "repeat_password": "Chief-Pass-2026!",
+        "new_password": ADMIN_PASSWORD,
+        "repeat_password": ADMIN_PASSWORD,
         "csrf_token": token,
     }).status_code == 303
 
@@ -344,15 +363,17 @@ def _csrf(client) -> str:
 def test_web_settings_page_hides_password_and_shows_warning(tmp_path, monkeypatch):
     from fastapi.testclient import TestClient  # noqa: F401 - проверка наличия
 
+    secret = "Plain-" + secrets.token_hex(8)
+
     _main, _config, client = _web_client(
         tmp_path, monkeypatch,
-        password="Plain-Web-Secret",
+        password=secret,
         password_ref="",
     )
     _login_admin(client)
     response = client.get("/settings")
     assert response.status_code == 200
-    assert "Plain-Web-Secret" not in response.text
+    assert secret not in response.text
     assert "Пароль в config.json — небезопасно" in response.text
     assert "/settings/database/migrate-password" in response.text
 
@@ -360,7 +381,7 @@ def test_web_settings_page_hides_password_and_shows_warning(tmp_path, monkeypatc
 def test_web_database_save_stores_password_and_audits_fields(
     tmp_path, monkeypatch
 ):
-    secret = "Web-New-Secret-2026"
+    secret = "Web-New-" + secrets.token_hex(8)
     monkeypatch.setattr(secrets_store, "store_password",
                         lambda password: "file:/tmp/test_secret")
     _main, config, client = _web_client(tmp_path, monkeypatch)
@@ -393,7 +414,7 @@ def test_web_database_save_stores_password_and_audits_fields(
 def test_web_database_error_response_and_log_have_no_password(
     tmp_path, monkeypatch, caplog
 ):
-    secret = "Web-Error-Secret-2026"
+    secret = "Web-Error-" + secrets.token_hex(8)
 
     def _fail(_password):
         raise secrets_store.SecretStoreError(
@@ -440,14 +461,15 @@ def test_gui_dialog_masks_password_and_saves_ref(tmp_path, qapp, monkeypatch):
     dialog.port_edit.setText("5432")
     dialog.name_edit.setText("cmdb")
     dialog.user_edit.setText("cmdb")
-    dialog.password_edit.setText("Dialog-Secret-2026")
+    dialog_secret = "Dialog-" + secrets.token_hex(8)
+    dialog.password_edit.setText(dialog_secret)
     dialog._accept()
     saved = load_config(config.path)
     assert saved.value("database", "engine") == "postgresql"
     assert saved.value("database", "host") == "db.local"
     assert saved.value("database", "password_ref") == "file:/tmp/dialog_secret"
     assert saved.value("database", "password") == ""
-    assert "Dialog-Secret-2026" not in config.path.read_text(encoding="utf-8")
+    assert dialog_secret not in config.path.read_text(encoding="utf-8")
 
 
 def test_config_example_has_password_ref_without_plaintext():

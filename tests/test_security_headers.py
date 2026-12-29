@@ -6,7 +6,9 @@
 """
 from __future__ import annotations
 
+import os
 import re
+import secrets
 
 import pytest
 
@@ -18,8 +20,8 @@ from fastapi.testclient import TestClient  # noqa: E402
 from web.main import create_app  # noqa: E402
 from web.security import WebSettings  # noqa: E402
 
-SECRET = "test-secret-key-0123456789"
-PASSWORD = "Chief-Pass-2026!"
+SECRET = secrets.token_urlsafe(32)
+PASSWORD = "Str-" + secrets.token_hex(8) + "!aA1"
 
 
 def _client(tmp_path, base_url: str = "https://testserver") -> TestClient:
@@ -31,8 +33,11 @@ def _client(tmp_path, base_url: str = "https://testserver") -> TestClient:
 
 
 def _login(client: TestClient) -> None:
-    assert client.post("/login", data={"login": "admin", "password": ""}
-                       ).status_code == 303
+    assert client.post(
+        "/login",
+        data={"login": "admin",
+              "password": os.environ["CMDB_ADMIN_PASSWORD"]},
+    ).status_code == 303
     rows = client.app.state.database.query(
         "SELECT csrf_token FROM web_sessions ORDER BY created_at DESC LIMIT 1"
     )

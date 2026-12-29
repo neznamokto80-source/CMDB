@@ -6,6 +6,9 @@
 """
 from __future__ import annotations
 
+import os
+import secrets
+
 import pytest
 
 pytest.importorskip("fastapi")
@@ -25,8 +28,10 @@ from utils.errors import ValidationError  # noqa: E402
 from web.main import create_app  # noqa: E402
 from web.security import WebSettings  # noqa: E402
 
-SECRET = "test-secret-key-0123456789"
-PASSWORD = "Chief-Pass-2026!"
+SECRET = secrets.token_urlsafe(32)
+PASSWORD = "Str-" + secrets.token_hex(8) + "!aA1"
+FINANCE_PASSWORD = "Fin-" + secrets.token_hex(8) + "!aA1"
+SYSTEM_PASSWORD = "Sys-" + secrets.token_hex(8) + "!aA1"
 PDF = b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n1 0 obj\n<<>>\nendobj\n"
 PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 40
 EXE = b"MZ\x90\x00\x03\x00\x00\x00" + b"\x00" * 40
@@ -111,8 +116,8 @@ def test_download_of_foreign_record_is_404(tmp_path):
     client = _client(tmp_path)
     database = client.app.state.database
     auth = AuthService(database, iterations=1000)
-    auth.add("buh", "Finance-Pass-2026", "editor", department="Бухгалтерия")
-    auth.add("it", "System-Pass-2026", "editor", department="ИТ")
+    auth.add("buh", FINANCE_PASSWORD, "editor", department="Бухгалтерия")
+    auth.add("it", SYSTEM_PASSWORD, "editor", department="ИТ")
     from services import AppServices
 
     services = AppServices(database, user="setup")
@@ -126,14 +131,14 @@ def test_download_of_foreign_record_is_404(tmp_path):
         "computers", "INV-BUH-1", source, "акт", "setup"
     )
 
-    _login(client, "it", "System-Pass-2026")
+    _login(client, "it", SYSTEM_PASSWORD)
     assert client.get(f"/attachment/{attachment_id}").status_code == 404
 
     database.execute(
         "UPDATE attachments SET av_status = 'clean' WHERE attachment_id = ?",
         (attachment_id,),
     )
-    _login(client, "buh", "Finance-Pass-2026")
+    _login(client, "buh", FINANCE_PASSWORD)
     response = client.get(f"/attachment/{attachment_id}")
     assert response.status_code == 200
     assert response.headers["content-type"].startswith("application/pdf")
@@ -148,8 +153,11 @@ def test_web_upload_keeps_original_filename(tmp_path):
 
     services = AppServices(database, user="setup")
     services.computers.create({"inventory_no": "INV-UP-2"})
-    assert client.post("/login", data={"login": "admin", "password": ""}
-                       ).status_code == 303
+    assert client.post(
+        "/login",
+        data={"login": "admin",
+              "password": os.environ["CMDB_ADMIN_PASSWORD"]},
+    ).status_code == 303
     token = _csrf(client)
     assert client.post("/password", data={
         "new_password": PASSWORD, "repeat_password": PASSWORD,
@@ -174,8 +182,11 @@ def test_upload_of_program_is_rejected_by_web(tmp_path):
 
     services = AppServices(database, user="setup")
     services.computers.create({"inventory_no": "INV-UP-1"})
-    assert client.post("/login", data={"login": "admin", "password": ""}
-                       ).status_code == 303
+    assert client.post(
+        "/login",
+        data={"login": "admin",
+              "password": os.environ["CMDB_ADMIN_PASSWORD"]},
+    ).status_code == 303
     token = _csrf(client)
     assert client.post("/password", data={
         "new_password": PASSWORD, "repeat_password": PASSWORD,

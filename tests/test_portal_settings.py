@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import copy
 import os
+import secrets
 
 import pytest
 
@@ -17,7 +18,8 @@ from web.main import create_app  # noqa: E402
 from web.security import WebSettings  # noqa: E402
 
 
-SECRET = "test-secret-key-0123456789"
+SECRET = secrets.token_urlsafe(32)
+PASSWORD = "Req-" + secrets.token_hex(8) + "!aA1"
 
 
 def _client(tmp_path, portal_enabled=True, monkeypatch=None):
@@ -55,9 +57,9 @@ def test_portal_config_persist(tmp_path):
 def test_portal_disabled_returns_404(tmp_path, monkeypatch):
     client = _client(tmp_path, portal_enabled=False, monkeypatch=monkeypatch)
     auth = AuthService(client.app.state.database, iterations=1000)
-    auth.add("requester", "Chief-Pass-2026!", "requester")
+    auth.add("requester", PASSWORD, "requester")
     assert client.post("/login", data={"login": "requester",
-                                     "password": "Chief-Pass-2026!"}).status_code == 403
+                                     "password": PASSWORD}).status_code == 403
     # no session established; portal pages still 404
     assert client.get("/portal").status_code == 404
     assert client.get("/portal/new").status_code == 404
@@ -67,9 +69,9 @@ def test_portal_disabled_returns_404(tmp_path, monkeypatch):
 def test_portal_enabled_works(tmp_path, monkeypatch):
     client = _client(tmp_path, portal_enabled=True, monkeypatch=monkeypatch)
     auth = AuthService(client.app.state.database, iterations=1000)
-    auth.add("requester", "Chief-Pass-2026!", "requester")
+    auth.add("requester", PASSWORD, "requester")
     assert client.post("/login", data={"login": "requester",
-                                     "password": "Chief-Pass-2026!"}).status_code == 303
+                                     "password": PASSWORD}).status_code == 303
     assert client.get("/portal").status_code == 200
 
 

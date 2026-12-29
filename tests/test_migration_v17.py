@@ -6,6 +6,7 @@
 """
 from __future__ import annotations
 
+import secrets
 import sqlite3
 
 from db.connection import Database, backup_before_migration, ensure_database
@@ -16,7 +17,7 @@ NEW_TABLES = ("web_sessions", "login_attempts", "auth_events",
               "password_history")
 NEW_COLUMNS = ("must_change_password", "password_changed_at", "failed_count",
                "locked_until", "password_algo", "password_iterations")
-PASSWORD = "Strong-Pass-2026!"
+PASSWORD = "Str-" + secrets.token_hex(8) + "!aA1"
 
 
 def _downgrade_to_v16(path) -> None:

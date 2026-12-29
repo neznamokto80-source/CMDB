@@ -1,6 +1,9 @@
 """Регрессионные тесты CMDB 3.19.1: ответственный, техника РМ, веб-списки."""
 from __future__ import annotations
 
+import os
+import secrets
+
 import pytest
 
 from services import AppServices
@@ -14,7 +17,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 
 from web.main import create_app  # noqa: E402
 
-ADMIN_PASSWORD = "Chief-Pass-2026!"
+ADMIN_PASSWORD = "Adm-" + secrets.token_hex(8) + "!aA1"
 
 
 class CsrfClient(TestClient):
@@ -39,7 +42,11 @@ class CsrfClient(TestClient):
 
 
 def _admin(client):
-    response = client.post("/login", data={"login": "admin", "password": ""})
+    response = client.post(
+        "/login",
+        data={"login": "admin",
+              "password": os.environ["CMDB_ADMIN_PASSWORD"]},
+    )
     assert response.status_code == 303
     if "/password" in response.headers.get("location", ""):
         response = client.post(

@@ -5,6 +5,9 @@ POST. Чужая запись выглядит как отсутствующая
 """
 from __future__ import annotations
 
+import os
+import secrets
+
 import pytest
 
 pytest.importorskip("fastapi")
@@ -18,8 +21,12 @@ from web import access  # noqa: E402
 from web.main import create_app  # noqa: E402
 from web.security import WebSettings  # noqa: E402
 
-SECRET = "test-secret-key-0123456789"
-PASSWORD = "Chief-Pass-2026!"
+SECRET = secrets.token_urlsafe(32)
+PASSWORD = "Str-" + secrets.token_hex(8) + "!aA1"
+VIEW_PASSWORD = "View-" + secrets.token_hex(8) + "!aA1"
+EDITOR_PASSWORD = "Ed-" + secrets.token_hex(8) + "!aA1"
+FINANCE_PASSWORD = "Fin-" + secrets.token_hex(8) + "!aA1"
+SYSTEM_PASSWORD = "Sys-" + secrets.token_hex(8) + "!aA1"
 
 
 def test_matrix():
@@ -64,8 +71,8 @@ def test_viewer_has_no_post(tmp_path):
     """Роль «просмотр»: любой POST — 403."""
     client = _client(tmp_path)
     auth = AuthService(client.app.state.database, iterations=1000)
-    auth.add("guest", "View-Pass-2026", "viewer")
-    _login(client, "guest", "View-Pass-2026")
+    auth.add("guest", VIEW_PASSWORD, "viewer")
+    _login(client, "guest", VIEW_PASSWORD)
     token = _csrf(client)
     endpoints = (
         "/entity/computers",
@@ -86,8 +93,8 @@ def test_viewer_has_no_post(tmp_path):
 def test_editor_cannot_open_admin_pages(tmp_path):
     client = _client(tmp_path)
     auth = AuthService(client.app.state.database, iterations=1000)
-    auth.add("boss", "Editor-Pass-2026", "editor")
-    _login(client, "boss", "Editor-Pass-2026")
+    auth.add("boss", EDITOR_PASSWORD, "editor")
+    _login(client, "boss", EDITOR_PASSWORD)
     for url in ("/accounts", "/server"):
         assert client.get(url).status_code == 403, url
 
@@ -97,19 +104,19 @@ def test_foreign_department_is_404(tmp_path):
     client = _client(tmp_path)
     database = client.app.state.database
     auth = AuthService(database, iterations=1000)
-    auth.add("buh", "Finance-Pass-2026", "editor", department="Бухгалтерия")
-    auth.add("it", "System-Pass-2026", "editor", department="ИТ")
+    auth.add("buh", FINANCE_PASSWORD, "editor", department="Бухгалтерия")
+    auth.add("it", SYSTEM_PASSWORD, "editor", department="ИТ")
     services = AppServices(database, user="setup")
     services.users.create({"login": "ivan", "fio": "Иванов Иван",
                            "department": "Бухгалтерия"})
     services.computers.create({"inventory_no": "INV-BUH-1",
                                "owner": "Иванов Иван"})
 
-    _login(client, "it", "System-Pass-2026")
+    _login(client, "it", SYSTEM_PASSWORD)
     assert client.get("/entity/computers/INV-BUH-1").status_code == 404
     assert client.get("/entity/computers/INV-BUH-1/history").status_code == 404
 
-    _login(client, "buh", "Finance-Pass-2026")
+    _login(client, "buh", FINANCE_PASSWORD)
     assert client.get("/entity/computers/INV-BUH-1").status_code == 200
 
 
@@ -121,8 +128,11 @@ def test_admin_sees_all_departments(tmp_path):
                            "department": "Бухгалтерия"})
     services.computers.create({"inventory_no": "INV-ADM-1",
                                "owner": "Иванов Иван"})
-    assert client.post("/login", data={"login": "admin", "password": ""}
-                       ).status_code == 303
+    assert client.post(
+        "/login",
+        data={"login": "admin",
+              "password": os.environ["CMDB_ADMIN_PASSWORD"]},
+    ).status_code == 303
     token = _csrf(client)
     assert client.post("/password", data={
         "new_password": PASSWORD, "repeat_password": PASSWORD,
@@ -135,8 +145,8 @@ def test_requester_only_portal(tmp_path):
     """Роль requester видит только портал, остальное — 403."""
     client = _client(tmp_path)
     auth = AuthService(client.app.state.database, iterations=1000)
-    auth.add("requester", "Chief-Pass-2026!", "requester")
-    _login(client, "requester", "Chief-Pass-2026!")
+    auth.add("requester", PASSWORD, "requester")
+    _login(client, "requester", PASSWORD)
     for url in ("/overview", "/accounts", "/server", "/entity/computers",
                 "/tickets", "/api/overview"):
         assert client.get(url).status_code == 403, url

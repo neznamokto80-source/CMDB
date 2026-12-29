@@ -7,6 +7,9 @@
 """
 from __future__ import annotations
 
+import os
+import secrets
+
 import pytest
 
 pytest.importorskip("fastapi")
@@ -20,7 +23,11 @@ from web.main import create_app  # noqa: E402
 from web.server import WebServerController, normalize_url  # noqa: E402
 
 #: Подходящий по политике пароль администратора для тестов.
-ADMIN_PASSWORD = "Chief-Pass-2026!"
+ADMIN_PASSWORD = "Adm-" + secrets.token_hex(8) + "!aA1"
+FINANCE_PASSWORD = "Fin-" + secrets.token_hex(8) + "!aA1"
+VIEW_PASSWORD = "View-" + secrets.token_hex(8) + "!aA1"
+EDITOR_PASSWORD = "Ed-" + secrets.token_hex(8) + "!aA1"
+GUEST_PASSWORD = "Gue-" + secrets.token_hex(8) + "!aA1"
 
 
 class CsrfClient(TestClient):
@@ -79,7 +86,7 @@ def _set_admin_password(client: TestClient) -> None:
 
 
 def _admin(client: TestClient):
-    response = _login(client, "admin", "")
+    response = _login(client, "admin", os.environ["CMDB_ADMIN_PASSWORD"])
     assert response.status_code == 303
     if "/password" in response.headers.get("location", ""):
         _set_admin_password(client)
@@ -108,9 +115,10 @@ def test_login_is_required(client):
     assert client.get("/api/devices").status_code == 401
 
 
-def test_first_login_is_admin_without_password(client):
-    """Первый вход: admin без пароля, но пароль сразу надо сменить."""
-    response = _login(client, "admin", "")
+def test_first_login_requires_password_change(client):
+    """Первый вход с начальным паролем: пароль сразу надо сменить."""
+    assert _login(client, "admin", "").status_code == 401
+    response = _login(client, "admin", os.environ["CMDB_ADMIN_PASSWORD"])
     assert response.status_code == 303
     assert response.headers["location"] == "/password"
     assert client.get("/search").status_code == 303
@@ -121,6 +129,7 @@ def test_first_login_is_admin_without_password(client):
 def test_wrong_password_is_rejected(client):
     """Неверный пароль не пускает."""
     assert _login(client, "admin", "wrong-password").status_code == 401
+    assert _login(client, "admin", "").status_code == 401
 
 
 def test_look_matches_application(client):
@@ -303,9 +312,9 @@ def test_editor_sees_only_own_department(client, services, app):
     services.computers.create({"inventory_no": "INV-IT-1", "owner": "Петров Пётр"})
     services.computers.create({"inventory_no": "INV-SHARED-1"})
 
-    app.state.auth.add("buh", "Finance-Pass-2026", "editor",
+    app.state.auth.add("buh", FINANCE_PASSWORD, "editor",
                        department="Бухгалтерия")
-    _login(client, "buh", "Finance-Pass-2026")
+    _login(client, "buh", FINANCE_PASSWORD)
 
     listing = client.get("/entity/computers").text
     assert "INV-BUH-1" in listing
@@ -319,8 +328,8 @@ def test_editor_sees_only_own_department(client, services, app):
 
 def test_viewer_cannot_create(client, app):
     """Роль «просмотр» не добавляет технику."""
-    app.state.auth.add("guest", "View-Pass-2026", "viewer")
-    _login(client, "guest", "View-Pass-2026")
+    app.state.auth.add("guest", VIEW_PASSWORD, "viewer")
+    _login(client, "guest", VIEW_PASSWORD)
     assert client.post("/entity/computers",
                        data={"inventory_no": "INV-X"}).status_code == 403
     assert client.get("/entity/computers/new/form").status_code == 403
@@ -328,8 +337,8 @@ def test_viewer_cannot_create(client, app):
 
 def test_accounts_page_is_admin_only(client, app):
     """Учётные записи видит только администратор."""
-    app.state.auth.add("boss", "Editor-Pass-2026", "editor")
-    _login(client, "boss", "Editor-Pass-2026")
+    app.state.auth.add("boss", EDITOR_PASSWORD, "editor")
+    _login(client, "boss", EDITOR_PASSWORD)
     assert client.get("/accounts").status_code == 403
     assert client.get("/server").status_code == 403
 
@@ -514,8 +523,8 @@ def test_viewer_cannot_mark(client, app, services):
     client.post("/inventory/start", data={"title": "Чужая"})
     session_id = int(services.inventory.current()["session_id"])
     client.post("/logout")
-    app.state.auth.add("guest2", "Viewer-Pass-9", "viewer")
-    _login(client, "guest2", "Viewer-Pass-9")
+    app.state.auth.add("guest2", GUEST_PASSWORD, "viewer")
+    _login(client, "guest2", GUEST_PASSWORD)
     assert client.get(f"/inventory?session={session_id}").status_code == 200
     assert client.post(f"/inventory/{session_id}/mark",
                        data={"equipment_type": "pc",

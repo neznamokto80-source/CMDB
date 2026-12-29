@@ -5,6 +5,8 @@
 """
 from __future__ import annotations
 
+import secrets
+
 import pytest
 
 pytest.importorskip("fastapi")
@@ -18,6 +20,7 @@ from utils.errors import ValidationError  # noqa: E402
 from web.main import create_app  # noqa: E402
 from web.security import WebSettings  # noqa: E402
 
+SECRET = secrets.token_urlsafe(32)
 PDF = b"%PDF-1.4\n" + b"0" * (1024 * 1024)
 
 
@@ -53,7 +56,7 @@ def test_usage_reports_warning(database, tmp_path):
 def test_health_reports_state(tmp_path):
     app = create_app(
         str(tmp_path / "cmdb.db"),
-        settings=WebSettings(secret="test-secret-key-0123456789",
+        settings=WebSettings(secret=SECRET,
                              password_iterations=1000,
                              attachments_quota_mb=2048,
                              health_token="health-token-123"),

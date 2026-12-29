@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import io
+import secrets
 
 import pytest
 
@@ -15,7 +16,8 @@ from web.main import create_app
 from web.security import WebSettings
 
 
-SECRET = "test-secret-key-0123456789"
+SECRET = secrets.token_urlsafe(32)
+PASSWORD = "Req-" + secrets.token_hex(8) + "!aA1"
 
 
 def _client(tmp_path):
@@ -32,10 +34,10 @@ def test_portal_attachment_upload_works(tmp_path):
     client = _client(tmp_path)
     db = client.app.state.database
     auth = AuthService(db, iterations=1000)
-    auth.add("requester", "Chief-Pass-2026!", "requester")
+    auth.add("requester", PASSWORD, "requester")
     AppServices(db, user="setup").users.create({"login": "requester", "fio": "Requester User"})
 
-    assert client.post("/login", data={"login": "requester", "password": "Chief-Pass-2026!"}).status_code == 303
+    assert client.post("/login", data={"login": "requester", "password": PASSWORD}).status_code == 303
     token = _csrf(client, db)
     response = client.post(
         "/portal/tickets",

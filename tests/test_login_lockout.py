@@ -6,6 +6,7 @@
 """
 from __future__ import annotations
 
+import secrets
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -18,7 +19,8 @@ from services.auth_service import (
 from services.web_sessions import WebSessionService
 from utils.errors import ConflictError
 
-PASSWORD = "Strong-Pass-2026!"
+PASSWORD = "Str-" + secrets.token_hex(8) + "!aA1"
+SECRET = secrets.token_urlsafe(32)
 
 
 def _service(database) -> AuthService:
@@ -70,7 +72,7 @@ def test_manual_unlock(database):
 
 def test_lock_revokes_sessions(database):
     """При блокировке все сеансы учётной записи отзываются."""
-    sessions = WebSessionService(database, "test-secret-key-0123456789")
+    sessions = WebSessionService(database, SECRET)
     auth = AuthService(database, iterations=1000,
                        revoke_sessions=sessions.revoke_login)
     _add(auth)

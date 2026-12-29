@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import secrets
 import sys
 from types import SimpleNamespace
 
@@ -12,6 +13,8 @@ import pytest
 
 pytest.importorskip("fastapi")
 pytest.importorskip("httpx")
+
+SECRET = secrets.token_urlsafe(32)
 
 
 # --------------------------------------------------------------------- #
@@ -91,7 +94,7 @@ def test_start_local_in_frozen_uses_serve_web(tmp_path, monkeypatch):
     )
     controller.cert_file = lambda: ""
     controller.key_file = lambda: ""
-    controller.secret_key = lambda: "test-secret-key-0123456789"
+    controller.secret_key = lambda: SECRET
 
     result = controller.start_local("127.0.0.1", 8000)
 
@@ -172,7 +175,7 @@ def test_serve_web_runs_uvicorn_with_app(monkeypatch, capsys):
 
     fake_uvicorn = SimpleNamespace(run=fake_run)
     monkeypatch.setitem(sys.modules, "uvicorn", fake_uvicorn)
-    monkeypatch.setenv("CMDB_WEB_SECRET", "test-secret-key-0123456789")
+    monkeypatch.setenv("CMDB_WEB_SECRET", SECRET)
 
     args = SimpleNamespace(
         serve_web=True, host="127.0.0.1", port=8000,

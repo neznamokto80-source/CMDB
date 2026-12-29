@@ -5,6 +5,8 @@
 """
 from __future__ import annotations
 
+import os
+import secrets
 from types import SimpleNamespace
 
 import pytest
@@ -23,7 +25,7 @@ from web.security import (  # noqa: E402
 )
 from web.server import WebServerController  # noqa: E402
 
-SECRET = "test-secret-key-0123456789"
+SECRET = secrets.token_urlsafe(32)
 HTTPS_ERROR = "Служба работает только по HTTPS"
 
 
@@ -36,7 +38,11 @@ def _client(tmp_path, base_url: str = "https://testserver") -> TestClient:
 
 
 def _login(client: TestClient):
-    return client.post("/login", data={"login": "admin", "password": ""})
+    return client.post(
+        "/login",
+        data={"login": "admin",
+              "password": os.environ["CMDB_ADMIN_PASSWORD"]},
+    )
 
 
 # --------------------------------------------------------------------- #

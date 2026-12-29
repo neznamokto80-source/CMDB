@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import functools
 import os
+import secrets
 import subprocess
 import sys
 from pathlib import Path
@@ -10,7 +11,9 @@ from pathlib import Path
 import pytest
 
 # Ключ подписи сеанса для тестов: без ключа веб-служба не запускается.
-os.environ.setdefault("CMDB_WEB_SECRET", "test-secret-key-0123456789abcdef")
+os.environ.setdefault("CMDB_WEB_SECRET", secrets.token_urlsafe(32))
+# Начальный пароль администратора для тестов: генерируется при каждом запуске.
+os.environ.setdefault("CMDB_ADMIN_PASSWORD", "Adm-" + secrets.token_urlsafe(18))
 
 # Корень проекта в sys.path: тесты запускаются и из каталога tests/.
 ROOT = Path(__file__).resolve().parent.parent
