@@ -1,12 +1,12 @@
 import 'dart:convert';
-import 'dart:io';
+import 'dart:isolate';
+import 'dart:typed_data';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
-import 'package:path_provider/path_provider.dart';
-import 'package:share_plus/share_plus.dart';
 import '../db/database_helper.dart';
 import '../models/entry.dart';
 import '../models/cmdb_exchange.dart';
+import '../services/export_file_service.dart';
 import '../services/export_service.dart';
 import '../services/cmdb_export_service.dart';
 
@@ -48,33 +48,96 @@ class _SummaryScreenState extends State<SummaryScreen> {
 
   int get _filled => _entries.where((e) => e.isComplete).length;
 
+  void _snack(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(message), duration: const Duration(seconds: 5)),
+    );
+  }
+
+  Future<T> _runWithProgress<T>(String message, Future<T> Function() task) async {
+    showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => AlertDialog(
+        content: Row(
+          children: [
+            const CircularProgressIndicator(),
+            const SizedBox(width: 16),
+            Expanded(child: Text(message)),
+          ],
+        ),
+      ),
+    );
+    try {
+      return await task();
+    } finally {
+      if (mounted) Navigator.of(context, rootNavigator: true).pop();
+    }
+  }
+
   Future<void> _exportCsv() async {
-    final csv = ExportService.generateCsv(_entries);
-    final dir = await getTemporaryDirectory();
-    final name = 'cmdb_${_date.toIso8601String().substring(0, 10)}.csv';
-    final file = File('${dir.path}/$name');
-    await file.writeAsString(csv, encoding: utf8);
-    await SharePlus.instance.share(ShareParams(files: [XFile(file.path)], text: 'Экспорт CMDB'));
+    final entries = _entries;
+    if (entries.isEmpty) {
+      _snack('Нет записей для экспорта');
+      return;
+    }
+    try {
+      final csv = await _runWithProgress(
+        'Формирование файла…',
+        () => Isolate.run(() => ExportService.generateCsv(entries)),
+      );
+      final result = await ExportFileService.saveBytes(
+        fileName: ExportFileService.dayFileName(_date, 'csv'),
+        bytes: Uint8List.fromList(utf8.encode(csv)),
+        mimeType: ExportFileService.mimeCsv,
+        dialogTitle: 'Сохранить CSV',
+      );
+      _snack(result.userMessage);
+    } catch (e) {
+      _snack('Не удалось экспортировать CSV: $e');
+    }
   }
 
   Future<void> _exportXlsx() async {
-    final bytes = ExportService.generateXlsx(_entries);
-    final dir = await getTemporaryDirectory();
-    final name = 'cmdb_${_date.toIso8601String().substring(0, 10)}.xlsx';
-    final file = File('${dir.path}/$name');
-    await file.writeAsBytes(bytes);
-    await SharePlus.instance.share(ShareParams(files: [XFile(file.path)], text: 'Экспорт CMDB'));
+    final entries = _entries;
+    if (entries.isEmpty) {
+      _snack('Нет записей для экспорта');
+      return;
+    }
+    try {
+      final raw = await _runWithProgress(
+        'Формирование файла…',
+        () => Isolate.run(() => ExportService.generateXlsx(entries)),
+      );
+      final result = await ExportFileService.saveBytes(
+        fileName: ExportFileService.dayFileName(_date, 'xlsx'),
+        bytes: Uint8List.fromList(raw),
+        mimeType: ExportFileService.mimeXlsx,
+        dialogTitle: 'Сохранить XLSX',
+      );
+      _snack(result.userMessage);
+    } catch (e) {
+      _snack('Не удалось экспортировать XLSX: $e');
+    }
   }
 
   Future<void> _importCmdb() async {
-    final files = await FilePicker.pickFiles(
-      type: FileType.custom,
-      allowedExtensions: ['json'],
-    );
-    if (files.isEmpty || files.first.path == null) return;
-    final file = File(files.first.path!);
+    final files = await FilePicker.pickFiles(type: FileType.any);
+    if (files.isEmpty) return;
+    final pf = files.first;
+    String text;
     try {
-      final text = await file.readAsString();
+      final bytes = await pf.readAsBytes();
+      text = utf8.decode(bytes);
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Не удалось прочитать файл: $e')),
+      );
+      return;
+    }
+    try {
       final parsed = CmdbExchangeFile.parse(text);
       await DatabaseHelper.instance.replaceCmdbBase(parsed.dictionaries, parsed.devices);
       if (!mounted) return;
@@ -92,22 +155,32 @@ class _SummaryScreenState extends State<SummaryScreen> {
   Future<void> _exportCmdb() async {
     final toExport = _entries.where((e) => !e.exported).toList();
     if (toExport.isEmpty) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Нет новых или изменённых записей для выгрузки')),
-      );
+      _snack('Нет новых или изменённых записей для выгрузки');
       return;
     }
     final now = DateTime.now();
-    final json = CmdbExportService.buildExportJson(toExport, now);
-    final dir = await getDownloadsDirectory() ?? await getTemporaryDirectory();
-    final name =
-        'cmdb_${now.year.toString().padLeft(4, '0')}${now.month.toString().padLeft(2, '0')}${now.day.toString().padLeft(2, '0')}_${now.hour.toString().padLeft(2, '0')}${now.minute.toString().padLeft(2, '0')}.cmdb.json';
-    final file = File('${dir.path}/$name');
-    await file.writeAsString(json, encoding: utf8);
-    await DatabaseHelper.instance.markEntriesExported(toExport.where((e) => e.id != null).map((e) => e.id!).toList());
-    await SharePlus.instance.share(ShareParams(files: [XFile(file.path)], text: 'Выгрузка для CMDB'));
-    _load();
+    try {
+      final json = await _runWithProgress(
+        'Формирование файла…',
+        () => Isolate.run(() => CmdbExportService.buildExportJson(toExport, now)),
+      );
+      final result = await ExportFileService.saveBytes(
+        fileName: ExportFileService.cmdbFileName(now),
+        bytes: Uint8List.fromList(utf8.encode(json)),
+        mimeType: ExportFileService.mimeJson,
+        dialogTitle: 'Сохранить выгрузку для CMDB',
+      );
+      _snack(result.userMessage);
+      if (result.isSuccess) {
+        await DatabaseHelper.instance.markEntriesExported(
+          toExport.where((e) => e.id != null).map((e) => e.id!).toList(),
+        );
+        if (!mounted) return;
+        _load();
+      }
+    } catch (e) {
+      _snack('Не удалось выгрузить для CMDB: $e');
+    }
   }
 
   @override

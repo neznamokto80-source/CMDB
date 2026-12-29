@@ -6,12 +6,24 @@ plugins {
     id("dev.flutter.flutter-gradle-plugin")
 }
 
-val keyPropertiesFile = file(
-    System.getenv("CMDB_KEY_PROPERTIES") ?: "C:/apk-keys/cmdb_scanner/key.properties"
-)
+// Release signing key: set CMDB_KEY_PROPERTIES to the key.properties file path.
+// There is no default path. Release build fails without a key (no debug-key fallback).
+val keyPropertiesPath = System.getenv("CMDB_KEY_PROPERTIES")
+val keyPropertiesFile = if (keyPropertiesPath != null && keyPropertiesPath.isNotBlank()) file(keyPropertiesPath) else null
+val hasReleaseKey = keyPropertiesFile != null && keyPropertiesFile.exists()
+val releaseBuildRequested = gradle.startParameter.taskNames.any {
+    it.contains("release", ignoreCase = true)
+}
+if (releaseBuildRequested && !hasReleaseKey) {
+    throw GradleException(
+        "Release signing key is missing. Set environment variable CMDB_KEY_PROPERTIES " +
+            "to the path of key.properties (storeFile, storePassword, keyAlias, keyPassword). " +
+            "Current value: ${keyPropertiesPath ?: "<not set>"}"
+    )
+}
 val keyProperties = Properties()
-if (keyPropertiesFile.exists()) {
-    keyProperties.load(keyPropertiesFile.inputStream())
+if (hasReleaseKey) {
+    keyPropertiesFile!!.inputStream().use { keyProperties.load(it) }
 }
 
 android {
@@ -25,23 +37,16 @@ android {
     }
 
     defaultConfig {
-        // TODO: Specify your own unique Application ID (https://developer.android.com/studio/build/application-id.html).
         applicationId = "com.cmdb.cmdb_scanner"
-        // You can update the following values to match your application needs.
-        // For more information, see: https://flutter.dev/to/review-gradle-config.
         minSdk = 26
         targetSdk = flutter.targetSdkVersion
-        // Uses the version code from pubspec.yaml. When using split APKs, 1000 * ABI_VERSION
-        // is added automatically by Flutter. (https://developer.android.com/studio/build/configure-apk-splits#configure-APK-versions)
-        // You can force using the value of versionCode by specifying the `-P force-version-code-ignoring-abi=true`
-        // flag during build.
         versionCode = flutter.versionCode
         versionName = flutter.versionName
     }
 
     signingConfigs {
         create("release") {
-            if (keyPropertiesFile.exists()) {
+            if (hasReleaseKey) {
                 keyAlias = keyProperties["keyAlias"] as String
                 keyPassword = keyProperties["keyPassword"] as String
                 storeFile = file(keyProperties["storeFile"] as String)
@@ -52,10 +57,10 @@ android {
 
     buildTypes {
         release {
-            signingConfig = if (keyPropertiesFile.exists()) {
+            signingConfig = if (hasReleaseKey) {
                 signingConfigs.getByName("release")
             } else {
-                signingConfigs.getByName("debug")
+                null
             }
             isMinifyEnabled = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")

@@ -9,3 +9,9 @@
 
 # sqflite
 -keep class com.tekartik.sqflite.** { *; }
+
+# share_plus
+-keep class dev.fluttercommunity.plus.share.** { *; }
+
+# file_picker
+-keep class com.mr.flutter.plugin.filepicker.** { *; }
