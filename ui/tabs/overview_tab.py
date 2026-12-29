@@ -14,7 +14,7 @@ from collections import Counter
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from PyQt5.QtCore import QRectF, Qt, pyqtSignal
+from PyQt5.QtCore import QPoint, QRect, QRectF, Qt, pyqtSignal, QSize
 from PyQt5.QtGui import QColor, QPainter, QPen
 from PyQt5.QtWidgets import (
     QAbstractItemView,
@@ -22,6 +22,7 @@ from PyQt5.QtWidgets import (
     QGridLayout,
     QHBoxLayout,
     QHeaderView,
+    QLayout,
     QLabel,
     QMenu,
     QMessageBox,
@@ -265,7 +266,11 @@ class DistributionRow(QWidget):
             layout.addWidget(self._icon_label)
             self._title_label = QLabel(title, self)
             self._title_label.setObjectName("stat_label")
-            self._title_label.setMinimumWidth(110)
+            # Ширина подписи по метрикам шрифта, а не фиксированное число.
+            metrics = self._title_label.fontMetrics()
+            self._title_label.setMinimumWidth(
+                metrics.horizontalAdvance(title) + 8
+            )
             layout.addWidget(self._title_label)
 
         self.count_label = QLabel("0", self)
@@ -297,6 +302,90 @@ class DistributionRow(QWidget):
         """Обновляет иконку строки при смене темы."""
         if self._icon_label is not None and self.icon_name:
             self._icon_label.setPixmap(icons.icon_pixmap(self.icon_name, 18))
+
+
+
+class FlowLayout(QLayout):
+    """Раскладка слева направо с переносом строк по ширине.
+
+    Ширина каждой кнопки берётся из её размера по содержимому, поэтому
+    длинные надписи не обрезаются при уменьшении окна: кнопки переносятся
+    на следующую строку вместо сжатия.
+    """
+
+    def __init__(self, parent=None, margin: int = 0, spacing: int = 8):
+        super().__init__(parent)
+        self._items = []
+        self._spacing = spacing
+        self.setContentsMargins(margin, margin, margin, margin)
+
+    def addItem(self, item):  # noqa: N802 - имя из Qt
+        self._items.append(item)
+
+    def count(self) -> int:  # noqa: A003 - имя из Qt
+        return len(self._items)
+
+    def itemAt(self, index):  # noqa: N802 - имя из Qt
+        if 0 <= index < len(self._items):
+            return self._items[index]
+        return None
+
+    def takeAt(self, index):  # noqa: N802 - имя из Qt
+        if 0 <= index < len(self._items):
+            return self._items.pop(index)
+        return None
+
+    def expandingDirections(self):  # noqa: N802 - имя из Qt
+        return Qt.Orientations(0)
+
+    def hasHeightForWidth(self) -> bool:  # noqa: N802 - имя из Qt
+        return True
+
+    def heightForWidth(self, width: int) -> int:  # noqa: N802 - имя из Qt
+        return self._do_layout(QRect(0, 0, width, 0), test_only=True)
+
+    def setGeometry(self, rect):  # noqa: N802 - имя из Qt
+        super().setGeometry(rect)
+        self._do_layout(rect, test_only=False)
+
+    def sizeHint(self):  # noqa: N802 - имя из Qt
+        # Ширина определяется контейнером; высота — по переносу.
+        return QSize(0, self.minimumSize().height())
+
+    def minimumSize(self):  # noqa: N802 - имя из Qt
+        size = QSize()
+        for item in self._items:
+            size = size.expandedTo(item.minimumSize())
+        margins = self.contentsMargins()
+        size += QSize(margins.left() + margins.right(),
+                      margins.top() + margins.bottom())
+        return size
+
+    def _do_layout(self, rect: QRect, test_only: bool) -> int:
+        margins = self.contentsMargins()
+        x = rect.x() + margins.left()
+        y = rect.y() + margins.top()
+        line_height = 0
+        for item in self._items:
+            widget = item.widget()
+            if widget is not None and not widget.isVisible():
+                continue
+            space_x = self._spacing
+            space_y = self._spacing
+            item_size = item.sizeHint()
+            next_x = x + item_size.width() + space_x
+            if (next_x - space_x > rect.right() - margins.right() + 1
+                    and line_height > 0):
+                x = rect.x() + margins.left()
+                y = y + line_height + space_y
+                next_x = x + item_size.width() + space_x
+                line_height = 0
+            if not test_only:
+                item.setGeometry(QRect(QPoint(x, y), item_size))
+            x = next_x
+            line_height = max(line_height, item_size.height())
+        total_height = y + line_height - rect.y() + margins.bottom()
+        return total_height
 
 
 class OverviewTab(QWidget):
@@ -448,10 +537,9 @@ class OverviewTab(QWidget):
         quick_layout.setContentsMargins(16, 14, 16, 16)
         quick_layout.setSpacing(10)
         quick_layout.addWidget(SectionHeader("Быстрые действия", quick_card))
-        self.quick_layout = QHBoxLayout()
-        self.quick_layout.setContentsMargins(0, 0, 0, 0)
-        self.quick_layout.setSpacing(8)
-        quick_layout.addLayout(self.quick_layout)
+        self.quick_container = QWidget(quick_card)
+        self.quick_layout = FlowLayout(self.quick_container, margin=0, spacing=8)
+        quick_layout.addWidget(self.quick_container)
 
         quick_specs = (
             ("add_computer", "Добавить компьютер", "monitor"),
@@ -483,7 +571,6 @@ class OverviewTab(QWidget):
                 )
             self.quick_buttons[code] = button
             self.quick_layout.addWidget(button)
-        self.quick_layout.addStretch(1)
         root.addWidget(quick_card)
         root.addStretch(1)
 
