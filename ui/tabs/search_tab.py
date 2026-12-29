@@ -11,11 +11,9 @@ from PyQt5.QtCore import QSortFilterProxyModel, Qt, QThreadPool, pyqtSignal
 from PyQt5.QtWidgets import (
     QAbstractItemView,
     QComboBox,
-    QHBoxLayout,
     QHeaderView,
     QLabel,
     QMessageBox,
-    QPushButton,
     QTableView,
     QVBoxLayout,
     QWidget,
@@ -23,7 +21,7 @@ from PyQt5.QtWidgets import (
 
 from services import AppServices
 from services.search_service import SEARCH_KINDS
-from ui.design.widgets import Card, EmptyState, PageHeader, make_button
+from ui.design.widgets import Card, EmptyState, FlowLayout, PageHeader, make_button
 from ui.models.search_model import SearchModel
 from ui.widgets.search_widget import SearchLineEdit
 from utils.tasks import FunctionTask
@@ -65,8 +63,8 @@ class SearchTab(QWidget):
         # Одно поле поиска на вкладке: текст, инвентарный номер, ФИО или
         # код с наклейки QR/штрихкода. Сканер работает как клавиатура:
         # ввёл код и Enter — поиск покажет совпадение.
-        row = QHBoxLayout()
-        row.setSpacing(8)
+        row_container = QWidget(self)
+        row = FlowLayout(row_container, margin=0, spacing=8)
         self.kind_combo = QComboBox(self)
         for value, label in SEARCH_KINDS:
             self.kind_combo.addItem(label, value)
@@ -89,7 +87,7 @@ class SearchTab(QWidget):
         self.search_button = make_button("Найти", "primary", parent=self)
         self.search_button.clicked.connect(self.run_search)
         row.addWidget(self.search_button)
-        root.addLayout(row)
+        root.addWidget(row_container)
 
         # Совместимость: раньше это были два поля (сканер и поиск).
         self.scan_edit = self.search

@@ -26,7 +26,7 @@ from PyQt5.QtWidgets import (
     QWidget,
 )
 
-from ui.design.widgets import Card, EmptyState, PageHeader, make_button
+from ui.design.widgets import Card, EmptyState, FlowLayout, PageHeader, make_button
 from services.report_service import REPORTS
 from utils.export import ExportUnavailable, default_name, export_csv, export_excel
 from ui.design.qss import print_css
@@ -93,8 +93,8 @@ class ReportsTab(QWidget):
 
         root.addWidget(table_card, 1)
 
-        buttons = QHBoxLayout()
-        buttons.setSpacing(8)
+        buttons_container = QWidget(self)
+        buttons = FlowLayout(buttons_container, margin=0, spacing=8)
         export = make_button("Экспорт в Excel", "primary", parent=self)
         export.clicked.connect(self.export_excel)
         csv_button = make_button("Экспорт в CSV", "secondary", parent=self)
@@ -104,8 +104,7 @@ class ReportsTab(QWidget):
         buttons.addWidget(export)
         buttons.addWidget(csv_button)
         buttons.addWidget(print_button)
-        buttons.addStretch(1)
-        root.addLayout(buttons)
+        root.addWidget(buttons_container)
 
         self.hint = QLabel("")
         self.hint.setObjectName("hint")

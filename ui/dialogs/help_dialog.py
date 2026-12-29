@@ -15,7 +15,6 @@ from PyQt5.QtGui import QPixmap, QRegion
 from PyQt5.QtWidgets import (
     QDialog,
     QDialogButtonBox,
-    QHBoxLayout,
     QLabel,
     QTextBrowser,
     QVBoxLayout,

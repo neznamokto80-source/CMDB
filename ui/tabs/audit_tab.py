@@ -11,7 +11,6 @@ from PyQt5.QtWidgets import (
     QApplication,
     QComboBox,
     QFileDialog,
-    QHBoxLayout,
     QHeaderView,
     QLabel,
     QLineEdit,
@@ -27,7 +26,7 @@ from PyQt5.QtCore import QRectF, QSize
 
 from services import AppServices
 from ui.design import theme as theme_module
-from ui.design.widgets import Card, EmptyState, PageHeader, make_button
+from ui.design.widgets import Card, EmptyState, FlowLayout, PageHeader, make_button
 from ui.models.audit_model import AuditModel
 from ui.widgets.search_widget import SearchLineEdit
 from utils.export import default_name, export_csv
@@ -89,7 +88,6 @@ class AuditSummaryDelegate(QStyledItemDelegate):
         return "<br>".join(lines)
 
     def paint(self, painter, option, index):
-        from ui.design import theme
 
         text = index.data(Qt.DisplayRole) or ""
         html = self._html(str(text))
@@ -145,8 +143,8 @@ class AuditTab(QWidget):
         )
         root.addWidget(self.page_header)
 
-        row = QHBoxLayout()
-        row.setSpacing(8)
+        row_container = QWidget(self)
+        row = FlowLayout(row_container, margin=0, spacing=8)
         self.table_combo = QComboBox(self)
         for value, label in AUDIT_TABLES:
             self.table_combo.addItem(label, value)
@@ -171,7 +169,7 @@ class AuditTab(QWidget):
         export_button = make_button("Экспорт CSV", "secondary", parent=self)
         export_button.clicked.connect(self.export_csv)
         row.addWidget(export_button)
-        root.addLayout(row)
+        root.addWidget(row_container)
 
         table_card = Card(self)
         table_layout = QVBoxLayout(table_card)

@@ -18,6 +18,7 @@ from __future__ import annotations
 import html
 import logging
 import math
+import re
 
 from PyQt5.QtCore import QDate, QRegExp, Qt
 from PyQt5.QtGui import QRegExpValidator
@@ -64,7 +65,7 @@ from utils.fields import (
 )
 from utils.numbering import number_prefix
 from utils.soft_hints import find_suggestion, hint_text
-from utils.validators import STATUS_LABELS
+from utils.validators import STATUS_LABELS, warranty_until_from
 
 logger = logging.getLogger(__name__)
 
@@ -124,6 +125,8 @@ class EntityDialog(QDialog):
         self._touched_fields: set[str] = set()
         self._default_values: dict[str, str] = {}
         self._applying_model = False
+        self._applying_warranty = False
+        self._warranty_empty = False
         self._loading = True
 
         label = ENTITY_LABELS[self.ENTITY]
@@ -140,6 +143,9 @@ class EntityDialog(QDialog):
             self._fill_key_prefix()
         self._initial_values = snapshot(self._review_fields())
         self._loading = False
+        if self.ENTITY in DEVICE_TYPES:
+            if not self.key or self._warranty_empty:
+                self._recalculate_warranty()
         self.fit_to_content()
 
     # ------------------------------------------------------------------ #
@@ -454,7 +460,7 @@ class EntityDialog(QDialog):
 
     def _mark_touched(self, name: str) -> None:
         """Поле изменено вручную — автозаполнение его не трогает."""
-        if self._loading or self._applying_model:
+        if self._loading or self._applying_model or self._applying_warranty:
             return
         self._touched_fields.add(name)
 
@@ -497,6 +503,14 @@ class EntityDialog(QDialog):
             elif isinstance(widget, QLineEdit):
                 widget.textEdited.connect(
                     lambda _text, n=name: self._mark_touched(n)
+                )
+
+        # Гарантия автоматически следует за датой производства.
+        if self.ENTITY in DEVICE_TYPES:
+            manufacture = self.widgets.get("manufacture_date")
+            if isinstance(manufacture, QLineEdit):
+                manufacture.textChanged.connect(
+                    lambda _text: self._recalculate_warranty()
                 )
 
     def _on_model_changed(self) -> None:
@@ -550,6 +564,68 @@ class EntityDialog(QDialog):
                     self._apply_value(name, str(value))
         finally:
             self._applying_model = False
+
+    def _manufacture_iso(self) -> str:
+        """Дата производства из поля формы в виде YYYY-MM."""
+        text = self._field_text("manufacture_date").strip()
+        if not text:
+            return ""
+        if len(text) >= 7 and text[4] == "-":
+            return text[:7]
+        match = re.fullmatch(r"(\d{1,2})[.\-/](\d{4})", text)
+        if match:
+            month, year = match.groups()
+            if 1 <= int(month) <= 12:
+                return f"{year}-{int(month):02d}"
+        if re.fullmatch(r"\d{4}", text):
+            return text
+        return text
+
+    def _warranty_months_for_model(self) -> int:
+        """Срок гарантии из выбранной модели или 12 месяцев по умолчанию."""
+        months = 12
+        if self.ENTITY not in DEVICE_TYPES:
+            return months
+        model_text = self._field_text("model")
+        if not model_text:
+            return months
+        try:
+            catalog = self.services.models.find_model(
+                model_text, DEVICE_TYPES[self.ENTITY]
+            )
+        except Exception:  # noqa: BLE001 - справочник не ломает форму
+            catalog = None
+        if catalog is not None:
+            try:
+                months = int(catalog.get("warranty_months", 12))
+            except (TypeError, ValueError):
+                months = 12
+        if months < 0:
+            months = 12
+        return months
+
+    def _recalculate_warranty(self) -> None:
+        """Пересчитывает гарантию по дате производства, если её не меняли."""
+        if self._loading or self._applying_warranty:
+            return
+        if "warranty_until" in self._touched_fields:
+            return
+        if "warranty_until" not in self.widgets:
+            return
+        manufacture = self._manufacture_iso()
+        if not manufacture:
+            return
+        warranty = warranty_until_from(manufacture, self._warranty_months_for_model())
+        if not warranty:
+            return
+        parsed = _parse_date_value(warranty)
+        if parsed is None:
+            return
+        self._applying_warranty = True
+        try:
+            self.widgets["warranty_until"].setDate(parsed)
+        finally:
+            self._applying_warranty = False
 
     def _with_link_picker(self, field: Field, widget: QWidget) -> QWidget:
         """Поле связи и кнопка «…» со списком пользователей."""
@@ -1034,6 +1110,8 @@ class EntityDialog(QDialog):
         for field in self.fields:
             widget = self.widgets[field.name]
             value = data.get(field.name)
+            if field.name == "warranty_until" and value in (None, ""):
+                self._warranty_empty = True
             if field.kind == "month" and not isinstance(widget, QDateEdit):
                 text = "" if value is None else str(value)
                 if len(text) >= 7 and text[4] == "-":

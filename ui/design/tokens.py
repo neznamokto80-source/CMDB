@@ -9,7 +9,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Mapping
+from typing import Any
 
 # --------------------------------------------------------------------------- #
 #  Базовые палитры из ТЗ (раздел 4)

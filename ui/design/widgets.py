@@ -8,8 +8,9 @@
 """
 from __future__ import annotations
 
-from PyQt5.QtCore import QSize, Qt
+from PyQt5.QtCore import QPoint, QRect, QSize, Qt
 from PyQt5.QtWidgets import (
+    QLayout,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -229,11 +230,104 @@ class IconButton(QToolButton):
         self.setIcon(icons.get_icon(self.icon_name))
 
 
+
+class FlowLayout(QLayout):
+    """Раскладка слева направо с переносом строк по ширине виджетов.
+
+    Ширина каждой кнопки берётся из её размера по содержимому, поэтому
+    длинные надписи не обрезаются при уменьшении окна: кнопки переносятся
+    на следующую строку вместо сжатия.
+    """
+
+    def __init__(self, parent=None, margin: int = 0, spacing: int = 8):
+        super().__init__(parent)
+        self._items = []
+        self._stretches = []
+        self._spacing = spacing
+        self.setContentsMargins(margin, margin, margin, margin)
+
+    def addItem(self, item):  # noqa: N802 - имя из Qt
+        self._items.append(item)
+        self._stretches.append(0)
+
+    def addWidget(self, widget, stretch: int = 0, alignment=None):  # noqa: N802 - имя из Qt
+        super().addWidget(widget)
+        if self._stretches:
+            self._stretches[-1] = int(stretch or 0)
+
+    def count(self) -> int:  # noqa: A003 - имя из Qt
+        return len(self._items)
+
+    def itemAt(self, index):  # noqa: N802 - имя из Qt
+        if 0 <= index < len(self._items):
+            return self._items[index]
+        return None
+
+    def takeAt(self, index):  # noqa: N802 - имя из Qt
+        if 0 <= index < len(self._items):
+            del self._stretches[index]
+            return self._items.pop(index)
+        return None
+
+    def expandingDirections(self):  # noqa: N802 - имя из Qt
+        return Qt.Orientations(0)
+
+    def hasHeightForWidth(self) -> bool:  # noqa: N802 - имя из Qt
+        return True
+
+    def heightForWidth(self, width: int) -> int:  # noqa: N802 - имя из Qt
+        return self._do_layout(QRect(0, 0, width, 0), test_only=True)
+
+    def setGeometry(self, rect):  # noqa: N802 - имя из Qt
+        super().setGeometry(rect)
+        self._do_layout(rect, test_only=False)
+
+    def sizeHint(self):  # noqa: N802 - имя из Qt
+        return QSize(0, self.minimumSize().height())
+
+    def minimumSize(self):  # noqa: N802 - имя из Qt
+        size = QSize()
+        for item in self._items:
+            size = size.expandedTo(item.minimumSize())
+        margins = self.contentsMargins()
+        size += QSize(margins.left() + margins.right(),
+                      margins.top() + margins.bottom())
+        return size
+
+    def _do_layout(self, rect: QRect, test_only: bool) -> int:
+        margins = self.contentsMargins()
+        x = rect.x() + margins.left()
+        y = rect.y() + margins.top()
+        line_height = 0
+        for item in self._items:
+            widget = item.widget()
+            if widget is not None and not widget.isVisible():
+                continue
+            space_x = self._spacing
+            space_y = self._spacing
+            item_size = item.sizeHint()
+            next_x = x + item_size.width() + space_x
+            if (next_x - space_x > rect.right() - margins.right() + 1
+                    and line_height > 0):
+                x = rect.x() + margins.left()
+                y = y + line_height + space_y
+                next_x = x + item_size.width() + space_x
+                line_height = 0
+            if not test_only:
+                item.setGeometry(QRect(QPoint(x, y), item_size))
+            x = next_x
+            line_height = max(line_height, item_size.height())
+        total_height = y + line_height - rect.y() + margins.bottom()
+        return total_height
+
+
+
 __all__ = [
     "ActionButton",
     "Badge",
     "Card",
     "EmptyState",
+    "FlowLayout",
     "IconButton",
     "KpiCard",
     "PageHeader",

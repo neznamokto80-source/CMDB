@@ -1,13 +1,13 @@
 """Раздел «Заявки и изменения»: список тикетов и быстрые фильтры."""
 from __future__ import annotations
 
-from PyQt5.QtCore import Qt
 from PyQt5.QtWidgets import (
     QAbstractItemView, QComboBox, QHBoxLayout, QLineEdit, QPushButton,
     QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
 from services import AppServices
+from ui.design.widgets import FlowLayout
 from services.itsm_service import (
     PRIORITY_LABELS, STATUS_LABELS, TICKET_TYPES,
 )
@@ -31,7 +31,8 @@ class TicketsTab(QWidget):
         root.setContentsMargins(12, 12, 12, 12)
         root.setSpacing(8)
 
-        quick = QHBoxLayout()
+        quick_container = QWidget(self)
+        quick = FlowLayout(quick_container, margin=0, spacing=6)
         self.mine_button = QPushButton("Мои тикеты")
         self.mine_button.clicked.connect(self.refresh)
         self.group_button = QPushButton("Тикеты моих групп (неназначенные)")
@@ -47,9 +48,8 @@ class TicketsTab(QWidget):
         quick.addWidget(self.mine_button)
         quick.addWidget(self.group_button)
         quick.addWidget(self.overdue_button)
-        quick.addStretch(1)
         quick.addWidget(self.create_button)
-        root.addLayout(quick)
+        root.addWidget(quick_container)
 
         filters = QHBoxLayout()
         self.type_combo = QComboBox()
@@ -92,10 +92,10 @@ class TicketsTab(QWidget):
 
         self.hint = QPushButton("Открыть карточку")
         self.hint.clicked.connect(self.open_selected)
-        bottom = QHBoxLayout()
-        bottom.addStretch(1)
+        bottom_container = QWidget(self)
+        bottom = FlowLayout(bottom_container, margin=0, spacing=6)
         bottom.addWidget(self.hint)
-        root.addLayout(bottom)
+        root.addWidget(bottom_container)
 
     def _read_only(self) -> bool:
         return not bool(getattr(self.services, "can_edit", True))

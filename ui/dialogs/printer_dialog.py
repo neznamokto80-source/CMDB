@@ -1,7 +1,7 @@
 """Диалог принтера."""
 from __future__ import annotations
 
-from PyQt5.QtWidgets import QDialog, QHBoxLayout, QPushButton, QWidget
+from PyQt5.QtWidgets import QHBoxLayout, QPushButton, QWidget
 
 from ui.dialogs.entity_dialog import EntityDialog
 

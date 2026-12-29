@@ -24,7 +24,6 @@ from PyQt5.QtWidgets import (
     QTableWidgetItem,
     QVBoxLayout,
 )
-from PyQt5.QtCore import Qt
 
 from services.license_service import KINDS
 from ui.dialogs.changes_dialog import (

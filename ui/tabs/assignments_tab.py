@@ -34,6 +34,8 @@ from utils.timeutil import to_local_text
 from ui.tablefit import fit_columns
 
 
+from ui.design.widgets import FlowLayout
+
 class AssignmentsTab(QWidget):
     """Активные выдачи техники пользователям."""
 
@@ -69,7 +71,8 @@ class AssignmentsTab(QWidget):
 
         root.addLayout(filter_row)
 
-        actions = QHBoxLayout()
+        actions_container = QWidget(self)
+        actions = FlowLayout(actions_container, margin=0, spacing=6)
         self.attach_button = QPushButton("Выдать")
         self.attach_button.setObjectName("primary")
         self.attach_button.clicked.connect(self.open_attach)
@@ -93,8 +96,7 @@ class AssignmentsTab(QWidget):
             export_button,
         ):
             actions.addWidget(button)
-        actions.addStretch(1)
-        root.addLayout(actions)
+        root.addWidget(actions_container)
 
         self.view = QTableView(self)
         self.proxy.setSourceModel(self.model)

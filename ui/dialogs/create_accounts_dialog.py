@@ -10,7 +10,6 @@ from PyQt5.QtWidgets import (
     QTableWidgetItem,
     QVBoxLayout,
 )
-from PyQt5.QtCore import Qt
 
 from utils.errors import CmdbError
 

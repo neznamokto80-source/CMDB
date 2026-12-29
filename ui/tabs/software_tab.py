@@ -32,7 +32,7 @@ from services.license_service import display_date
 from utils.errors import CmdbError
 from utils.timeutil import parse_iso
 from utils.validators import EQUIPMENT_LABELS
-from ui.design.widgets import Card, PageHeader, SectionHeader, make_button
+from ui.design.widgets import Card, FlowLayout, PageHeader, SectionHeader, make_button
 from ui.tablefit import fit_columns
 from ui.dialogs.software_dialog import (
     DeviceAssignDialog,
@@ -129,9 +129,9 @@ class SoftwareTab(QWidget):
         header.addWidget(hint)
         header.addStretch(1)
         layout.addLayout(header)
-        buttons = QHBoxLayout()
-        buttons.setSpacing(6)
-        return block, hint, layout, buttons
+        buttons_container = QWidget(block)
+        buttons = FlowLayout(buttons_container, margin=0, spacing=6)
+        return block, hint, layout, buttons, buttons_container
 
     def _build_ui(self) -> None:
         root = QVBoxLayout(self)
@@ -153,7 +153,7 @@ class SoftwareTab(QWidget):
         self.splitter.setChildrenCollapsible(False)
 
         # --- Блок 1: программы ---------------------------------------- #
-        block1, self.program_hint, layout1, buttons1 = self._build_block("Программы")
+        block1, self.program_hint, layout1, buttons1, buttons_container1 = self._build_block("Программы")
         self.programs_table = self._make_table(PROGRAM_COLUMNS)
         self.programs_table.itemSelectionChanged.connect(self._on_program_selected)
         self.programs_table.doubleClicked.connect(
@@ -171,12 +171,11 @@ class SoftwareTab(QWidget):
             self.remove_software_button,
         ):
             buttons1.addWidget(button)
-        buttons1.addStretch(1)
-        layout1.addLayout(buttons1)
+        layout1.addWidget(buttons_container1)
         self.splitter.addWidget(block1)
 
         # --- Блок 2: лицензии ----------------------------------------- #
-        block2, self.license_hint, layout2, buttons2 = self._build_block("Лицензии")
+        block2, self.license_hint, layout2, buttons2, buttons_container2 = self._build_block("Лицензии")
         self.licenses_table = self._make_table(LICENSE_COLUMNS)
         self.licenses_table.itemSelectionChanged.connect(self._on_license_selected)
         self.licenses_table.doubleClicked.connect(
@@ -194,12 +193,11 @@ class SoftwareTab(QWidget):
             self.remove_button,
         ):
             buttons2.addWidget(button)
-        buttons2.addStretch(1)
-        layout2.addLayout(buttons2)
+        layout2.addWidget(buttons_container2)
         self.splitter.addWidget(block2)
 
         # --- Блок 3: на каких устройствах установлено ----------------- #
-        block3, self.device_hint, layout3, buttons3 = self._build_block(
+        block3, self.device_hint, layout3, buttons3, buttons_container3 = self._build_block(
             "На каких устройствах установлено"
         )
         self.devices_table = self._make_table(DEVICE_COLUMNS)
@@ -223,8 +221,7 @@ class SoftwareTab(QWidget):
             self.unassign_button,
         ):
             buttons3.addWidget(button)
-        buttons3.addStretch(1)
-        layout3.addLayout(buttons3)
+        layout3.addWidget(buttons_container3)
         self.splitter.addWidget(block3)
 
         self.splitter.setStretchFactor(0, 1)

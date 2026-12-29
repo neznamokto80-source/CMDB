@@ -13,7 +13,6 @@ from PyQt5.QtWidgets import (
     QAbstractItemView,
     QComboBox,
     QDialog,
-    QDialogButtonBox,
     QFormLayout,
     QHBoxLayout,
     QHeaderView,
@@ -28,7 +27,7 @@ from PyQt5.QtWidgets import (
     QWidget,
 )
 
-from ui.design.widgets import Card, EmptyState, PageHeader, make_button
+from ui.design.widgets import Card, EmptyState, FlowLayout, PageHeader, make_button
 from ui.dialogs.column_settings_dialog import ColumnSettingsDialog
 from ui.dialogs.changes_dialog import (
     ReviewField,
@@ -332,8 +331,8 @@ class CartridgesTab(QWidget):
         self.search.searchTriggered.connect(lambda _text: self.refresh())
         root.addWidget(self.search)
 
-        actions = QHBoxLayout()
-        actions.setSpacing(8)
+        actions_container = QWidget(self)
+        actions = FlowLayout(actions_container, margin=0, spacing=8)
         self.add_button = make_button("Добавить", "primary", parent=self)
         self.add_button.clicked.connect(self.open_create)
         self.edit_button = make_button("Изменить", "secondary", parent=self)
@@ -350,8 +349,7 @@ class CartridgesTab(QWidget):
             self.columns_button,
         ):
             actions.addWidget(button)
-        actions.addStretch(1)
-        root.addLayout(actions)
+        root.addWidget(actions_container)
 
         table_card = Card(self)
         table_layout = QVBoxLayout(table_card)

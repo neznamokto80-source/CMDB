@@ -62,7 +62,7 @@ from utils.timeutil import next_after
 
 logger = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 38
+SCHEMA_VERSION = 39
 
 
 def current_version(conn: sqlite3.Connection) -> int:
@@ -1932,6 +1932,17 @@ def _migrate_v38(conn: sqlite3.Connection) -> None:
     logger.info("Миграция v38: 2FA TOTP")
 
 
+def _migrate_v39(conn: sqlite3.Connection) -> None:
+    """Ручное поле «Бывший ответственный» у техники."""
+    if _table_exists(conn, "devices_data"):
+        cols = _columns(conn, "devices_data")
+        if "former_owner_attr_id" not in cols:
+            conn.execute(
+                "ALTER TABLE devices_data ADD COLUMN former_owner_attr_id INTEGER"
+            )
+    logger.info("Миграция v39: former_owner_attr_id")
+
+
 MIGRATIONS: dict[int, str | Callable[[sqlite3.Connection], None]] = {
     2: _migrate_v2,
     3: _SCHEMA_V3_STATUSES,
@@ -1970,6 +1981,7 @@ MIGRATIONS: dict[int, str | Callable[[sqlite3.Connection], None]] = {
     36: _migrate_v36,
     37: _migrate_v37,
     38: _migrate_v38,
+    39: _migrate_v39,
 }
 
 

@@ -47,7 +47,7 @@ from utils.timeutil import next_after, now_utc, to_utc_iso
 logger = logging.getLogger(__name__)
 
 #: Поля только для чтения: значение собирает представление (история связей).
-READONLY_FIELDS: frozenset[str] = frozenset({"former_owner"})
+READONLY_FIELDS: frozenset[str] = frozenset()
 
 
 class VersionedRepository:

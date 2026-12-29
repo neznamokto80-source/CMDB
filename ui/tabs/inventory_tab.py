@@ -18,7 +18,6 @@ from PyQt5.QtWidgets import (
     QLabel,
     QLineEdit,
     QMessageBox,
-    QPushButton,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
@@ -29,7 +28,7 @@ from services.inventory_service import RESULTS
 from utils.documents import inventory_protocol, write_document
 from utils.errors import CmdbError
 from utils.timeutil import to_local_text
-from ui.design.widgets import Card, EmptyState, PageHeader, make_button
+from ui.design.widgets import Card, EmptyState, FlowLayout, PageHeader, make_button
 from ui.tablefit import fit_columns
 
 
@@ -116,8 +115,8 @@ class InventoryTab(QWidget):
         table_layout.addWidget(self.empty_state)
         root.addWidget(table_card, 1)
 
-        buttons = QHBoxLayout()
-        buttons.setSpacing(8)
+        buttons_container = QWidget(self)
+        buttons = FlowLayout(buttons_container, margin=0, spacing=8)
         missing = make_button("Не найдено", "danger", parent=self)
         missing.clicked.connect(lambda: self._mark_selected("missing"))
         extra = make_button("Лишнее", "secondary", parent=self)
@@ -131,8 +130,7 @@ class InventoryTab(QWidget):
         buttons.addWidget(extra)
         buttons.addWidget(clear)
         buttons.addWidget(protocol)
-        buttons.addStretch(1)
-        root.addLayout(buttons)
+        root.addWidget(buttons_container)
 
         self.progress = QLabel("")
         self.progress.setObjectName("hint")

@@ -12,7 +12,6 @@ from PyQt5.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
     QDialog,
-    QDialogButtonBox,
     QFormLayout,
     QGridLayout,
     QHBoxLayout,
@@ -20,7 +19,6 @@ from PyQt5.QtWidgets import (
     QLabel,
     QLineEdit,
     QMessageBox,
-    QPushButton,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
@@ -34,7 +32,7 @@ from db.attrs import (
     DICT_TITLES,
     ENTITY_TYPES,
 )
-from ui.design.widgets import Card, EmptyState, PageHeader, make_button
+from ui.design.widgets import Card, EmptyState, FlowLayout, PageHeader, make_button
 from ui.dialogs.changes_dialog import (
     ReviewField,
     diff_fields,
@@ -101,15 +99,15 @@ class DictionaryValueDialog(QDialog):
 
         self._initial_values = snapshot(self._review_fields())
 
-        buttons = QHBoxLayout()
-        buttons.addStretch(1)
+        buttons_container = QWidget(self)
+        buttons = FlowLayout(buttons_container, margin=0, spacing=6)
         cancel_button = make_button("Отмена", "ghost", parent=self)
         cancel_button.clicked.connect(self.reject)
         save_button = make_button("Проверить", "primary", parent=self)
         save_button.clicked.connect(self.review)
         buttons.addWidget(cancel_button)
         buttons.addWidget(save_button)
-        layout.addLayout(buttons)
+        layout.addWidget(buttons_container)
 
     def _applies_text(self) -> str:
         """Отмеченные типы сущностей одной строкой."""
