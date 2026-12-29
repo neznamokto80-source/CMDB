@@ -14,6 +14,8 @@
 * CI: `ruff`, `bandit`, `pip-audit`, закреплённые версии `constraints.txt`,
   кэш pip, `pipefail` в тестах, Dependabot; сборка релиза идёт через
   `tools/publish_release.py` с удалением релизов старше пяти.
+* `data/cmdb_test.db` убрана из git и добавлена в `.gitignore`: база
+  демонстрационная и пересоздаётся командой `python tools/make_test_db.py`.
 
 ## 3.26.1 (2026-12-29)
 

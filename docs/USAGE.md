@@ -19,7 +19,8 @@ python main.py
   работает и с сетевым путём `\\server\share\cmdb.db`;
 * `--seed-demo 500` — создать демонстрационные данные (500 РМ и техника).
 
-Тестовая база с готовыми данными лежит в `data/cmdb_test.db`. Открыть её:
+Тестовая база с готовыми данными создаётся командой
+`python tools/make_test_db.py` и лежит в `data/cmdb_test.db`. Открыть её:
 
 ```bash
 python main.py --db data/cmdb_test.db

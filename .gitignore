@@ -12,7 +12,8 @@ dist/
 
 # Рабочие данные приложения
 data/*
-!data/cmdb_test.db
+# Тестовая база пересоздаётся: python tools/make_test_db.py
+data/cmdb_test.db
 logs/
 exports/
 attachments/

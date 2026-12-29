@@ -1,6 +1,7 @@
 # Тестовая база данных
 
-Файл SQLite: `data/cmdb_test.db`. Входит в проект. Тестовую базу можно
+Файл SQLite: `data/cmdb_test.db`. В git не хранится: создайте её командой
+`python tools/make_test_db.py`. Тестовую базу можно
 создать и во внешней СУБД: PostgreSQL, MSSQL (SQL Server) или Oracle.
 
 ## Что внутри
