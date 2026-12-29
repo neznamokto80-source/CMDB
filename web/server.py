@@ -16,6 +16,7 @@ from __future__ import annotations
 import datetime
 import ipaddress
 import json
+import logging
 import os
 import secrets
 import shlex
@@ -34,7 +35,9 @@ from pathlib import Path
 from utils.config import load_config
 from utils.paths import app_dir
 from web.install import ensure_web_dependencies
-from web.security import is_local_host
+from web.security import MIN_SECRET_LENGTH, PLACEHOLDER_SECRET, is_local_host
+
+logger = logging.getLogger(__name__)
 
 #: Адрес и порт по умолчанию.
 DEFAULT_HOST = "127.0.0.1"
@@ -518,11 +521,16 @@ class WebServerController:
                                             or "Сервер не ответил")}
 
     def secret_key(self) -> str:
-        """Ключ подписи сеанса из конфига; при отсутствии — новый.
+        """Ключ подписи сеанса из окружения или конфига; при отсутствии — новый.
 
-        Ключ сохраняется в config.json: после перезапуска программы сеансы
-        остаются действительными. Ключ-пример из документации не годится.
+        Переменная CMDB_WEB_SECRET важнее config.json. Если её нет, ключ
+        читается из config.json с предупреждением в лог. Ключ-пример из
+        документации не годится.
         """
+        from_env = str(os.environ.get("CMDB_WEB_SECRET") or "").strip()
+        if (from_env and from_env != PLACEHOLDER_SECRET
+                and len(from_env) >= MIN_SECRET_LENGTH):
+            return from_env
         try:
             config = load_config()
         except Exception:  # noqa: BLE001 - без конфига работаем по умолчанию
@@ -530,7 +538,12 @@ class WebServerController:
         current = ""
         if config is not None:
             current = str(config.value("web", "secret", "") or "").strip()
-        if current and current != "change-me-please" and len(current) >= 16:
+        if (current and current != PLACEHOLDER_SECRET
+                and len(current) >= MIN_SECRET_LENGTH):
+            logger.warning(
+                "Переменная CMDB_WEB_SECRET не задана: используется web.secret "
+                "из config.json. Задайте ключ в окружении."
+            )
             return current
         generated = secrets.token_urlsafe(32)
         if config is not None:
@@ -539,6 +552,10 @@ class WebServerController:
                 config.save()
             except OSError:
                 pass
+        logger.warning(
+            "Переменная CMDB_WEB_SECRET не задана: новый web.secret сохранён "
+            "в config.json. Задайте ключ в окружении."
+        )
         return generated
 
     def cert_dir(self) -> Path:

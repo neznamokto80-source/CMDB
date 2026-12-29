@@ -16,9 +16,12 @@ from __future__ import annotations
 
 import hmac
 import ipaddress
+import logging
 import secrets
 from dataclasses import dataclass
 from urllib.parse import urlparse
+
+logger = logging.getLogger(__name__)
 
 #: Значение ключа из примеров: с ним служба не запускается.
 PLACEHOLDER_SECRET = "change-me-please"
@@ -99,7 +102,14 @@ def load_settings(config=None, environ: dict | None = None) -> WebSettings:
             security = dict(config.section("security") or {})
         except Exception:  # noqa: BLE001 - конфиг без раздела web
             data = {}
-    secret = str(env.get("CMDB_WEB_SECRET") or data.get("secret") or "").strip()
+    from_env = str(env.get("CMDB_WEB_SECRET") or "").strip()
+    from_config = str(data.get("secret") or "").strip()
+    if not from_env and from_config:
+        logger.warning(
+            "Переменная CMDB_WEB_SECRET не задана: используется web.secret "
+            "из config.json. Задайте ключ в окружении."
+        )
+    secret = from_env or from_config
     if not secret:
         raise SecurityConfigError(
             "Не задан ключ подписи сеанса. Добавьте раздел \"web\" с ключом "
