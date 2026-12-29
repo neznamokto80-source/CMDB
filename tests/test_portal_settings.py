@@ -150,3 +150,53 @@ def test_settings_tab_portal_button_opens_itsm_settings(qapp, services, tmp_path
     win.close()
     win.deleteLater()
     qapp.processEvents()
+
+
+def test_portal_settings_defaults(qapp, tmp_path):
+    from ui.dialogs.portal_settings_dialog import PortalSettingsDialog
+    from utils.config import DEFAULTS, AppConfig
+    import copy
+
+    config = AppConfig(path=tmp_path / "config.json", data=copy.deepcopy(DEFAULTS))
+    dlg = PortalSettingsDialog(config)
+    assert dlg.enabled_box.isChecked() is True
+    assert dlg.host_edit.text() == "127.0.0.1"
+    assert dlg.port_spin.value() == 8000
+    assert dlg.session_spin.value() == 480
+    assert dlg.type_interaction_box.isChecked() is True
+    assert dlg.type_incident_box.isChecked() is True
+    assert dlg.type_change_box.isChecked() is True
+    assert dlg.attachments_dir_edit.text() == "data/attachments"
+    assert dlg.ticket_prefix_edit.text() == "HD-"
+    assert dlg.ticket_counter_spin.value() == 1
+
+
+def test_portal_settings_save_and_reload(qapp, tmp_path):
+    from ui.dialogs.portal_settings_dialog import PortalSettingsDialog
+    from utils.config import DEFAULTS, AppConfig, load_config
+    import copy
+
+    config = AppConfig(path=tmp_path / "config.json", data=copy.deepcopy(DEFAULTS))
+    dlg = PortalSettingsDialog(config)
+    dlg.enabled_box.setChecked(False)
+    dlg.host_edit.setText("0.0.0.0")
+    dlg.port_spin.setValue(9000)
+    dlg.session_spin.setValue(30)
+    dlg.type_incident_box.setChecked(False)
+    dlg.attachments_dir_edit.setText("data/files")
+    dlg.ticket_prefix_edit.setText("TK-")
+    dlg.ticket_counter_spin.setValue(42)
+    dlg.itsm_db_edit.setText("data/custom_itsm.db")
+    dlg._save()
+
+    reloaded = load_config(tmp_path / "config.json")
+    section = reloaded.section("portal")
+    assert section.get("enabled") is False
+    assert section.get("host") == "0.0.0.0"
+    assert section.get("port") == 9000
+    assert section.get("session_minutes") == 30
+    assert section.get("ticket_types") == ["interaction", "change"]
+    assert section.get("attachments_dir") == "data/files"
+    assert section.get("ticket_prefix") == "TK-"
+    assert section.get("ticket_counter") == 42
+    assert section.get("db") == "data/custom_itsm.db"
