@@ -47,10 +47,11 @@ from utils.demo import seed_demo  # noqa: E402
 from utils.export import export_csv, export_excel  # noqa: E402
 from utils.fields import FIELDS  # noqa: E402
 
-PASSWORD = "K9m#Q2v!Lp7@Xw4z"
-NEW_PASSWORD = "R7#nQ4@mL9!vX2pZ"
-RESET_KEYWORD = "resetword"
-SECRET = "stress-test-secret-key-0123456789"
+PASSWORD = "Stress-" + secrets.token_urlsafe(12) + "!aA1"
+NEW_PASSWORD = "Stress2-" + secrets.token_urlsafe(12) + "!aA1"
+RESET_KEYWORD = "rk" + secrets.token_hex(4)
+WRONG_PASSWORD = "Wrong-" + secrets.token_urlsafe(8) + "!aA1"
+SECRET = secrets.token_urlsafe(32)
 CSRF_RE = re.compile(r"name='csrf_token' value='([^']+)'")
 TAG = secrets.token_hex(3)
 
@@ -654,7 +655,7 @@ def web_failed_logins(report: Report, base_url: str, lock_users: list[str],
         try:
             def send():
                 return client.post("/login", data={
-                    "login": login, "password": "Wrong-Pass-2026!",
+                    "login": login, "password": WRONG_PASSWORD,
                 })
             logged_request(report, "web: неудачные входы",
                            f"bad login {login}", send, {401})
