@@ -105,3 +105,48 @@ def test_portal_settings_dialog_opens_and_saves(qapp, tmp_path):
     assert config.section("portal").get("enabled") is False
     # reload
     assert config.section("portal").get("enabled") is False
+
+
+def test_settings_tab_portal_button_opens_itsm_settings(qapp, services, tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        "ui.main_window.QSettings",
+        lambda *a, **k: type(
+            "S", (), {"value": lambda self, key, default=None: default,
+                      "setValue": lambda self, key, value: None}
+        )(),
+    )
+    from ui.main_window import MainWindow
+    from utils.config import DEFAULTS, AppConfig
+    from ui.dialogs.portal_settings_dialog import PortalSettingsDialog
+    import copy
+
+    config = AppConfig(path=tmp_path / "config.json", data=copy.deepcopy(DEFAULTS))
+    config.set("database", "path", str(services.database.path))
+    win = MainWindow(services, config)
+    qapp.processEvents()
+    tab = win.settings_tab
+
+    opened = {}
+
+    def fake_exec(self):
+        opened["dlg"] = self
+        return 0
+
+    orig_exec = PortalSettingsDialog.exec_
+    PortalSettingsDialog.exec_ = fake_exec
+    try:
+        tab.portal_settings_btn.click()
+        qapp.processEvents()
+    finally:
+        PortalSettingsDialog.exec_ = orig_exec
+
+    assert "dlg" in opened, "Диалог настроек портала не открылся"
+    dlg = opened["dlg"]
+    assert dlg.windowTitle() == "Настройки портала заявителя"
+    assert hasattr(dlg, "enabled_box")
+    assert hasattr(dlg, "itsm_db_edit")
+    assert dlg.itsm_db_edit is not None
+
+    win.close()
+    win.deleteLater()
+    qapp.processEvents()
