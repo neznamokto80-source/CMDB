@@ -17,9 +17,8 @@
   * при блокировке все сеансы учётной записи отзываются;
   * администратор не может заблокировать сам себя.
 
-Учётная запись может быть без пароля: у неё пустой хеш. Первый вход — логин
-`admin` с пустым паролем. Это знак «пароль ещё не задан», а не открытая
-дверь: вход пустым паролем проверяется так же строго, а сменить пароль
+Вход пустым паролем запрещён. Первая учётная запись `admin` создаётся
+только с паролем из переменной окружения `CMDB_ADMIN_PASSWORD`; сменить его
 обязательно при первом входе.
 """
 from __future__ import annotations
@@ -60,9 +59,9 @@ ITERATIONS = 600_000
 LEGACY_ITERATIONS = 120_000
 #: Алгоритм хеша: пишется в запись, чтобы смена была понятной.
 ALGORITHM = "pbkdf2_sha256"
-#: Первая учётная запись: логин `admin` без пароля.
+#: Первая учётная запись: логин `admin`, пароль только из окружения.
 DEFAULT_ADMIN_LOGIN = "admin"
-DEFAULT_ADMIN_PASSWORD = ""
+ADMIN_PASSWORD_ENV = "CMDB_ADMIN_PASSWORD"
 #: Минимальная длина пароля — из политики.
 MIN_PASSWORD_LENGTH = password_policy.MIN_LENGTH
 #: Сколько неудач подряд ведут к блокировке.
@@ -93,11 +92,12 @@ def check_password(password: str, salt: str, expected: str,
                    iterations: int = ITERATIONS) -> bool:
     """Сверяет пароль с сохранённым хешем (постоянное время сравнения).
 
-    Пустой хеш значит «пароль не задан»: такая учётная запись пускает
-    только с пустым паролем.
+    Пустой хеш значит «пароль не задан»: вход с таким хешем запрещён.
     """
     if not str(expected or ""):
-        return not str(password or "")
+        return False
+    if not str(password or ""):
+        return False
     try:
         actual, _salt = hash_password(password, salt, iterations)
     except ValidationError:
@@ -171,16 +171,27 @@ class AuthService:
         return password_policy.errors(str(password or ""), login)
 
     def ensure_bootstrap(self) -> bool:
-        """Создаёт первого администратора, если учётных записей нет."""
+        """Создаёт первого администратора, если учётных записей нет.
+
+        Пароль берётся только из переменной окружения `CMDB_ADMIN_PASSWORD`.
+        Без неё учётная запись не создаётся: админ без пароля запрещён.
+        """
         if self.has_users():
             return False
         login = os.environ.get("CMDB_ADMIN_LOGIN", DEFAULT_ADMIN_LOGIN)
-        password = os.environ.get("CMDB_ADMIN_PASSWORD", DEFAULT_ADMIN_PASSWORD)
+        password = str(os.environ.get(ADMIN_PASSWORD_ENV) or "")
+        if not password.strip():
+            logger.error(
+                "Первая учётная запись не создана: задайте пароль в переменной "
+                "окружения %s и перезапустите программу.",
+                ADMIN_PASSWORD_ENV,
+            )
+            return False
         self.add(login, password, "admin", full_name="Администратор",
-                 actor="system")
+                 actor="system", must_change_password=True)
         logger.warning(
-            "Создана первая учётная запись «%s». Смените пароль в разделе "
-            "«Пользователи и роли».",
+            "Создана первая учётная запись «%s». Смените пароль при первом "
+            "входе.",
             login,
         )
         return True
@@ -564,12 +575,15 @@ class AuthService:
         actor: str = "",
         allow_admin_reset: bool = True,
         reset_keyword: str = "",
+        must_change_password: bool = False,
     ) -> int:
         """Создаёт учётную запись."""
         text = normalize_login(login)
         if role not in ROLES:
             raise ValidationError("role", "Неизвестная роль")
         text_password = str(password or "")
+        if not text_password:
+            raise ValidationError("password", "Пароль не может быть пустым")
         if self.policy_required(adding=True):
             password_policy.validate(text_password, text)
         keyword_hash, keyword_salt = "", ""
@@ -582,11 +596,8 @@ class AuthService:
             keyword_hash, keyword_salt = hash_password(
                 keyword_text, iterations=self.iterations
             )
-        # Пустой пароль при одном администраторе допустим.
-        digest, salt, iterations = ("", "", 0)
-        if text_password:
-            digest, salt = hash_password(text_password, iterations=self.iterations)
-            iterations = self.iterations
+        digest, salt = hash_password(text_password, iterations=self.iterations)
+        iterations = self.iterations
         moment = now_utc()
         with self.db.transaction() as conn:
             exists = conn.execute(
@@ -609,7 +620,7 @@ class AuthService:
                     digest,
                     salt,
                     moment,
-                    0 if text_password else 1,
+                    1 if must_change_password else 0,
                     moment,
                     ALGORITHM,
                     iterations,
@@ -849,7 +860,7 @@ class AuthService:
         """Меняет пароль без проверки старого (действие администратора).
 
         Политика проверяется, когда пользователей больше одного. У одного
-        администратора пароль может быть простым или пустым.
+        администратора пароль может быть простым, но не пустым.
         force_change=True требует смены пароля при входе.
         """
         text = str(password or "")
@@ -857,18 +868,15 @@ class AuthService:
         if row is None:
             raise NotFoundError("Учётная запись не найдена")
         login = str(row["login"])
+        if not text:
+            raise ValidationError("password", "Пароль не может быть пустым")
         single = not self.policy_required(user_id=int(user_id))
-        if not text and not single:
-            raise ValidationError("password", "Укажите новый пароль")
         if not single:
             password_policy.validate(text, login)
             self._check_reuse(login, text)
         moment = now_utc()
-        if text:
-            digest, salt = hash_password(text, iterations=self.iterations)
-            iterations = self.iterations
-        else:
-            digest, salt, iterations = "", "", 0
+        digest, salt = hash_password(text, iterations=self.iterations)
+        iterations = self.iterations
         self.db.execute(
             "UPDATE app_users SET password_hash = ?, password_salt = ?,"
             " password_algo = ?, password_iterations = ?,"
@@ -879,8 +887,7 @@ class AuthService:
                 1 if force_change else 0, int(user_id),
             ),
         )
-        if text:
-            self.history.add(login, digest, salt, ALGORITHM, iterations)
+        self.history.add(login, digest, salt, ALGORITHM, iterations)
         self.revoke_sessions(login)
         self.events.add(EVENT_PASSWORD_CHANGED, actor=str(actor or "system"),
                         target=login, details="смена пароля администратором")
@@ -1011,16 +1018,14 @@ class AuthService:
                 "reset_keyword", "Неверный логин или ключевое слово"
             )
         text_password = str(new_password or "")
+        if not text_password:
+            raise ValidationError("password", "Пароль не может быть пустым")
         single = not self.policy_required(user_id=int(row["id"]))
         if not single:
             password_policy.validate(text_password, text_login)
-            if text_password:
-                self._check_reuse(text_login, text_password)
-        elif not text_password:
-            digest, salt, iterations = "", "", 0
-        if text_password:
-            digest, salt = hash_password(text_password, iterations=self.iterations)
-            iterations = self.iterations
+            self._check_reuse(text_login, text_password)
+        digest, salt = hash_password(text_password, iterations=self.iterations)
+        iterations = self.iterations
         moment = now_utc()
         self.db.execute(
             "UPDATE app_users SET password_hash = ?, password_salt = ?,"
@@ -1030,8 +1035,7 @@ class AuthService:
             (digest, salt, ALGORITHM, iterations, moment,
              int(row["id"])),
         )
-        if text_password:
-            self.history.add(text_login, digest, salt, ALGORITHM, iterations)
+        self.history.add(text_login, digest, salt, ALGORITHM, iterations)
         self.revoke_sessions(text_login)
         self.events.add(
             EVENT_PASSWORD_RESET, actor=text_login, target=text_login,
@@ -1084,6 +1088,8 @@ class AuthService:
                             target=str(login), details="неверный старый пароль")
             raise ValidationError("old_password", "Старый пароль неверен")
         text = str(new_password)
+        if not text:
+            raise ValidationError("password", "Пароль не может быть пустым")
         single = not self.policy_required(user_id=int(row["id"]))
         if not single:
             password_policy.validate(text, str(row["login"]))
@@ -1104,11 +1110,8 @@ class AuthService:
                     "password",
                     "Пароль меняли меньше суток назад. Повторите позже.",
                 )
-        if text:
-            digest, salt = hash_password(text, iterations=self.iterations)
-            iterations = self.iterations
-        else:
-            digest, salt, iterations = "", "", 0
+        digest, salt = hash_password(text, iterations=self.iterations)
+        iterations = self.iterations
         self.db.execute(
             "UPDATE app_users SET password_hash = ?, password_salt = ?,"
             " password_algo = ?, password_iterations = ?,"
@@ -1116,9 +1119,8 @@ class AuthService:
             " failed_count = 0, locked_until = NULL WHERE id = ?",
             (digest, salt, ALGORITHM, iterations, now_utc(), int(row["id"])),
         )
-        if text:
-            self.history.add(str(row["login"]), digest, salt, ALGORITHM,
-                             iterations)
+        self.history.add(str(row["login"]), digest, salt, ALGORITHM,
+                         iterations)
         self.events.add(EVENT_PASSWORD_CHANGED, actor=str(row["login"]),
                         target=str(row["login"]), details="свой пароль")
         self.revoke_sessions(str(row["login"]), except_id)
@@ -1310,10 +1312,10 @@ class AuthService:
 
 
 __all__ = [
+    "ADMIN_PASSWORD_ENV",
     "ALGORITHM",
     "AuthService",
     "DEFAULT_ADMIN_LOGIN",
-    "DEFAULT_ADMIN_PASSWORD",
     "FAILURE_DELAY_RANGE",
     "ITERATIONS",
     "LEGACY_ITERATIONS",

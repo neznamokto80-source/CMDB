@@ -6,6 +6,7 @@
 """
 from __future__ import annotations
 
+import secrets
 from datetime import date, timedelta
 
 import pytest
@@ -13,7 +14,7 @@ import pytest
 from db.connection import Database, ensure_database
 from db.migrations import SCHEMA_VERSION
 from services import AppServices
-from services.auth_service import DEFAULT_ADMIN_LOGIN, DEFAULT_ADMIN_PASSWORD
+from services.auth_service import DEFAULT_ADMIN_LOGIN
 from utils.errors import ConflictError, StaleVersionError
 
 
@@ -115,24 +116,34 @@ def test_movement_report_shows_history(services):
 # --------------------------------------------------------------------- #
 #  2. Вход по логину и паролю
 # --------------------------------------------------------------------- #
-def test_auth_bootstrap_and_login(services):
-    """Первая учётная запись создаётся, пароль проверяется."""
+def test_auth_bootstrap_and_login(services, monkeypatch):
+    """Первая учётная запись создаётся по паролю из окружения."""
     auth = services.auth
+    password = "Adm-" + secrets.token_urlsafe(18)
+    monkeypatch.delenv("CMDB_ADMIN_PASSWORD", raising=False)
+    assert auth.ensure_bootstrap() is False
+    assert auth.has_users() is False
+
+    monkeypatch.setenv("CMDB_ADMIN_PASSWORD", password)
     assert auth.ensure_bootstrap() is True
     assert auth.ensure_bootstrap() is False
 
-    user = auth.authenticate(DEFAULT_ADMIN_LOGIN, DEFAULT_ADMIN_PASSWORD)
+    user = auth.authenticate(DEFAULT_ADMIN_LOGIN, password)
     assert user is not None
     assert user["role"] == "admin"
+    assert auth.password_state(user)["must_change_password"] is True
+    assert auth.authenticate(DEFAULT_ADMIN_LOGIN, "") is None
     assert auth.authenticate(DEFAULT_ADMIN_LOGIN, "wrong-password") is None
-    assert auth.authenticate("no-such-user", DEFAULT_ADMIN_PASSWORD) is None
+    assert auth.authenticate("no-such-user", password) is None
 
 
-def test_auth_role_change_and_last_admin(services):
+def test_auth_role_change_and_last_admin(services, monkeypatch):
     """Роль меняется в базе; последнего администратора не отключить."""
     auth = services.auth
+    monkeypatch.setenv("CMDB_ADMIN_PASSWORD", "Adm-" + secrets.token_urlsafe(18))
     auth.ensure_bootstrap()
-    editor_id = auth.add("ivanov", "Editor-Pass-2026!", "editor")
+    editor_id = auth.add("ivanov", "Ed-" + secrets.token_hex(8) + "!aA1",
+                         "editor")
 
     auth.set_role(editor_id, "viewer")
     assert auth.get(editor_id)["role"] == "viewer"

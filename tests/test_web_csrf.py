@@ -5,6 +5,9 @@
 """
 from __future__ import annotations
 
+import os
+import secrets
+
 import pytest
 
 pytest.importorskip("fastapi")
@@ -15,8 +18,8 @@ from fastapi.testclient import TestClient  # noqa: E402
 from web.main import create_app  # noqa: E402
 from web.security import WebSettings  # noqa: E402
 
-SECRET = "test-secret-key-0123456789"
-PASSWORD = "Chief-Pass-2026!"
+SECRET = secrets.token_urlsafe(32)
+PASSWORD = "Adm-" + secrets.token_hex(8) + "!aA1"
 
 
 @pytest.fixture()
@@ -38,8 +41,11 @@ def _token(client: TestClient) -> str:
 
 
 def _login(client: TestClient) -> None:
-    assert client.post("/login", data={"login": "admin", "password": ""}
-                       ).status_code == 303
+    assert client.post(
+        "/login",
+        data={"login": "admin",
+              "password": os.environ["CMDB_ADMIN_PASSWORD"]},
+    ).status_code == 303
     assert client.post("/password", data={
         "new_password": PASSWORD, "repeat_password": PASSWORD,
         "csrf_token": _token(client),
@@ -80,9 +86,10 @@ def test_form_with_foreign_origin_is_rejected(client):
 
 def test_form_with_own_origin_and_token_is_accepted(client):
     _login(client)
+    newbie_password = "Fresh-" + secrets.token_hex(8) + "!aA1"
     response = client.post(
         "/accounts",
-        data={"login": "newbie", "password": "Fresh-Pass-2026!",
+        data={"login": "newbie", "password": newbie_password,
               "role": "viewer", "csrf_token": _token(client)},
         headers={"Origin": "http://testserver"},
     )
@@ -99,7 +106,9 @@ def test_forms_on_page_carry_token(client):
 def test_login_with_foreign_origin_is_rejected(client):
     """Источник проверяется и у входа: чужой сайт не подставит форму."""
     response = client.post(
-        "/login", data={"login": "admin", "password": ""},
+        "/login",
+        data={"login": "admin",
+              "password": os.environ["CMDB_ADMIN_PASSWORD"]},
         headers={"Origin": "http://evil.example"},
     )
     assert response.status_code == 403
@@ -107,6 +116,9 @@ def test_login_with_foreign_origin_is_rejected(client):
 
 def test_login_and_logout_need_no_token(client):
     """Вход и выход — без номера формы: сеанса ещё нет или он закрывается."""
-    assert client.post("/login", data={"login": "admin", "password": ""}
-                       ).status_code == 303
+    assert client.post(
+        "/login",
+        data={"login": "admin",
+              "password": os.environ["CMDB_ADMIN_PASSWORD"]},
+    ).status_code == 303
     assert client.post("/logout").status_code == 303

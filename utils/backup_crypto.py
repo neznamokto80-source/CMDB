@@ -13,11 +13,14 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import logging
 import os
 import secrets
 from pathlib import Path
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+logger = logging.getLogger(__name__)
 
 #: Метка формата: отличает наш файл от обычного zip.
 MAGIC = b"CMDBBAK1"
@@ -69,11 +72,21 @@ def load_key(path: Path | None = None, environ: dict | None = None) -> bytes:
     except OSError:
         saved = ""
     if saved:
+        logger.warning(
+            "Переменная CMDB_BACKUP_KEY не задана: ключ копий прочитан из "
+            "файла %s. Задайте ключ в окружении.",
+            target,
+        )
         return _decode_key(saved)
     key = secrets.token_bytes(KEY_BYTES)
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(base64.b64encode(key).decode("ascii") + "\n",
                       encoding="utf-8")
+    logger.warning(
+        "Переменная CMDB_BACKUP_KEY не задана: создан новый ключ копий "
+        "в файле %s.",
+        target,
+    )
     try:
         os.chmod(target, 0o600)
     except OSError:  # pragma: no cover - Windows: права задаёт папка

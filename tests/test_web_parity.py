@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import io
+import os
+import secrets
 
 import pytest
 
@@ -14,7 +16,7 @@ from services import AppServices  # noqa: E402
 from utils.importer import template_headers  # noqa: E402
 from web.main import create_app  # noqa: E402
 
-ADMIN_PASSWORD = "Chief-Pass-2026!"
+ADMIN_PASSWORD = "Adm-" + secrets.token_hex(8) + "!aA1"
 
 
 class CsrfClient(TestClient):
@@ -55,7 +57,11 @@ def services(app):
 
 
 def _admin(client):
-    response = client.post("/login", data={"login": "admin", "password": ""})
+    response = client.post(
+        "/login",
+        data={"login": "admin",
+              "password": os.environ["CMDB_ADMIN_PASSWORD"]},
+    )
     assert response.status_code == 303
     if "/password" in response.headers.get("location", ""):
         response = client.post(

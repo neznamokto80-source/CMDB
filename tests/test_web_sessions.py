@@ -6,6 +6,8 @@
 """
 from __future__ import annotations
 
+import os
+import secrets
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -24,8 +26,8 @@ from web.security import (  # noqa: E402
     load_settings,
 )
 
-SECRET = "test-secret-key-0123456789"
-PASSWORD = "Chief-Pass-2026!"
+SECRET = secrets.token_urlsafe(32)
+PASSWORD = "Adm-" + secrets.token_hex(8) + "!aA1"
 
 
 def _settings(**kwargs) -> WebSettings:
@@ -40,7 +42,9 @@ def _client(tmp_path) -> TestClient:
                       follow_redirects=False)
 
 
-def _login(client: TestClient, password: str = "") -> None:
+def _login(client: TestClient, password: str | None = None) -> None:
+    if password is None:
+        password = os.environ["CMDB_ADMIN_PASSWORD"]
     response = client.post("/login", data={"login": "admin", "password": password})
     assert response.status_code == 303
 
