@@ -20,7 +20,7 @@ def register(application, config) -> None:
     )
 
     from web.main import (
-        _page, _denied, _login_or_none, _login_redirect,
+        _page, _denied, _login_or_none, _login_redirect, _short_time,
         services_for, access, esc,
     )
     from web.ui import (card, Table, render_table, error_block)
@@ -279,7 +279,7 @@ def register(application, config) -> None:
                 esc(PRIORITY_LABELS.get(str(item.get("priority")), item.get("priority"))),
                 esc(item.get("assignment_group_name") or ""),
                 esc(item.get("assignee_login") or ""),
-                esc(item.get("sla_due_at") or ""),
+                esc(_short_time(item.get("sla_due_at"))),
                 esc(overdue_mark),
             ])
         filters = (
@@ -414,7 +414,7 @@ def register(application, config) -> None:
         ]
         acts = itsm.list_activities(number)
         act_html = "".join(
-            f"<p><b>{esc(item['created_at'])}</b> — {esc(item['author_login'])} "
+            f"<p><b>{esc(_short_time(item['created_at']))}</b> — {esc(item['author_login'])} "
             f"({esc(ACTIVITY_LABELS.get(str(item['activity_type']), str(item['activity_type']))) })"
             f"{'' if not int(item.get('is_public') or 0) else ' [публично]'}<br>"
             f"{esc(item.get('message') or '')}</p>"
@@ -471,7 +471,7 @@ def register(application, config) -> None:
             f"<p>Группа: {esc(ticket.get('assignment_group_name') or '—')} · "
             f"Исполнитель: {esc(ticket.get('assignee_login') or '—')} · "
             f"Заявитель: {esc(ticket.get('requester_fio') or ticket.get('requester_login') or '—')}</p>"
-            f"<p>SLA до: {esc(ticket.get('sla_due_at') or '—')}"
+            f"<p>SLA до: {esc(_short_time(ticket.get('sla_due_at')) or '—')}"
             + (" · <b>просрочен</b>" if itsm.is_overdue(ticket) else "")
             + ("<br><b>Заявка заморожена, SLA на паузе.</b>"
                if str(ticket["status"]) == "waiting" else "")
@@ -1221,7 +1221,7 @@ def register(application, config) -> None:
              f"<a href='/portal/tickets/{esc(t['ticket_number'])}'>"
              f"{esc(t.get('title'))}</a>",
              esc(STATUS_LABELS.get(str(t.get("status")), t.get("status"))),
-             esc(t.get("sla_due_at") or "")]
+             esc(_short_time(t.get("sla_due_at")))]
             for t in tickets
         ]
         body = (
@@ -1245,7 +1245,7 @@ def register(application, config) -> None:
         if ticket is None:
             return HTMLResponse("Заявка не найдена", status_code=404)
         acts = "".join(
-            f"<p><b>{esc(item['created_at'])}</b> — "
+            f"<p><b>{esc(_short_time(item['created_at']))}</b> — "
             f"{'Вы' if item['author_login'] == account['login'] else esc(item['author_login'])}"
             f"<br>{esc(item.get('message') or '')}</p>"
             for item in ticket.get("activities") or []
