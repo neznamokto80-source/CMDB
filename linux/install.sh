@@ -76,6 +76,9 @@ if [ "$MODE" = "system" ]; then
     REQUIRED_PACKAGES="python3 python3-pyqt5 python3-cryptography python3-openpyxl python3-segno python3-fastapi python3-uvicorn libgl1 libxcb-xinerama0 libxkbcommon-x11-0 libegl1 fonts-dejavu-core"
     OPTIONAL_PACKAGES="python3-pip"
 
+    echo "Обновляю список пакетов..."
+    sudo apt-get update || true
+
     echo "Проверяю наличие пакетов в репозитории..."
     MISSING=""
     for pkg in $REQUIRED_PACKAGES; do
@@ -92,7 +95,6 @@ if [ "$MODE" = "system" ]; then
     fi
 
     echo "Устанавливаю системные пакеты..."
-    sudo apt-get update || true
     sudo apt-get install -y $REQUIRED_PACKAGES
 
     for pkg in $OPTIONAL_PACKAGES; do
@@ -121,7 +123,7 @@ if [ "$MODE" = "system" ]; then
     fi
 
     echo "=== Установка завершена (системные пакеты) ==="
-    echo "Запуск: $ROOT/linux/run.sh"
+    echo "Запуск: $ROOT/linux/cmdb-launch.sh"
     exit 0
 fi
 

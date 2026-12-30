@@ -15,7 +15,8 @@ bash linux/install.sh --system
 На Astra Linux 1.8.6 режим включается автоматически. Ставятся пакеты
 `python3-pyqt5`, `python3-cryptography`, `python3-openpyxl`,
 `python3-segno`, `python3-fastapi`, `python3-uvicorn` и библиотеки
-PyQt5 (`libgl1`, `libxcb-xinerama0` и другие).
+PyQt5 (`libgl1`, `libxcb-xinerama0` и другие). В этом режиме `.venv`
+не создаётся, поэтому запускайте `linux/cmdb-launch.sh`.
 
 ## Способ 2. Обычный Linux с интернетом
 
@@ -30,13 +31,22 @@ venv, pip и библиотеки для PyQt5, создаёт `.venv` в кор
 
 ## Запуск
 
+После системной установки (`--system`) или из меню приложений:
+
+```bash
+bash linux/cmdb-launch.sh
+```
+
+Скрипт сам выбирает `.venv` или системный Python 3 с PyQt5.
+
+После обычной установки с `.venv` можно запускать и его:
+
 ```bash
 bash linux/run.sh
 ```
 
 Или выберите «CMDB» в меню приложений. Ярлык использует
-`linux/cmdb-launch.sh`, который сам выбирает `.venv` или системный
-Python 3.
+`linux/cmdb-launch.sh`.
 
 ## Что работает
 
