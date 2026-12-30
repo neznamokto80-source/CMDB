@@ -107,7 +107,10 @@ class AppServices:
         # Граф связей КЕ, иерархия подразделений и ITSM-контур.
         self.ci_relationships = CIRelationshipService(database, self.user)
         self.organization = OrganizationService(database, self.user)
-        self.itsm = ITSMService(self.itsm_database, self.user, core_database=database)
+        self.itsm = ITSMService(
+            self.itsm_database, self.user, core_database=database,
+            role=str(role) if role else str(self.role),
+        )
         self.search = SearchService(database)
         self.audit = AuditRepository(database)
         # Последние условия фильтра: раздел + логин, общие для программы и веба.

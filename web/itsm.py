@@ -24,7 +24,7 @@ def register(application, config) -> None:
         services_for, access, esc,
     )
     from web.ui import (card, Table, render_table, error_block)
-    from utils.errors import CmdbError
+    from utils.errors import AccessDeniedError, CmdbError
     from utils.validators import EQUIPMENT_LABELS
     from services.attachment_service import MAX_FILE_BYTES
     from fastapi.responses import JSONResponse
@@ -47,6 +47,8 @@ def register(application, config) -> None:
             status = 404
         elif exc.__class__.__name__ == "ConflictError":
             status = 409
+        elif exc.__class__.__name__ == "AccessDeniedError":
+            status = 403
         return JSONResponse({"detail": str(exc)}, status_code=status)
 
     def _portal_ready(request: Request):
@@ -135,6 +137,28 @@ def register(application, config) -> None:
             ticket = services_for(request, account).itsm.change_status(
                 number, str(data.get("status") or ""),
                 message=str(data.get("message") or ""),
+            )
+        except CmdbError as exc:
+            return _api_error(exc)
+        return JSONResponse(ticket)
+
+    @application.post("/api/tickets/{number}/edit")
+    async def api_ticket_edit(request: Request, number: str):
+        account = _login_or_none(request)
+        if account is None:
+            return JSONResponse({"detail": "Вход не выполнен"}, status_code=401)
+        if not access.can_write(account):
+            return JSONResponse({"detail": "Нет прав"}, status_code=403)
+        data = await _payload(request)
+        changes = {
+            key: data[key]
+            for key in ("title", "description", "priority")
+            if key in data
+        }
+        try:
+            ticket = services_for(request, account).itsm.update_ticket(
+                number, changes, user=str(account["login"]),
+                role=access.role_of(account),
             )
         except CmdbError as exc:
             return _api_error(exc)
@@ -442,8 +466,32 @@ def register(application, config) -> None:
                if can_write else "")
             + f"<p>Цепочка: {crumbs}</p>",
         )
+        edit_card = ""
+        if can_write:
+            prio_options = "".join(
+                f"<option value='{esc(code)}'"
+                f"{' selected' if code == ticket.get('priority') else ''}>"
+                f"{esc(label)}</option>"
+                for code, label in PRIORITY_LABELS.items()
+            )
+            edit_card = card(
+                "Редактировать заявку",
+                f"<form method='post' action='/tickets/{esc(number)}/edit'"
+                " class='grid'>"
+                "<div style='grid-column:1/-1'><label>Тема</label>"
+                f"<input name='title' value='{esc(ticket.get('title') or '')}'"
+                " required></div>"
+                "<div style='grid-column:1/-1'><label>Описание</label>"
+                f"<textarea name='description' rows='3'>"
+                f"{esc(ticket.get('description') or '')}</textarea></div>"
+                f"<div><label>Приоритет</label><select name='priority'>"
+                f"{prio_options}</select></div>"
+                "<div class='actions'><button class='btn btn-primary'>"
+                "Сохранить</button></div></form>",
+            )
         body = (
             detail
+            + edit_card
             + card("Связанные КЕ", render_table(Table(
                 ["Тип", "Инв. №", "Название", ""], dev_rows,
                 empty="КЕ не связаны.",
@@ -464,6 +512,31 @@ def register(application, config) -> None:
                    "<button class='btn btn-secondary'>Приложить</button></form>")
         )
         return _page(request, account, f"Тикет {number}", body, "/tickets")
+
+    @application.post("/tickets/{number}/edit")
+    async def ticket_edit_save(request: Request, number: str):
+        account = _login_or_none(request)
+        if account is None:
+            return _login_redirect()
+        if not access.can_write(account):
+            return _denied(account)
+        form = await request.form()
+        try:
+            services_for(request, account).itsm.update_ticket(
+                number,
+                {
+                    "title": str(form.get("title") or ""),
+                    "description": str(form.get("description") or ""),
+                    "priority": str(form.get("priority") or ""),
+                },
+                user=str(account["login"]),
+                role=access.role_of(account),
+            )
+        except CmdbError as exc:
+            return RedirectResponse(
+                f"/tickets/{number}?error=" + quote(str(exc)), status_code=303
+            )
+        return RedirectResponse(f"/tickets/{number}", status_code=303)
 
     @application.post("/tickets/{number}/status")
     async def ticket_status_save(request: Request, number: str):
@@ -1117,7 +1190,7 @@ def register(application, config) -> None:
         return _page(request, account, "Мои заявки", body, "/portal/tickets")
 
     @application.get("/portal/tickets/{number}", response_class=HTMLResponse)
-    def portal_ticket_page(request: Request, number: str):
+    def portal_ticket_page(request: Request, number: str, error: str = ""):
         account = _login_or_none(request)
         if account is None:
             return _login_redirect()
@@ -1148,8 +1221,32 @@ def register(application, config) -> None:
                 "<input name='message' placeholder='Что не так'>"
                 "<button class='btn btn-danger'>Вернуть в работу</button></form>"
             )
+        edit_form = ""
+        if status == "new":
+            prio_options = "".join(
+                f"<option value='{esc(code)}'"
+                f"{' selected' if code == ticket.get('priority') else ''}>"
+                f"{esc(label)}</option>"
+                for code, label in PRIORITY_LABELS.items()
+            )
+            edit_form = card(
+                "Изменить заявку",
+                f"<form method='post' action='/portal/tickets/{esc(number)}/edit'"
+                " class='grid'>"
+                "<div style='grid-column:1/-1'><label>Тема</label>"
+                f"<input name='title' value='{esc(ticket.get('title') or '')}'"
+                " required></div>"
+                "<div style='grid-column:1/-1'><label>Описание</label>"
+                f"<textarea name='description' rows='3' required>"
+                f"{esc(ticket.get('description') or '')}</textarea></div>"
+                f"<div><label>Приоритет</label><select name='priority'>"
+                f"{prio_options}</select></div>"
+                "<div class='actions'><button class='btn btn-primary'>"
+                "Сохранить</button></div></form>",
+            )
         body = (
-            card(
+            error_block(error)
+            + card(
                 f"{ticket['ticket_number']} — {ticket.get('title') or ''}",
                 f"<p>Статус: <b>{esc(STATUS_LABELS.get(status, status))}</b></p>"
                 f"<p>{esc(ticket.get('description') or '')}</p>"
@@ -1157,6 +1254,7 @@ def register(application, config) -> None:
                    if ticket.get("resolution_summary") else "")
                 + (f"<p class='actions'>{decision}</p>" if decision else ""),
             )
+            + edit_form
             + card("Переписка", acts
                    + f"<form method='post' action='/portal/tickets/{esc(number)}/comment'>"
                    "<textarea name='message' rows='2' style='width:100%'></textarea>"
@@ -1168,6 +1266,30 @@ def register(application, config) -> None:
                    "<button class='btn btn-secondary'>Приложить</button></form>")
         )
         return _page(request, account, f"Заявка {number}", body, "/portal/tickets")
+
+    @application.post("/portal/tickets/{number}/edit")
+    async def portal_edit(request: Request, number: str):
+        account = _login_or_none(request)
+        if account is None:
+            return _login_redirect()
+        form = await request.form()
+        try:
+            services_for(request, account).itsm.portal_update_ticket(
+                number, str(account["login"]),
+                {
+                    "title": str(form.get("title") or ""),
+                    "description": str(form.get("description") or ""),
+                    "priority": str(form.get("priority") or ""),
+                },
+            )
+        except AccessDeniedError as exc:
+            return HTMLResponse(esc(str(exc)), status_code=403)
+        except CmdbError as exc:
+            return RedirectResponse(
+                f"/portal/tickets/{number}?error=" + quote(str(exc)),
+                status_code=303,
+            )
+        return RedirectResponse(f"/portal/tickets/{number}", status_code=303)
 
     @application.post("/portal/tickets/{number}/comment")
     async def portal_comment(request: Request, number: str):
@@ -1311,6 +1433,25 @@ def register(application, config) -> None:
         except CmdbError as exc:
             return _api_error(exc)
         return JSONResponse({"activity_id": ident}, status_code=201)
+
+    @application.post("/api/portal/tickets/{number}/edit")
+    async def api_portal_edit(request: Request, number: str):
+        account, error = _portal_ready(request)
+        if error is not None:
+            return error
+        data = await _payload(request)
+        changes = {
+            key: data[key]
+            for key in ("title", "description", "priority")
+            if key in data
+        }
+        try:
+            ticket = services_for(request, account).itsm.portal_update_ticket(
+                number, str(account["login"]), changes
+            )
+        except CmdbError as exc:
+            return _api_error(exc)
+        return JSONResponse(ticket)
 
     @application.post("/api/portal/tickets/{number}/confirm")
     async def api_portal_confirm(request: Request, number: str):

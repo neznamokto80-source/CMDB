@@ -17,7 +17,9 @@ from pathlib import Path
 
 from db.connection import Database
 from repositories.audit import AuditRepository
-from utils.errors import ConflictError, NotFoundError, ValidationError
+from utils.errors import (
+    AccessDeniedError, ConflictError, NotFoundError, ValidationError,
+)
 from utils.timeutil import ISO_FORMAT, next_after, now_utc
 
 logger = logging.getLogger(__name__)
@@ -98,10 +100,11 @@ class ITSMService:
     """Рабочие группы, SLA, тикеты, эскалация и цепочка HD → INC → CHG."""
 
     def __init__(self, database: Database, user: str = "",
-                 core_database: Database | None = None):
+                 core_database: Database | None = None, role: str = ""):
         self.db = database
         self.core = core_database if core_database is not None else database
         self.user = user or "system"
+        self.role = str(role or "").strip().lower()
     def refresh_directories(self) -> None:
         """Обновляет копии справочников ядра в itsm.db."""
         try:
@@ -1028,21 +1031,64 @@ class ITSMService:
             if parent["ticket_type"] == "interaction":
                 self._sync_parents(conn, parent, author, moment, True)
 
+    def _resolve_role(self, login: str, role: str | None = None) -> str:
+        """Роль участника: явная или из учётной записи (запасной вариант — сервис)."""
+        text = str(role or "").strip().lower()
+        if text:
+            return text
+        account = self._app_user(None, login)
+        if account is not None:
+            stored = str(account.get("role") or "").strip().lower()
+            if stored:
+                return stored
+        return self.role
+
     def update_ticket(self, ticket_number: str, changes: dict,
-                      user: str | None = None) -> dict:
-        """Изменяет поля тикета: приоритет пересчитывает SLA."""
+                      user: str | None = None, role: str | None = None) -> dict:
+        """Изменяет поля тикета: приоритет пересчитывает SLA.
+
+        Заявитель меняет только свою заявку в статусе «Новый» и только
+        тему, описание и приоритет. Редактор и администратор меняют любую.
+        """
         author = str(user or self.user)
         allowed_fields = {
             "title", "description", "priority", "assignment_group_id",
             "assignee_app_user_id", "requester_user_id", "resolution_summary",
             "change_risk", "rollback_plan", "parent_ticket_id",
         }
+        requester_fields = {"title", "description", "priority"}
+        actual_role = self._resolve_role(author, role)
         with self.db.transaction() as conn:
             current = self._current_row(conn, ticket_number)
-            data: dict = {}
-            for key, value in (changes or {}).items():
-                if key in allowed_fields:
-                    data[key] = value
+            if actual_role in ("admin", "editor"):
+                data = {
+                    key: value
+                    for key, value in (changes or {}).items()
+                    if key in allowed_fields
+                }
+            elif actual_role == "requester":
+                requested = set((changes or {}).keys())
+                if requested - requester_fields:
+                    raise AccessDeniedError(
+                        "Заявитель может менять только тему, описание и приоритет"
+                    )
+                requester_id = self.requester_user_id_for(author)
+                if (str(current.get("ticket_type")) != "interaction"
+                        or requester_id is None
+                        or int(current.get("requester_user_id") or 0)
+                        != int(requester_id)):
+                    raise AccessDeniedError("Можно изменять только свою заявку")
+                if str(current.get("status")) != "new":
+                    raise ConflictError(
+                        "Заявитель может изменять заявку только в статусе «Новый»"
+                    )
+                data = {
+                    key: value
+                    for key, value in (changes or {}).items()
+                    if key in requester_fields
+                }
+            else:
+                raise AccessDeniedError("Недостаточно прав для изменения заявки")
             if data.get("priority") and data["priority"] != current["priority"]:
                 if data["priority"] not in PRIORITY_LABELS:
                     raise ValidationError("priority", "Неизвестный приоритет")
@@ -1778,6 +1824,39 @@ class ITSMService:
                 conn, int(ticket["ticket_id"]), "comment", author, text,
                 now_utc(), 1,
             )
+
+    def portal_update_ticket(self, ticket_number: str, login: str,
+                             changes: dict) -> dict:
+        """Заявитель правит свою заявку, пока она в статусе «Новый»."""
+        user_id = self.requester_user_id_for(login)
+        if user_id is None:
+            raise AccessDeniedError("Можно изменять только свою заявку")
+        fields = {"title", "description", "priority"}
+        filtered = {
+            key: value for key, value in (changes or {}).items()
+            if key in fields
+        }
+        text = str(ticket_number or "").strip().upper()
+        with self.db.transaction() as conn:
+            row = conn.execute(
+                "SELECT * FROM tickets_data WHERE ticket_number = ?"
+                " AND valid_to IS NULL",
+                (text,),
+            ).fetchone()
+            if row is None:
+                raise NotFoundError("Заявка не найдена")
+            ticket = dict(row)
+            if (str(ticket.get("ticket_type")) != "interaction"
+                    or int(ticket.get("requester_user_id") or 0)
+                    != int(user_id)):
+                raise AccessDeniedError("Можно изменять только свою заявку")
+            if str(ticket.get("status")) != "new":
+                raise ConflictError(
+                    "Заявитель может изменять заявку только в статусе «Новый»"
+                )
+        return self.update_ticket(
+            text, filtered, user=str(login), role="requester"
+        )
 
     def portal_confirm(self, ticket_number: str, login: str) -> dict:
         """Заявитель подтверждает решение: HD → Закрыт."""
