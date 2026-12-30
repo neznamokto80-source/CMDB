@@ -473,6 +473,8 @@ def register(application, config) -> None:
             f"Заявитель: {esc(ticket.get('requester_fio') or ticket.get('requester_login') or '—')}</p>"
             f"<p>SLA до: {esc(ticket.get('sla_due_at') or '—')}"
             + (" · <b>просрочен</b>" if itsm.is_overdue(ticket) else "")
+            + ("<br><b>Заявка заморожена, SLA на паузе.</b>"
+               if str(ticket["status"]) == "waiting" else "")
             + (f"<br>Риск: {esc(ticket.get('change_risk') or '—')} · "
                f"План отката: {esc(ticket.get('rollback_plan') or '—')}"
                if ticket["ticket_type"] == "change" else "")
@@ -1292,7 +1294,9 @@ def register(application, config) -> None:
             + card(
                 f"{ticket['ticket_number']} — {ticket.get('title') or ''}",
                 f"<p>Статус: <b>{esc(STATUS_LABELS.get(status, status))}</b></p>"
-                f"<p>{esc(ticket.get('description') or '')}</p>"
+                + ("<p class='muted'>Заявка заморожена: срок SLA на паузе.</p>"
+                   if status == "waiting" else "")
+                + f"<p>{esc(ticket.get('description') or '')}</p>"
                 + (f"<p>Решение: {esc(ticket.get('resolution_summary') or '')}</p>"
                    if ticket.get("resolution_summary") else "")
                 + (f"<p class='actions'>{decision}</p>" if decision else ""),

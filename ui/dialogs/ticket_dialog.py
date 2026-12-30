@@ -200,6 +200,8 @@ class TicketDialog(QDialog):
             f"<b>SLA до:</b> {ticket.get('sla_due_at') or '—'}"
             + (" · <b>ПРОСРОЧЕН</b>" if itsm.is_overdue(ticket) else ""),
         ]
+        if str(ticket.get("status")) == "waiting":
+            lines.append("<b>Заявка заморожена:</b> SLA на паузе")
         if ticket["ticket_type"] == "change":
             lines.append(f"<b>Риск:</b> {ticket.get('change_risk') or '—'}")
             lines.append(f"<b>План отката:</b> {ticket.get('rollback_plan') or '—'}")

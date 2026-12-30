@@ -36,7 +36,7 @@ TYPE_BY_PREFIX = {value[1]: key for key, value in TICKET_TYPES.items()}
 STATUS_LABELS = {
     "new": "Новый",
     "in_progress": "В работе",
-    "waiting": "Ожидание",
+    "waiting": "В ожидании (заморожена)",
     "approval": "Согласование",
     "escalated": "В работе (эскалировано)",
     "resolved": "Решён",
