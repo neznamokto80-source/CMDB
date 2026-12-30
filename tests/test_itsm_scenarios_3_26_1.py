@@ -412,10 +412,10 @@ def test_scenario7_confirm_vs_return(client, services, env):
     assert conf.status_code == 200
     assert conf.json()["status"] == "closed"
 
-    # после закрытия возврат по-прежнему разрешён владельцу (код возвращает в работу)
+    # после закрытия возврат запрещён — только из статуса resolved
     ret3 = client.post(f"/api/portal/tickets/{num}/return",
                        json={"message": "x"})
-    assert ret3.status_code == 200
+    assert ret3.status_code == 409
 
 
 # =========================================================================== #

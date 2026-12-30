@@ -142,6 +142,22 @@ def register(application, config) -> None:
             return _api_error(exc)
         return JSONResponse(ticket)
 
+    @application.post("/api/tickets/{number}/return")
+    async def api_ticket_return(request: Request, number: str):
+        account = _login_or_none(request)
+        if account is None:
+            return JSONResponse({"detail": "Вход не выполнен"}, status_code=401)
+        data = await _payload(request)
+        try:
+            ticket = services_for(request, account).itsm.return_to_work(
+                number, user=str(account["login"]),
+                role=access.role_of(account),
+                message=str(data.get("message") or ""),
+            )
+        except CmdbError as exc:
+            return _api_error(exc)
+        return JSONResponse(ticket)
+
     @application.post("/api/tickets/{number}/edit")
     async def api_ticket_edit(request: Request, number: str):
         account = _login_or_none(request)
@@ -423,6 +439,13 @@ def register(application, config) -> None:
                     f"<button class='btn btn-secondary'>→ {esc(STATUS_LABELS.get(target, target))}</button>"
                     "</form> "
                 )
+            if ticket["status"] == "resolved":
+                actions += (
+                    f"<form method='post' action='/tickets/{esc(number)}/return'"
+                    " class='actions' style='display:inline-flex'>"
+                    "<input name='message' placeholder='Причина возврата'>"
+                    "<button class='btn btn-danger'>Вернуть в работу</button></form> "
+                )
             if ticket["ticket_type"] == "interaction" and ticket["status"] != "escalated":
                 actions += (
                     f"<form method='post' action='/tickets/{esc(number)}/escalate' style='display:inline'>"
@@ -553,6 +576,26 @@ def register(application, config) -> None:
             )
         except CmdbError as exc:
             return RedirectResponse(f"/tickets/{number}?error=" + quote(str(exc)), status_code=303)
+        return RedirectResponse(f"/tickets/{number}", status_code=303)
+
+    @application.post("/tickets/{number}/return")
+    async def ticket_return_save(request: Request, number: str):
+        account = _login_or_none(request)
+        if account is None:
+            return _login_redirect()
+        if not access.can_write(account):
+            return _denied(account)
+        form = await request.form()
+        try:
+            services_for(request, account).itsm.return_to_work(
+                number, user=str(account["login"]),
+                role=access.role_of(account),
+                message=str(form.get("message") or ""),
+            )
+        except CmdbError as exc:
+            return RedirectResponse(
+                f"/tickets/{number}?error=" + quote(str(exc)), status_code=303
+            )
         return RedirectResponse(f"/tickets/{number}", status_code=303)
 
     @application.post("/tickets/{number}/take")

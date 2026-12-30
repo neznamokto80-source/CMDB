@@ -1878,53 +1878,88 @@ class ITSMService:
             )
         return merged
 
+    def return_to_work(self, ticket_number: str, user: str | None = None,
+                       role: str | None = None, message: str = "") -> dict:
+        """Возвращает решённую заявку в работу.
+
+        Заявитель возвращает только свою заявку, поддержка (editor/admin) —
+        любую. Из статуса «Закрыт» возврат запрещён.
+        """
+        author = str(user or self.user)
+        actual_role = self._resolve_role(author, role)
+        text = str(message or "").strip()
+        with self.db.transaction() as conn:
+            current = self._current_row(conn, ticket_number)
+            if actual_role == "requester":
+                requester_id = self.requester_user_id_for(author)
+                if (str(current.get("ticket_type")) != "interaction"
+                        or requester_id is None
+                        or int(current.get("requester_user_id") or 0)
+                        != int(requester_id)):
+                    raise AccessDeniedError(
+                        "Можно вернуть в работу только свою заявку"
+                    )
+            elif actual_role not in ("admin", "editor"):
+                raise AccessDeniedError("Недостаточно прав для возврата заявки")
+            if str(current.get("status")) != "resolved":
+                raise ConflictError(
+                    "Вернуть в работу можно только решённую заявку"
+                )
+            moment = now_utc()
+            changes = self._apply_sla_status(current, "in_progress", moment)
+            if str(current.get("ticket_type")) == "interaction":
+                # Заявитель вернул заявку: срок считается заново по SLA.
+                changes["sla_due_at"] = self.calculate_due(
+                    "interaction", str(current["priority"]), moment
+                )
+            merged = self._replace_version(
+                conn, current, changes, author, moment,
+            )
+            if not text:
+                text = ("Заявитель вернул заявку в работу"
+                        if actual_role == "requester"
+                        else "Заявка возвращена в работу")
+            self._activity(
+                conn, int(current["ticket_id"]), "status_change", author,
+                text, moment, 1,
+            )
+            # Связанный инцидент обращения возвращается в работу.
+            if str(current.get("ticket_type")) == "interaction":
+                child = conn.execute(
+                    "SELECT * FROM tickets_data WHERE parent_ticket_id = ?"
+                    " AND ticket_type = 'incident' AND valid_to IS NULL"
+                    " AND status IN ('new','in_progress','waiting','resolved')"
+                    " ORDER BY ticket_id DESC LIMIT 1",
+                    (int(current["ticket_id"]),),
+                ).fetchone()
+                if child is not None:
+                    child_data = dict(child)
+                    inc_changes = self._apply_sla_status(
+                        child_data, "in_progress", moment
+                    )
+                    inc_changes["status"] = "in_progress"
+                    self._replace_version(
+                        conn, child_data, inc_changes, author, moment,
+                    )
+                    lead = ("Заявитель вернул заявку"
+                            if actual_role == "requester"
+                            else "Обращение возвращено в работу")
+                    self._activity(
+                        conn, int(child_data["ticket_id"]), "status_change",
+                        author,
+                        f"{lead} {current['ticket_number']} в работу: {text}",
+                        moment, 0,
+                    )
+        return merged
+
     def portal_return_to_work(self, ticket_number: str, login: str,
                               message: str = "") -> dict:
-        """Заявитель возвращает решённую заявку в работу и её инцидент."""
+        """Заявитель возвращает свою решённую заявку в работу и её инцидент."""
         user_id = self.requester_user_id_for(login)
         if user_id is None:
             raise NotFoundError("Заявка не найдена")
-        author = str(login)
-        text = str(message or "").strip() or "Заявитель вернул заявку в работу"
         with self.db.transaction() as conn:
-            ticket = self._portal_ticket_row(conn, ticket_number, user_id)
-            if str(ticket["status"]) not in ("resolved", "closed"):
-                raise ConflictError("Вернуть в работу можно только решённую заявку")
-            moment = now_utc()
-            changes = self._apply_sla_status(ticket, "in_progress", moment)
-            # Заявитель вернул заявку: срок считается заново по правилу SLA.
-            changes["sla_due_at"] = self.calculate_due(
-                "interaction", str(ticket["priority"]), moment
-            )
-            merged = self._replace_version(
-                conn, ticket, changes, author, moment,
-            )
-            self._activity(
-                conn, int(ticket["ticket_id"]), "status_change", author,
-                text, moment, 1,
-            )
-            # Связанный инцидент возвращается в работу.
-            child = conn.execute(
-                "SELECT * FROM tickets_data WHERE parent_ticket_id = ?"
-                " AND ticket_type = 'incident' AND valid_to IS NULL"
-                " AND status IN ('new','in_progress','waiting','resolved')"
-                " ORDER BY ticket_id DESC LIMIT 1",
-                (int(ticket["ticket_id"]),),
-            ).fetchone()
-            if child is not None:
-                child_data = dict(child)
-                inc_changes = self._apply_sla_status(
-                    child_data, "in_progress", moment
-                )
-                inc_changes["status"] = "in_progress"
-                self._replace_version(
-                    conn, child_data, inc_changes, author, moment,
-                )
-                self._activity(
-                    conn, int(child_data["ticket_id"]), "status_change",
-                    author,
-                    f"Заявитель вернул заявку {ticket['ticket_number']} "
-                    f"в работу: {text}",
-                    moment, 0,
-                )
-        return merged
+            self._portal_ticket_row(conn, ticket_number, user_id)
+        return self.return_to_work(
+            ticket_number, user=str(login), role="requester", message=message
+        )
