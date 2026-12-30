@@ -77,6 +77,8 @@ HIDDEN_IMPORTS = [
     "logging.handlers",
     "ipaddress",
     "getpass",
+    # QR-код ссылки на веб-версию: segno импортируется внутри функций utils.qr.
+    "segno",
     # Веб-версия: внутренний режим --serve-web запускает uvicorn и FastAPI.
     "uvicorn",
     "fastapi",
@@ -111,7 +113,7 @@ HIDDEN_IMPORTS = [
 
 # Пакеты, у которых модули подключаются по строковым именам (uvicorn:
 # циклы событий, протоколы, middleware). Собираем все их подмодули.
-COLLECT_SUBMODULES = ["uvicorn", "fastapi", "starlette", "web"]
+COLLECT_SUBMODULES = ["uvicorn", "fastapi", "starlette", "web", "segno"]
 
 # Данные, которые нужны приложению в рантайме (схема, шаблон конфига, иконка).
 DATAS = [
@@ -672,6 +674,21 @@ check_psycopg2_in_archive = check_psycopg2_driver
 check_postgres_driver = check_psycopg2_driver
 
 
+def check_segno_module(path: Path) -> tuple[bool, str]:
+    """Проверяет, что в EXE попала библиотека QR-кода segno."""
+    try:
+        pyz_names = [name.lower() for name in _pyz_module_names(path)]
+    except Exception as exc:  # noqa: BLE001 - проверка не должна скрывать причину
+        return False, f"не удалось прочитать PYZ-архив EXE: {exc}"
+    has_module = any(
+        name == "segno" or name.startswith("segno.")
+        for name in pyz_names
+    )
+    if not has_module:
+        return False, "в EXE нет библиотеки segno (QR-код недоступен)"
+    return True, "библиотека QR-кода segno есть"
+
+
 def check_exe_version(path: Path, timeout: int = 60) -> tuple[bool, str]:
     """Запускает EXE с --version и сверяет вывод с APP_VERSION."""
     expected = f"{APP_NAME} {APP_VERSION}"
@@ -753,6 +770,9 @@ def verify_dist() -> bool:
             pg_ok, pg_note = check_psycopg2_driver(item)
             print(f"    PostgreSQL: {'OK' if pg_ok else 'ОШИБКА'} — {pg_note}")
             fine = fine and pg_ok
+            qr_ok, qr_note = check_segno_module(item)
+            print(f"    QR (segno): {'OK' if qr_ok else 'ОШИБКА'} — {qr_note}")
+            fine = fine and qr_ok
             ver_ok, ver_note = check_exe_version(item)
             print(f"    Версия: {'OK' if ver_ok else 'ОШИБКА'} — {ver_note}")
             fine = fine and ver_ok

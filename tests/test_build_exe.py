@@ -146,6 +146,12 @@ def test_staging_removed_after_build(tmp_path, monkeypatch):
     assert (dist / "CMDB.exe").is_file()
 
 
+def test_segno_included_in_build():
+    """Библиотека QR-кода segno попадает в EXE: hidden-import и подмодули."""
+    assert "segno" in build_exe.HIDDEN_IMPORTS
+    assert "segno" in build_exe.COLLECT_SUBMODULES
+
+
 def test_no_hardcoded_user_paths_in_build_exe():
     """В build_exe.py нет захардкоженных путей пользователя."""
     source = Path(build_exe.__file__).read_text(encoding="utf-8")
