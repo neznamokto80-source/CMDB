@@ -12,18 +12,21 @@ from db.connection import app_version_newer, stored_app_version
 
 
 def test_user_data_dir_windows(monkeypatch, tmp_path):
+    monkeypatch.delenv("CMDB_DATA_DIR", raising=False)
     monkeypatch.setattr(sys, "platform", "win32")
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "Local"))
     assert paths.user_data_dir() == tmp_path / "Local" / "CMDB"
 
 
 def test_user_data_dir_linux_xdg(monkeypatch, tmp_path):
+    monkeypatch.delenv("CMDB_DATA_DIR", raising=False)
     monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg"))
     assert paths.user_data_dir() == tmp_path / "xdg" / "CMDB"
 
 
 def test_user_data_dir_linux_default(monkeypatch, tmp_path):
+    monkeypatch.delenv("CMDB_DATA_DIR", raising=False)
     monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.delenv("XDG_DATA_HOME", raising=False)
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
@@ -31,6 +34,7 @@ def test_user_data_dir_linux_default(monkeypatch, tmp_path):
 
 
 def test_data_dir_is_profile(monkeypatch, tmp_path):
+    monkeypatch.delenv("CMDB_DATA_DIR", raising=False)
     monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg"))
     assert paths.data_dir() == paths.user_data_dir()

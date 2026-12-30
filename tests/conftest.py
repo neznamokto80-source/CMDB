@@ -42,6 +42,18 @@ def _reset_portal_enabled(monkeypatch):
     monkeypatch.setenv("CMDB_PORTAL_ENABLED", "1")
 
 
+@pytest.fixture(autouse=True)
+def _isolate_user_profile(tmp_path, monkeypatch):
+    """Тесты не пишут в реальный профиль пользователя.
+
+    Раньше WebServerController.ensure_https() и load_config() сохраняли
+    временные сертификаты pytest в C:\\Users\\<user>\\AppData\\Local\\CMDB.
+    """
+    profile = tmp_path / "user_profile" / "CMDB"
+    profile.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setenv("CMDB_DATA_DIR", str(profile))
+
+
 @pytest.fixture()
 def database(tmp_path):
     """Новая БД в временном каталоге со полной схемой."""
