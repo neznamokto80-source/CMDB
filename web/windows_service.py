@@ -143,6 +143,206 @@ def _service_host_command() -> list[str]:
     return [sys.executable, str(ROOT / "main.py"), "--service-run"]
 
 
+class ServiceSettingsError(RuntimeError):
+    """Настройки службы нельзя прочитать или использовать."""
+
+
+def _state_candidates() -> list[Path]:
+    candidates = [Path(STATE_FILE), Path(HOST_STATE_FILE)]
+    # Установленная служба запускает EXE из dist, а старые настройки могут
+    # лежать в CMDB/data/web_service.json (рядом с папкой dist).
+    root = Path(ROOT)
+    if root.name.lower() == "dist":
+        legacy = root.parent / "data" / "web_service.json"
+        if legacy not in candidates:
+            candidates.append(legacy)
+    return candidates
+
+
+def read_service_settings() -> tuple[Path, dict]:
+    """Читает настройки службы и возвращает (путь, данные)."""
+    state_path = next((path for path in _state_candidates() if path.exists()), None)
+    if state_path is None:
+        raise ServiceSettingsError(
+            f"Нет файла настроек службы: {HOST_STATE_FILE}. "
+            "Откройте программу, окно «Веб-сервер» и нажмите "
+            "«Установить службу» или «Запустить службу»."
+        )
+    try:
+        data = json.loads(state_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise ServiceSettingsError(
+            f"Файл настроек службы {state_path} не читается: {exc}. "
+            "Откройте программу, окно «Веб-сервер» и нажмите "
+            "«Установить службу»."
+        ) from exc
+    if not isinstance(data, dict):
+        raise ServiceSettingsError(
+            f"Файл настроек службы {state_path} повреждён: нужен объект JSON. "
+            "Откройте программу, окно «Веб-сервер» и нажмите «Установить службу»."
+        )
+    command = data.get("command")
+    if not isinstance(command, list) or not command:
+        raise ServiceSettingsError(
+            f"В файле настроек службы {state_path} нет команды запуска. "
+            "Откройте программу, окно «Веб-сервер» и нажмите «Установить службу»."
+        )
+    data["command"] = [str(part) for part in command]
+    return state_path, data
+
+
+def _arg_value(command: list[str], flag: str) -> str:
+    if flag in command:
+        index = command.index(flag)
+        if index + 1 < len(command):
+            return str(command[index + 1])
+    return ""
+
+
+def _set_arg(command: list[str], flag: str, value: str) -> list[str]:
+    result = list(command)
+    if flag in result:
+        index = result.index(flag)
+        if index + 1 < len(result):
+            result[index + 1] = value
+        else:
+            result.append(value)
+    else:
+        result.extend([flag, value])
+    return result
+
+
+def _remove_arg(command: list[str], flag: str) -> list[str]:
+    result = list(command)
+    if flag in result:
+        index = result.index(flag)
+        del result[index:index + 2]
+    return result
+
+
+def _serve_tail(command: list[str]) -> list[str]:
+    if "--serve-web" in command:
+        return list(command[command.index("--serve-web"):])
+    tail = [part for part in command[1:]
+            if not str(part).lower().endswith("main.py")]
+    if "--serve-web" not in tail:
+        tail = ["--serve-web", *tail]
+    return tail
+
+
+def _self_signed_cert_dir(data: dict, profile_dir: Path | None) -> Path:
+    if profile_dir is not None:
+        return Path(profile_dir) / "data" / "certs"
+    saved = str(data.get("data_dir") or "").strip()
+    base = Path(saved) if saved else Path(data_dir())
+    return base / "data" / "certs"
+
+
+def prepare_service_command(
+    data: dict,
+    *,
+    root: Path | None = None,
+    profile_dir: Path | None = None,
+    executable: str | None = None,
+    frozen: bool | None = None,
+) -> tuple[list[str], list[str]]:
+    """Проверяет и при необходимости чинит команду запуска службы.
+
+    Возвращает (команда, сообщения для logs\\web_service.log). Если нет
+    интерпретатора, берётся текущий; если нет файлов сертификата, создаётся
+    самоподписанный сертификат в профильной папке data\\certs. Если
+    сертификат создать не удалось, служба запускает веб-сервер по HTTP.
+    """
+    root = Path(root) if root is not None else Path(ROOT)
+    executable = str(executable or sys.executable)
+    frozen = bool(getattr(sys, "frozen", False)) if frozen is None else frozen
+    command = [str(part) for part in (data.get("command") or [])]
+    notes: list[str] = []
+    if not command:
+        raise ServiceSettingsError("В настройках службы нет команды запуска.")
+
+    interpreter = command[0]
+    script = (command[1]
+              if len(command) > 1 and command[1].lower().endswith(".py")
+              else "")
+    interpreter_missing = not Path(interpreter).is_file()
+    script_missing = bool(script) and not Path(script).is_file()
+    if interpreter_missing or script_missing:
+        tail = _serve_tail(command)
+        if frozen:
+            command = [executable, *tail]
+        else:
+            command = [executable, str(root / "main.py"), *tail]
+        reason = "интерпретатор" if interpreter_missing else "скрипт запуска"
+        bad = interpreter if interpreter_missing else script
+        notes.append(
+            f"Ошибка настроек службы: {reason} {bad} не найден; "
+            "служба запускает веб-сервер через " + " ".join(command[:2]) + "."
+        )
+
+    cwd_text = str(data.get("cwd") or root)
+    cwd = Path(cwd_text)
+    if not cwd.is_dir():
+        notes.append(
+            f"Настройки службы: папка запуска {cwd_text} не найдена; "
+            f"используется {root}."
+        )
+        cwd = root
+        data["cwd"] = str(root)
+
+    cert_flag = "--ssl-certfile"
+    key_flag = "--ssl-keyfile"
+    cert_value = _arg_value(command, cert_flag)
+    key_value = _arg_value(command, key_flag)
+    if cert_value or key_value:
+        def _exists(value: str) -> bool:
+            if not value:
+                return False
+            path = Path(value)
+            if not path.is_absolute():
+                path = cwd / path
+            return path.is_file()
+
+        cert_bad = not _exists(cert_value)
+        key_bad = not _exists(key_value)
+        if cert_bad or key_bad:
+            bad_paths = [
+                value
+                for value, bad in (
+                    (cert_value, cert_bad), (key_value, key_bad)
+                )
+                if bad
+            ]
+            folder = _self_signed_cert_dir(data, profile_dir)
+            cert_path = folder / "cert.pem"
+            key_path = folder / "key.pem"
+            try:
+                if not (cert_path.is_file() and key_path.is_file()):
+                    from web.server import create_self_signed_cert
+
+                    host = _arg_value(command, "--host")
+                    cert_path, key_path = create_self_signed_cert(
+                        folder, host
+                    )
+                command = _set_arg(command, cert_flag, str(cert_path))
+                command = _set_arg(command, key_flag, str(key_path))
+                notes.append(
+                    "Ошибка настроек службы: файлы сертификата не найдены ("
+                    + ", ".join(bad_paths)
+                    + f"); используется самоподписанный сертификат {cert_path}."
+                )
+            except Exception as exc:  # noqa: BLE001 - запускаем HTTP вместо отказа
+                command = _remove_arg(_remove_arg(command, cert_flag), key_flag)
+                notes.append(
+                    "Ошибка настроек службы: файлы сертификата не найдены ("
+                    + ", ".join(bad_paths)
+                    + f"), создать сертификат не удалось: {exc}; "
+                    "служба запускает веб-сервер по HTTP без SSL."
+                )
+    data["command"] = command
+    return command, notes
+
+
 def _service_image_path() -> str:
     """Строка ImagePath для диспетчера служб Windows."""
     return subprocess.list2cmdline(_service_host_command())
@@ -827,17 +1027,10 @@ try:  # pywin32 нужен только для работы самой служ�
             self.ReportServiceStatus(win32service.SERVICE_RUNNING)
             self._write_log("Служба запущена")
             try:
-                state_path = STATE_FILE
-                if not state_path.exists():
-                    state_path = HOST_STATE_FILE
-                if not state_path.exists():
-                    raise FileNotFoundError(
-                        f"Нет файла настроек службы: {HOST_STATE_FILE}. "
-                        "Откройте программу, окно «Веб-сервер» и нажмите "
-                        "«Установить службу» или «Запустить службу»."
-                    )
-                data = json.loads(state_path.read_text(encoding="utf-8"))
-                command = list(data["command"])
+                state_path, data = read_service_settings()
+                command, notes = prepare_service_command(data)
+                for note in notes:
+                    self._write_log(note)
                 cwd = str(data.get("cwd") or ROOT)
                 log_path = Path(data.get("log") or LOG_FILE)
                 log_path.parent.mkdir(parents=True, exist_ok=True)
@@ -948,4 +1141,5 @@ __all__ = [
     "service_status", "install_service", "start_service", "stop_service",
     "remove_service", "save_service_settings", "CmdbWebService", "cli",
     "run_service_host", "write_service_log", "service_child_environment",
+    "ServiceSettingsError", "read_service_settings", "prepare_service_command",
 ]

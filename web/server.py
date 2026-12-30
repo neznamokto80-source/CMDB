@@ -94,6 +94,69 @@ def normalize_url(address: str, port: int = DEFAULT_PORT) -> str:
     return text
 
 
+def create_self_signed_cert(folder: Path, host: str = "") -> tuple[Path, Path]:
+    """Создаёт самоподписанный сертификат cert.pem и key.pem в папке folder.
+
+    Сертификат содержит localhost, имя компьютера и адреса в локальной
+    сети. Возвращает (путь к сертификату, путь к ключу).
+    """
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+    from cryptography.x509.oid import NameOID
+
+    folder = Path(folder)
+    cert_path = folder / "cert.pem"
+    key_path = folder / "key.pem"
+    folder.mkdir(parents=True, exist_ok=True)
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    names: list[x509.GeneralName] = [
+        x509.DNSName("localhost"),
+        x509.IPAddress(ipaddress.ip_address("127.0.0.1")),
+    ]
+    host_name = socket.gethostname()
+    if host_name:
+        names.append(x509.DNSName(host_name))
+    candidates = {host_name}
+    try:
+        for info in socket.getaddrinfo(host_name, None):
+            candidates.add(str(info[4][0]))
+    except OSError:
+        pass
+    candidates.update(local_ip_addresses())
+    if host and not _is_wildcard_host(str(host)):
+        candidates.add(str(host))
+    for value in sorted(candidates):
+        try:
+            address = ipaddress.ip_address(value)
+        except ValueError:
+            continue
+        if not address.is_loopback:
+            names.append(x509.IPAddress(address))
+    subject = issuer = x509.Name([
+        x509.NameAttribute(NameOID.COMMON_NAME, "CMDB"),
+    ])
+    now = datetime.datetime.now(datetime.timezone.utc)
+    cert = (
+        x509.CertificateBuilder()
+        .subject_name(subject)
+        .issuer_name(issuer)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - datetime.timedelta(days=1))
+        .not_valid_after(now + datetime.timedelta(days=825))
+        .add_extension(x509.SubjectAlternativeName(names), critical=False)
+        .sign(key, hashes.SHA256())
+    )
+    cert_path.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+    key_path.write_bytes(key.private_bytes(
+        serialization.Encoding.PEM,
+        serialization.PrivateFormat.TraditionalOpenSSL,
+        serialization.NoEncryption(),
+    ))
+    return cert_path, key_path
+
+
 def local_ip_addresses() -> list[str]:
     """IPv4-адреса этого компьютера в локальной сети (без 127.x)."""
     found: list[str] = []
@@ -612,62 +675,12 @@ class WebServerController:
         сети, поэтому подходит для входа с телефона или другого компьютера.
         """
         try:
-            from cryptography import x509
-            from cryptography.hazmat.primitives import hashes, serialization
-            from cryptography.hazmat.primitives.asymmetric import rsa
-            from cryptography.x509.oid import NameOID
+            cert_path, key_path = create_self_signed_cert(self.cert_dir(), host)
         except ImportError:
             return {"ok": False, "message": "Нет библиотеки cryptography"}
-        folder = self.cert_dir()
-        cert_path = folder / "cert.pem"
-        key_path = folder / "key.pem"
+        except Exception as exc:  # noqa: BLE001 - ошибка сертификата важна текстом
+            return {"ok": False, "message": f"Не удалось создать сертификат: {exc}"}
         try:
-            folder.mkdir(parents=True, exist_ok=True)
-            key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
-            names: list[x509.GeneralName] = [
-                x509.DNSName("localhost"),
-                x509.IPAddress(ipaddress.ip_address("127.0.0.1")),
-            ]
-            host_name = socket.gethostname()
-            if host_name:
-                names.append(x509.DNSName(host_name))
-            candidates = {host_name}
-            try:
-                for info in socket.getaddrinfo(host_name, None):
-                    candidates.add(str(info[4][0]))
-            except OSError:
-                pass
-            candidates.update(local_ip_addresses())
-            if host and not _is_wildcard_host(str(host)):
-                candidates.add(str(host))
-            for value in sorted(candidates):
-                try:
-                    address = ipaddress.ip_address(value)
-                except ValueError:
-                    continue
-                if not address.is_loopback:
-                    names.append(x509.IPAddress(address))
-            subject = issuer = x509.Name([
-                x509.NameAttribute(NameOID.COMMON_NAME, "CMDB"),
-            ])
-            now = datetime.datetime.now(datetime.timezone.utc)
-            cert = (
-                x509.CertificateBuilder()
-                .subject_name(subject)
-                .issuer_name(issuer)
-                .public_key(key.public_key())
-                .serial_number(x509.random_serial_number())
-                .not_valid_before(now - datetime.timedelta(days=1))
-                .not_valid_after(now + datetime.timedelta(days=825))
-                .add_extension(x509.SubjectAlternativeName(names), critical=False)
-                .sign(key, hashes.SHA256())
-            )
-            cert_path.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
-            key_path.write_bytes(key.private_bytes(
-                serialization.Encoding.PEM,
-                serialization.PrivateFormat.TraditionalOpenSSL,
-                serialization.NoEncryption(),
-            ))
             config = load_config()
             config.set("web", "ssl_certfile", str(cert_path))
             config.set("web", "ssl_keyfile", str(key_path))
