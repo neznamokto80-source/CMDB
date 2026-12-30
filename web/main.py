@@ -962,9 +962,9 @@ def _overview_body(database, account: dict, theme: str = "dark",
         "<div class='ov-bottom'>" + _overview_chart(rows)
         + _overview_statuses(status_counts, equipment_total) + "</div>"
         + table_panel
-        + "<div class='ov-bottom' style='margin-top:12px'>"
+        + "<div class='ov-bottom mt-12'>"
         + changes_panel + actions_panel + "</div>"
-        + ("<div style='margin-top:12px'>" + quick + "</div>" if quick else "")
+        + ("<div class='mt-12'>" + quick + "</div>" if quick else "")
     )
 
 
@@ -2069,8 +2069,8 @@ def create_app(path: str | None = None,
             "<div class='grid'><div><label>Файл CSV, Excel или ODS</label>"
             "<input type='file' name='file' accept='.csv,.txt,.xlsx,.xlsm,.ods' "
             "required></div></div>"
-            "<div class='actions'><label style='display:flex;gap:6px;"
-            "align-items:center'><input type='checkbox' name='update_existing' "
+            "<div class='actions'><label class='check-label'>"
+            "<input type='checkbox' name='update_existing' "
             "value='1'> Обновлять существующие записи</label></div>"
             "<p class='muted'>Первая строка — заголовки. Колонки сопоставляются "
             "с полями раздела по названиям. Строки с ошибками не загружаются.</p>"
@@ -3079,7 +3079,7 @@ def create_app(path: str | None = None,
             "<div><label>Примечание</label>"
             f"<input name='notes' value='{esc(values.get('notes') or '')}'"
             " placeholder='Необязательно'></div>"
-            "<div class='actions' style='grid-column:1/-1'>"
+            "<div class='actions span-all'>"
             "<button class='btn btn-primary'>Сохранить</button>"
             "<a class='btn btn-ghost' href='/software'>Отмена</a>"
             "</div></form></div>"
@@ -3129,9 +3129,9 @@ def create_app(path: str | None = None,
             "<div><label>Примечание</label>"
             "<input name='notes' placeholder='Необязательно'"
             f" value='{esc(values.get('notes') or '')}'></div>"
-            "<p class='hint-line muted' style='grid-column:1/-1'>"
+            "<p class='hint-line muted span-all'>"
             "Дата срока — в виде ДД/ММ/ГГГГ. Пустая дата — без срока.</p>"
-            "<div class='actions' style='grid-column:1/-1'>"
+            "<div class='actions span-all'>"
             "<button class='btn btn-primary'>Сохранить</button>"
             f"<a class='btn btn-ghost' href='{cancel}'>Отмена</a>"
             "</div></form></div>"
@@ -3173,8 +3173,8 @@ def create_app(path: str | None = None,
             "<input name='inventory_no' list='device_numbers' "
             "placeholder='Выберите из списка или введите' required>"
             f"<datalist id='device_numbers'>{hints}</datalist></div>"
-            f"<p class='hint-line muted' style='grid-column:1/-1'>{esc(hint)}</p>"
-            "<div class='actions' style='grid-column:1/-1'>"
+            f"<p class='hint-line muted span-all'>{esc(hint)}</p>"
+            "<div class='actions span-all'>"
             "<button class='btn btn-primary'>Установить</button>"
             f"<a class='btn btn-ghost' href='/software?license={license_id}'>"
             "Отмена</a>"
@@ -3220,7 +3220,7 @@ def create_app(path: str | None = None,
             "<input name='inventory_no' list='device_numbers' "
             "placeholder='Выберите из списка или введите' required>"
             f"<datalist id='device_numbers'>{hints}</datalist></div>"
-            f"<p class='hint-line muted' style='grid-column:1/-1'>{esc(hint)}</p>"
+            f"<p class='hint-line muted span-all'>{esc(hint)}</p>"
         )
 
     def _new_assign_form(licenses: list[dict], device_type: str,
@@ -3240,7 +3240,7 @@ def create_app(path: str | None = None,
             f"{_license_options(licenses)}</select></div>"
             f"<input type='hidden' name='device_type' value='{esc(device_type)}'>"
             + _device_input(device_type, numbers)
-            + "<div class='actions' style='grid-column:1/-1'>"
+            + "<div class='actions span-all'>"
             "<button class='btn btn-primary'>Установить</button>"
             "<a class='btn btn-ghost' href='/software'>Отмена</a>"
             "</div></form></div>"
@@ -3274,7 +3274,7 @@ def create_app(path: str | None = None,
             "<input name='inventory_no' list='device_numbers'"
             f" value='{esc(number)}' required>"
             f"<datalist id='device_numbers'>{hints}</datalist></div>"
-            "<div class='actions' style='grid-column:1/-1'>"
+            "<div class='actions span-all'>"
             "<button class='btn btn-primary'>Сохранить</button>"
             f"<a class='btn btn-ghost' href='{cancel}'>Отмена</a>"
             "</div></form></div>"
@@ -3868,14 +3868,14 @@ def create_app(path: str | None = None,
             )
         selected = list(values.get("applies") or [])
         checks = "".join(
-            f"<label style='display:inline-flex;gap:4px;align-items:center;"
-            f"margin-right:10px'><input type='checkbox' name='applies' "
+            f"<label class='check-inline'>"
+            f"<input type='checkbox' name='applies' "
             f"value='{esc(entity_type)}' "
             f"{'checked' if entity_type in selected else ''}> {esc(title)}</label>"
             for entity_type, title in ENTITY_TYPES
         )
         return (
-            f"<div>{inputs}</div><div style='grid-column:1/-1'>"
+            f"<div>{inputs}</div><div class='span-all'>"
             f"<label>Применимо к</label><div class='actions'>{checks}</div></div>"
         )
 
@@ -3925,7 +3925,7 @@ def create_app(path: str | None = None,
                     f"{'Изменить значение' if current else 'Новое значение'}</div>"
                     f"<form method='post' action='{action}' class='grid'>"
                     + _dict_form(code, current)
-                    + "<div class='actions' style='grid-column:1/-1'>"
+                    + "<div class='actions span-all'>"
                     "<button class='btn btn-primary'>Сохранить</button>"
                     f"<a class='btn btn-ghost' href='/dictionary/{code}'>Отмена</a>"
                     "</div></form></div>"
@@ -4074,7 +4074,7 @@ def create_app(path: str | None = None,
                     "</select></div><div><label>Комментарий</label>"
                     "<input name='comment' "
                     f"value='{esc(current.get('comment') if current else '')}'></div>"
-                    "<div class='actions' style='grid-column:1/-1'>"
+                    "<div class='actions span-all'>"
                     "<button class='btn btn-primary'>Сохранить</button>"
                     "<a class='btn btn-ghost' href='/statuses'>Отмена</a>"
                     "</div></form></div>"
@@ -4167,7 +4167,7 @@ def create_app(path: str | None = None,
                     "<div><label>Модель картриджа *</label>"
                     "<input name='model' required></div>"
                     "<div><label>Комментарий</label><input name='comment'></div>"
-                    "<div class='actions' style='grid-column:1/-1'>"
+                    "<div class='actions span-all'>"
                     "<button class='btn btn-primary'>Добавить</button>"
                     "<a class='btn btn-ghost' href='/cartridges'>Отмена</a>"
                     "</div></form></div>"
@@ -4275,7 +4275,6 @@ def create_app(path: str | None = None,
         backup_on_start = " checked" if cfg.backup_on_start else ""
         delimiter = esc(cfg.csv_delimiter[:1] or ";")
         lenient = " checked" if cfg.lenient_codes else ""
-        checked_label = ("display:flex;gap:6px;align-items:center;color:inherit")
         last_backup = application.state.backup.last()
         backup_text = (
             f"{esc(to_local_text(str(last_backup['created_at'])))}, "
@@ -4339,7 +4338,7 @@ def create_app(path: str | None = None,
                      + "</p>")
         body += card(
             "База данных",
-            "<div class='grid'><div style='grid-column:1/-1'>"
+            "<div class='grid'><div class='span-all'>"
             "<label>Путь к файлу .db</label>"
             f"<input value='{esc(cfg.db_path)}' readonly></div></div>"
             f"<p class='muted'>Сейчас открыта база: "
@@ -4415,7 +4414,7 @@ def create_app(path: str | None = None,
             f"<input name='backup_keep' value='{esc(cfg.backup_keep)}' "
             "inputmode='numeric'></div>"
             "<div><label>Копия при запуске</label>"
-            f"<label style='{checked_label}'>"
+            "<label class='check-label'>"
             f"<input type='checkbox' name='backup_on_start' value='1'{backup_on_start}>"
             " Делать копию при запуске</label></div></div>"
             f"<p class='muted'>Последняя копия: {backup_text}</p>"
@@ -4433,7 +4432,7 @@ def create_app(path: str | None = None,
             f"<input name='delimiter' value='{delimiter}' maxlength='1' "
             "title='Один символ: ; или ,'></div>"
             "<div><label>Проверка кодов</label>"
-            f"<label style='{checked_label}'>"
+            "<label class='check-label'>"
             f"<input type='checkbox' name='lenient_codes' value='1'{lenient}>"
             " Мягкая проверка кодов и номеров</label></div></div>"
             "<p class='muted'>Если выключено — строгая проверка: только буквы, "
@@ -4734,7 +4733,7 @@ def create_app(path: str | None = None,
                 "<div><label>Подразделение</label><input name='department' "
                 f"value='{esc(current.get('department') or '')}'></div>"
                 f"<div><label>Роль</label><select name='role'>{options}</select></div>"
-                "<div class='actions' style='grid-column:1/-1'>"
+                "<div class='actions span-all'>"
                 "<button class='btn btn-primary'>Сохранить</button>"
                 "<a class='btn btn-ghost' href='/accounts'>Отмена</a>"
                 "</div></form></div>"
@@ -4748,7 +4747,7 @@ def create_app(path: str | None = None,
                 f"<input value='{esc(password_user['login'])}' readonly></div>"
                 "<div><label>Новый пароль</label>"
                 "<input name='password' type='password'></div>"
-                "<div class='actions' style='grid-column:1/-1'>"
+                "<div class='actions span-all'>"
                 "<button class='btn btn-primary'>Сменить пароль</button>"
                 "<a class='btn btn-ghost' href='/accounts'>Отмена</a>"
                 "</div></form></div>"
@@ -4766,7 +4765,7 @@ def create_app(path: str | None = None,
                 "<div><label>Роль</label><select name='role'>"
                 + "".join(f"<option value='{role}'>{ROLE_LABELS[role]}</option>"
                           for role in ROLES)
-                + "</select></div><div class='actions' style='grid-column:1/-1'>"
+                + "</select></div><div class='actions span-all'>"
                 "<button class='btn btn-primary'>Добавить</button>"
                 "<a class='btn btn-ghost' href='/accounts'>Отмена</a>"
                 "</div></form></div>"
@@ -5254,7 +5253,7 @@ def create_app(path: str | None = None,
                 if is_admin:
                     form = (
                         f"<form method='post' action='/org/{ident}/{int(node[ident])}/delete' "
-                        "style='display:inline'><button class='btn btn-ghost'>Удалить</button></form>"
+                        "class='inline-form'><button class='btn btn-ghost'>Удалить</button></form>"
                     )
                 items.append(
                     f"<li>{esc(node['name'])} ({esc(node.get('code') or node.get('location_type') or '')}) {form}"
@@ -5369,8 +5368,8 @@ def _login_body(error: str = "", next_url: str = "") -> str:
            if next_url else "")
         + "<label>Логин</label><input name='login' autofocus>"
         "<label>Пароль</label><input name='password' type='password'>"
-        "<div class='actions'><button class='btn btn-primary' "
-        "style='width:100%'>Войти</button></div></form>"
+        "<div class='actions'><button class='btn btn-primary btn-block'>"
+        "Войти</button></div></form>"
         "<p class='hint'>Первый вход: логин <b>admin</b>, поле пароля пустое. "
         "После входа задайте пароль. Логин один для браузера и программы.</p>"
         "<p class='hint'><a href='/forgot-password'>Забыли пароль?</a> "
@@ -5391,8 +5390,8 @@ def _forgot_body(error: str = "", login: str = "") -> str:
         "autocomplete='new-password'>"
         "<label>Повторите пароль</label><input name='repeat_password' "
         "type='password' autocomplete='new-password'>"
-        "<div class='actions'><button class='btn btn-primary' "
-        "style='width:100%'>Сбросить пароль</button></div></form>"
+        "<div class='actions'><button class='btn btn-primary btn-block'>"
+        "Сбросить пароль</button></div></form>"
         "<p class='hint'>Ключевое слово задаётся в «Пользователи и роли» "
         "или на странице «Смена пароля» после входа.</p>"
         "<p class='hint'><a href='/login'>Вернуться ко входу</a></p>"
@@ -5458,14 +5457,14 @@ def _security_body(account: dict, error: str = "", secret: str | None = None,
         parts.append(
             "<div class='card'><div class='title'>Коды восстановления</div>"
             "<p class='muted'>Сохраните их сейчас: повторно они не показываются.</p>"
-            "<pre style='white-space:pre-wrap'>" + esc("\n".join(codes)) + "</pre>"
+            "<pre class='pre-wrap'>" + esc("\n".join(codes)) + "</pre>"
             "<div class='actions'><button class='btn btn-secondary' "
             "onclick=\"navigator.clipboard.writeText('" + esc("\n".join(codes)) + "')\">"
             "Скопировать</button></div></div>"
         )
     if secret:
         qr = qr_data_uri(url or totp.otpauth_url(secret, login))
-        img = (f"<img src='{qr}' alt='QR' style='max-width:220px'>" if qr
+        img = (f"<img src='{qr}' alt='QR' class='w-220'>" if qr
                else "<p class='muted'>QR недоступен: установите segno.</p>")
         parts.append(
             "<div class='card'><div class='title'>QR-код</div>"
@@ -5861,7 +5860,7 @@ def _list_body(database, entity: str, rows: list[dict], values: dict,
             )
         if str(account.get("role")) == "admin":
             row_actions += (
-                f"<form method='post' style='display:inline' "
+                f"<form method='post' class='inline-form' "
                 f"action='/entity/{entity}/{esc(key)}/delete' "
                 f"data-confirm='Удалить запись {esc(key)}?'>"
                 "<button class='btn btn-ghost'>Удалить</button></form>"

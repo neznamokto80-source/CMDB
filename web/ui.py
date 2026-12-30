@@ -263,6 +263,19 @@ td.number, th.number {{ text-align: right; }}
 .grid > div {{ display: flex; flex-direction: column; min-width: 0; }}
 .grid label {{ display: flex; align-items: flex-end; min-height: 30px;
   color: var(--muted); font-size: 11px; line-height: 14px; margin-bottom: 4px; }}
+/* Вспомогательные классы вместо атрибута style: CSP запрещает встроенные стили. */
+.span-all {{ grid-column: 1 / -1; }}
+.inline-form {{ display: inline; }}
+.inline-actions {{ display: inline-flex; flex-wrap: nowrap; align-items: center;
+  gap: 8px; margin: 0; max-width: 100%; }}
+.inline-actions input {{ width: 180px; flex: 0 1 180px; min-width: 120px; }}
+.inline-field {{ display: flex; align-items: center; gap: 8px; margin: 0; }}
+.check-label {{ display: flex; align-items: center; gap: 6px; margin: 0;
+  color: inherit; }}
+.check-inline {{ display: inline-flex; align-items: center; gap: 4px;
+  margin-right: 10px; }}
+.mt-12 {{ margin-top: 12px; }}
+.pre-wrap {{ white-space: pre-wrap; }}
 /* Плитки шаблонов портала: ссылки-карточки в сетке, не налезают друг на друга. */
 .tile-grid {{ display: grid; gap: 10px;
   grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); }}

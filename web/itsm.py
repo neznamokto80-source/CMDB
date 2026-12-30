@@ -327,16 +327,16 @@ def register(application, config) -> None:
             )
             + "</select></div><div><label>Группа</label><select name='assignment_group_id'>"
             "<option value=''>—</option>" + options + "</select></div>"
-            "<div style='grid-column:1/-1'><label>Описание</label>"
+            "<div class='span-all'><label>Описание</label>"
             "<textarea name='description' rows='3'></textarea></div>"
-            "<div style='grid-column:1/-1'><label>"
+            "<div class='span-all'><label>"
             "КЕ (инвентарные номера, можно выбрать несколько)</label>"
             f"<div class='checkbox-list'>{device_checks}</div></div>"
             "<div><label>Риск изменения (CHG)</label>"
             "<input name='change_risk'></div>"
             "<div><label>План отката (CHG)</label>"
             "<input name='rollback_plan'></div>"
-            "<div style='grid-column:1/-1'><button class='btn btn-primary'>"
+            "<div class='span-all'><button class='btn btn-primary'>"
             "Создать</button></div></form>",
         )
         body = (
@@ -429,12 +429,12 @@ def register(application, config) -> None:
         actions = ""
         if can_write:
             actions += (
-                f"<form method='post' action='/tickets/{esc(number)}/take' style='display:inline'>"
+                f"<form method='post' action='/tickets/{esc(number)}/take' class='inline-form'>"
                 "<button class='btn btn-primary'>Взять в работу</button></form> "
             )
             for target in ALLOWED_TRANSITIONS.get(str(ticket["status"]), ()):
                 actions += (
-                    f"<form method='post' action='/tickets/{esc(number)}/status' style='display:inline'>"
+                    f"<form method='post' action='/tickets/{esc(number)}/status' class='inline-form'>"
                     f"<input type='hidden' name='status' value='{esc(target)}'>"
                     f"<button class='btn btn-secondary'>→ {esc(STATUS_LABELS.get(target, target))}</button>"
                     "</form> "
@@ -442,18 +442,18 @@ def register(application, config) -> None:
             if ticket["status"] == "resolved":
                 actions += (
                     f"<form method='post' action='/tickets/{esc(number)}/return'"
-                    " class='actions' style='display:inline-flex'>"
+                    " class='inline-actions'>"
                     "<input name='message' placeholder='Причина возврата'>"
                     "<button class='btn btn-danger'>Вернуть в работу</button></form> "
                 )
             if ticket["ticket_type"] == "interaction" and ticket["status"] != "escalated":
                 actions += (
-                    f"<form method='post' action='/tickets/{esc(number)}/escalate' style='display:inline'>"
+                    f"<form method='post' action='/tickets/{esc(number)}/escalate' class='inline-form'>"
                     "<button class='btn btn-danger'>Эскалировать в инцидент</button></form> "
                 )
             if ticket["ticket_type"] == "incident":
                 actions += (
-                    f"<form method='post' action='/tickets/{esc(number)}/change' style='display:inline'>"
+                    f"<form method='post' action='/tickets/{esc(number)}/change' class='inline-form'>"
                     "<button class='btn btn-secondary'>Создать изменение</button></form> "
                 )
         groups = itsm.list_groups()
@@ -503,10 +503,10 @@ def register(application, config) -> None:
                 "Редактировать заявку",
                 f"<form method='post' action='/tickets/{esc(number)}/edit'"
                 " class='grid'>"
-                "<div style='grid-column:1/-1'><label>Тема</label>"
+                "<div class='span-all'><label>Тема</label>"
                 f"<input name='title' value='{esc(ticket.get('title') or '')}'"
                 " required></div>"
-                "<div style='grid-column:1/-1'><label>Описание</label>"
+                "<div class='span-all'><label>Описание</label>"
                 f"<textarea name='description' rows='3'>"
                 f"{esc(ticket.get('description') or '')}</textarea></div>"
                 f"<div><label>Приоритет</label><select name='priority'>"
@@ -526,7 +526,7 @@ def register(application, config) -> None:
                   if can_write else ""),)
             + card("Ход работ", act_html
                    + (f"<form method='post' action='/tickets/{esc(number)}/comment'>"
-                      "<textarea name='message' rows='2' style='width:100%'></textarea>"
+                      "<textarea name='message' rows='2'></textarea>"
                       "<label><input type='checkbox' name='is_public' value='1'> Видно заявителю</label> "
                       "<button class='btn btn-primary'>Добавить запись</button></form>"
                       if can_write else ""))
@@ -812,7 +812,7 @@ def register(application, config) -> None:
                 for item in itsm.list_sla_rules()
             )
             + "</select></div>"
-            "<div style='grid-column:1/-1'><label>Описание</label>"
+            "<div class='span-all'><label>Описание</label>"
             "<input name='description'></div>"
             "<div><button class='btn btn-primary'>Создать</button></div></form>",
         )
@@ -1093,16 +1093,16 @@ def register(application, config) -> None:
                 f"<select name='printer_device'>{printer_options}</select></div>"
                 "<div><label>Картридж</label>"
                 f"<select name='cartridge_id'>{cartridge_options}</select></div>"
-                "<p class='hint-line muted' style='grid-column:1/-1'>"
+                "<p class='hint-line muted span-all'>"
                 "Если для принтера подходит один картридж, "
                 "он подставится автоматически.</p>"
             )
         body = card(
             "Подать заявку",
             "<form method='get' action='/portal/new' class='actions'>"
-            "<label style='display:flex;align-items:center;gap:8px;margin:0'>"
+            "<label class='inline-field'>"
             "Шаблон "
-            f"<select name='item' data-submit style='max-width:340px'>"
+            f"<select name='item' data-submit class='w-340'>"
             f"{template_options}</select></label>"
             "<noscript><button class='btn btn-secondary'>Показать</button>"
             "</noscript></form>"
@@ -1110,21 +1110,21 @@ def register(application, config) -> None:
             + "<form method='post' action='/portal/tickets' "
             "enctype='multipart/form-data' class='grid'>"
             f"<input type='hidden' name='item_id' value='{int(current['item_id'])}'>"
-            "<div style='grid-column:1/-1'><label>Тема</label>"
+            "<div class='span-all'><label>Тема</label>"
             f"<input name='title' value='{esc(current.get('name') or '')}' "
             "required></div>"
-            "<div style='grid-column:1/-1'>"
+            "<div class='span-all'>"
             "<label>Техника (закреплённая за вами)</label>"
             f"<div class='checkbox-list'>{linked_checks}</div>"
             "<details class='other-ke'>"
             "<summary class='btn btn-secondary'>Другие КЕ</summary>"
             f"<div class='checkbox-list'>{all_checks}</div></details></div>"
             + extra +
-            "<div style='grid-column:1/-1'><label>Что случилось</label>"
+            "<div class='span-all'><label>Что случилось</label>"
             f"<textarea name='description' rows='4' required>"
             f"{esc(current.get('description') or '')}</textarea></div>"
             "<div><label>Вложение</label><input type='file' name='file'></div>"
-            "<div class='actions' style='grid-column:1/-1'>"
+            "<div class='actions span-all'>"
             "<button class='btn btn-primary'>Отправить</button>"
             "<a class='btn btn-ghost' href='/portal'>Отмена</a></div>"
             "</form>",
@@ -1260,9 +1260,9 @@ def register(application, config) -> None:
         decision = ""
         if status == "resolved":
             decision = (
-                f"<form method='post' action='/portal/tickets/{esc(number)}/confirm' style='display:inline'>"
+                f"<form method='post' action='/portal/tickets/{esc(number)}/confirm' class='inline-form'>"
                 "<button class='btn btn-primary'>Подтвердить решение</button></form> "
-                f"<form method='post' action='/portal/tickets/{esc(number)}/return' style='display:inline'>"
+                f"<form method='post' action='/portal/tickets/{esc(number)}/return' class='inline-actions'>"
                 "<input name='message' placeholder='Что не так'>"
                 "<button class='btn btn-danger'>Вернуть в работу</button></form>"
             )
@@ -1278,10 +1278,10 @@ def register(application, config) -> None:
                 "Изменить заявку",
                 f"<form method='post' action='/portal/tickets/{esc(number)}/edit'"
                 " class='grid'>"
-                "<div style='grid-column:1/-1'><label>Тема</label>"
+                "<div class='span-all'><label>Тема</label>"
                 f"<input name='title' value='{esc(ticket.get('title') or '')}'"
                 " required></div>"
-                "<div style='grid-column:1/-1'><label>Описание</label>"
+                "<div class='span-all'><label>Описание</label>"
                 f"<textarea name='description' rows='3' required>"
                 f"{esc(ticket.get('description') or '')}</textarea></div>"
                 f"<div><label>Приоритет</label><select name='priority'>"
@@ -1299,12 +1299,12 @@ def register(application, config) -> None:
                 + f"<p>{esc(ticket.get('description') or '')}</p>"
                 + (f"<p>Решение: {esc(ticket.get('resolution_summary') or '')}</p>"
                    if ticket.get("resolution_summary") else "")
-                + (f"<p class='actions'>{decision}</p>" if decision else ""),
+                + (f"<div class='actions'>{decision}</div>" if decision else ""),
             )
             + edit_form
             + card("Переписка", acts
                    + f"<form method='post' action='/portal/tickets/{esc(number)}/comment'>"
-                   "<textarea name='message' rows='2' style='width:100%'></textarea>"
+                   "<textarea name='message' rows='2'></textarea>"
                    "<button class='btn btn-primary'>Отправить</button></form>")
             + card("Вложения", att_html
                    + f"<form method='post' action='/portal/tickets/{esc(number)}/attach' "
