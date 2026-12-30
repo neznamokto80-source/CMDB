@@ -1859,7 +1859,12 @@ class ITSMService:
         )
 
     def portal_confirm(self, ticket_number: str, login: str) -> dict:
-        """Заявитель подтверждает решение: HD → Закрыт."""
+        """Заявитель подтверждает решение: HD → Закрыт.
+
+        Если связанный инцидент уже решён, он закрывается вместе с обращением.
+        Если инцидент ещё не решён, он остаётся открытым, а в его истории
+        поддержки появляется запись о закрытии связанного обращения.
+        """
         user_id = self.requester_user_id_for(login)
         if user_id is None:
             raise NotFoundError("Заявка не найдена")
@@ -1876,6 +1881,39 @@ class ITSMService:
                 conn, int(ticket["ticket_id"]), "approval", str(login),
                 "Заявитель подтвердил решение", moment, 1,
             )
+            child = conn.execute(
+                "SELECT * FROM tickets_data WHERE parent_ticket_id = ?"
+                " AND ticket_type = 'incident' AND valid_to IS NULL"
+                " ORDER BY ticket_id DESC LIMIT 1",
+                (int(ticket["ticket_id"]),),
+            ).fetchone()
+            if child is not None:
+                incident = dict(child)
+                if str(incident.get("status")) == "resolved":
+                    inc_changes = self._apply_sla_status(
+                        incident, "closed", moment
+                    )
+                    inc_changes["status"] = "closed"
+                    self._replace_version(
+                        conn, incident, inc_changes, str(login), moment,
+                    )
+                    self._activity(
+                        conn, int(incident["ticket_id"]), "status_change",
+                        str(login),
+                        f"Закрыт вместе с обращением "
+                        f"{ticket['ticket_number']}: заявитель подтвердил "
+                        "решение",
+                        moment, 0,
+                    )
+                elif str(incident.get("status")) != "closed":
+                    self._activity(
+                        conn, int(incident["ticket_id"]), "comment",
+                        str(login),
+                        f"Связанное обращение {ticket['ticket_number']}"
+                        " закрыто заявителем. Инцидент не решён и остаётся "
+                        "открытым",
+                        moment, 0,
+                    )
         return merged
 
     def return_to_work(self, ticket_number: str, user: str | None = None,
