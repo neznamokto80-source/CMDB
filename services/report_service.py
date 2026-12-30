@@ -212,7 +212,7 @@ class ReportService:
                 f"SELECT COALESCE(NULLIF(TRIM(cabinet), ''), '—') AS cabinet,"
                 f" COUNT(*) AS total FROM {table} WHERE valid_to IS NULL"
                 " AND IFNULL(is_draft, 0) = 0"
-                " GROUP BY 1"
+                " GROUP BY COALESCE(NULLIF(TRIM(cabinet), ''), '—')"
             )
             for row in rows:
                 cabinet = str(row["cabinet"])
@@ -354,7 +354,7 @@ class ReportService:
             " FROM users u JOIN user_equipment ue ON ue.user_login = u.login"
             "   AND ue.valid_to IS NULL"
             " WHERE u.valid_to IS NULL AND IFNULL(u.is_draft, 0) = 0"
-            " GROUP BY u.login"
+            " GROUP BY u.login, u.fio, u.department"
             " ORDER BY devices DESC, u.login"
         )
         return columns, [dict(row) for row in rows]
@@ -371,7 +371,8 @@ class ReportService:
                 f"SELECT COALESCE(NULLIF(TRIM(model), ''), '—') AS model,"
                 f" COUNT(*) AS total FROM {table} WHERE valid_to IS NULL"
                 " AND IFNULL(is_draft, 0) = 0"
-                " GROUP BY 1 ORDER BY total DESC, model"
+                " GROUP BY COALESCE(NULLIF(TRIM(model), ''), '—')"
+                " ORDER BY total DESC, model"
             )
             for row in rows:
                 result.append(

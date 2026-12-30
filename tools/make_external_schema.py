@@ -23,6 +23,20 @@ from db.connection import ensure_database  # noqa: E402
 from db.migrations import SCHEMA_VERSION  # noqa: E402
 
 
+def _identity_columns(conn, table: str) -> set[str]:
+    """Колонки INTEGER PRIMARY KEY AUTOINCREMENT таблицы."""
+    row = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type='table' AND name=?", (table,),
+    ).fetchone()
+    sql = str(row[0]) if row and row[0] else ""
+    if "AUTOINCREMENT" not in sql.upper():
+        return set()
+    return {
+        str(info[1]) for info in conn.execute(f"PRAGMA table_info({table})")
+        if info[5] and "INT" in str(info[2]).upper()
+    }
+
+
 def _literal(value) -> str:
     """Значение для SQL-литерала (строки экранируются)."""
     if value is None:
@@ -66,6 +80,11 @@ def build(path: Path) -> Path:
             if not rows:
                 continue
             columns = list(rows[0].keys())
+            # Колонки с автоинкрементом не пишем явно: во внешних СУБД
+            # (IDENTITY / GENERATED AS IDENTITY) счётчик остался бы на 1,
+            # и первая же новая запись получила бы занятый ключ.
+            identity = _identity_columns(conn, table)
+            columns = [col for col in columns if col not in identity]
             parts.append(
                 f"INSERT OR IGNORE INTO {table}"
                 f"({', '.join(columns)}) VALUES"

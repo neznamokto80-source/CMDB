@@ -437,6 +437,12 @@ class ExternalDialect(Dialect):
 
     def translate_table(self, statement: str,
                         extra_indexed: dict | None = None) -> str:
+        # Значения по умолчанию в DDL тоже бывают функциями SQLite:
+        # DEFAULT (datetime('now')). Переводим их до разбора колонок.
+        statement = re.sub(
+            r"datetime\s*\(\s*'now'\s*\)", self.timestamp_now(), statement,
+            flags=re.IGNORECASE,
+        )
         match = re.match(
             r"(\s*CREATE\s+TABLE\s+)(IF\s+NOT\s+EXISTS\s+)?"
             r'("[^"]+"|\w+)\s*\((.*)\)\s*$',

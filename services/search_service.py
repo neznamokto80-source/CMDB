@@ -107,24 +107,28 @@ class SearchService:
 
     # --- частные выборки ---------------------------------------------
     def _workplaces(self, like: str | None, limit: int) -> list[dict]:
+        # Подзапрос в обёртке: псевдоним devices нельзя использовать в WHERE
+        # (PostgreSQL и MSSQL требуют здесь имя колонки или выражение).
         sql = (
-            "SELECT w.code, w.location, w.user_login, w.status, u.fio,"
+            "SELECT * FROM (SELECT w.code, w.location, w.user_login, w.status, u.fio,"
             " (SELECT GROUP_CONCAT(e.equipment_no, ', ')"
             "   FROM workplace_equipment e"
-            "   WHERE e.workplace_code = w.code AND e.valid_to IS NULL) AS devices"
+            "   WHERE e.workplace_code = w.code AND e.valid_to IS NULL) AS devices,"
+            " w.valid_to, w.is_draft"
             " FROM workplaces w"
             " LEFT JOIN users u ON u.login = w.user_login AND u.valid_to IS NULL"
-            " WHERE w.valid_to IS NULL AND IFNULL(w.is_draft, 0) = 0"
+            ") AS w_all"
+            " WHERE w_all.valid_to IS NULL AND IFNULL(w_all.is_draft, 0) = 0"
         )
         params: list = []
         if like is not None:
             sql += (
-                " AND (cf(w.code) LIKE ? OR cf(w.location) LIKE ?"
-                " OR cf(w.user_login) LIKE ? OR cf(u.fio) LIKE ?"
-                " OR cf(devices) LIKE ?)"
+                " AND (cf(w_all.code) LIKE ? OR cf(w_all.location) LIKE ?"
+                " OR cf(w_all.user_login) LIKE ? OR cf(w_all.fio) LIKE ?"
+                " OR cf(w_all.devices) LIKE ?)"
             )
             params.extend([like] * 5)
-        sql += " ORDER BY w.code LIMIT ?"
+        sql += " ORDER BY w_all.code LIMIT ?"
         params.append(int(limit))
         rows = self.db.query(sql, params)
         return [

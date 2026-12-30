@@ -1,5 +1,5 @@
 -- Полная схема CMDB для внешних СУБД.
--- Сгенерировано tools/make_external_schema.py (схема v37).
+-- Сгенерировано tools/make_external_schema.py (схема v39).
 -- Не правьте вручную: пересоберите скриптом.
 
 CREATE TABLE workplaces_data (
@@ -819,16 +819,25 @@ CREATE TABLE cartridges (
                 deleted       INTEGER NOT NULL DEFAULT 0
             );
 
-CREATE TABLE "app_users" ( id INTEGER PRIMARY KEY AUTOINCREMENT, login TEXT NOT NULL UNIQUE, full_name TEXT, department TEXT, role TEXT NOT NULL DEFAULT 'viewer' CHECK (role IN ('admin','editor','viewer','requester')), password_hash TEXT NOT NULL, password_salt TEXT NOT NULL, is_active INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL, last_login TEXT, must_change_password INTEGER NOT NULL DEFAULT 0, password_changed_at TEXT, failed_count INTEGER NOT NULL DEFAULT 0, locked_until TEXT, password_algo TEXT NOT NULL DEFAULT 'pbkdf2_sha256', password_iterations INTEGER NOT NULL DEFAULT 0, reset_keyword_hash TEXT, reset_keyword_salt TEXT, allow_admin_reset INTEGER NOT NULL DEFAULT 1, user_id INTEGER);
+CREATE TABLE "app_users" ( id INTEGER PRIMARY KEY AUTOINCREMENT, login TEXT NOT NULL UNIQUE, full_name TEXT, department TEXT, role TEXT NOT NULL DEFAULT 'viewer' CHECK (role IN ('admin','editor','viewer','requester')), password_hash TEXT NOT NULL, password_salt TEXT NOT NULL, is_active INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL, last_login TEXT, must_change_password INTEGER NOT NULL DEFAULT 0, password_changed_at TEXT, failed_count INTEGER NOT NULL DEFAULT 0, locked_until TEXT, password_algo TEXT NOT NULL DEFAULT 'pbkdf2_sha256', password_iterations INTEGER NOT NULL DEFAULT 0, reset_keyword_hash TEXT, reset_keyword_salt TEXT, allow_admin_reset INTEGER NOT NULL DEFAULT 1, user_id INTEGER, totp_enabled INTEGER NOT NULL DEFAULT 0, totp_secret TEXT, totp_confirmed_at TEXT, totp_failed_count INTEGER NOT NULL DEFAULT 0, totp_locked_until TEXT);
 
-INSERT OR IGNORE INTO statuses(status_id, code, label, applies_to, sort_order, comment, is_system, deleted, created_by) VALUES
-    (1, 'active', 'Активен', 'all', 10, NULL, 0, 0, ''),
-    (2, 'repair', 'В ремонте', 'equipment', 20, NULL, 0, 0, ''),
-    (3, 'storage', 'На складе', 'equipment', 30, NULL, 0, 0, ''),
-    (4, 'written_off', 'Списан', 'equipment', 40, NULL, 0, 0, ''),
-    (5, 'works', 'Работает', 'user', 50, NULL, 0, 0, ''),
-    (6, 'fired', 'Уволен', 'user', 60, NULL, 0, 0, ''),
-    (13, 'deleted', 'Удалён', 'all', 900, NULL, 1, 0, '');
+CREATE TABLE user_recovery_codes (
+            code_id    INTEGER PRIMARY KEY AUTOINCREMENT,
+            login      TEXT NOT NULL,
+            code_hash  TEXT NOT NULL,
+            used       INTEGER NOT NULL DEFAULT 0,
+            used_at    TEXT,
+            created_at TEXT NOT NULL DEFAULT ''
+        );
+
+INSERT OR IGNORE INTO statuses(code, label, applies_to, sort_order, comment, is_system, deleted, created_by) VALUES
+    ('active', 'Активен', 'all', 10, NULL, 0, 0, ''),
+    ('repair', 'В ремонте', 'equipment', 20, NULL, 0, 0, ''),
+    ('storage', 'На складе', 'equipment', 30, NULL, 0, 0, ''),
+    ('written_off', 'Списан', 'equipment', 40, NULL, 0, 0, ''),
+    ('works', 'Работает', 'user', 50, NULL, 0, 0, ''),
+    ('fired', 'Уволен', 'user', 60, NULL, 0, 0, ''),
+    ('deleted', 'Удалён', 'all', 900, NULL, 1, 0, '');
 
 INSERT OR IGNORE INTO entity_types(code, title) VALUES
     ('pc', 'ПК'),
@@ -1173,6 +1182,9 @@ CREATE INDEX ix_license_devices_license
 CREATE UNIQUE INDEX ux_cartridges_model_current ON cartridges(model) WHERE deleted = 0;
 
 CREATE INDEX ix_audit_device ON audit_log(device_id, changed_at DESC);
+
+CREATE INDEX ix_user_recovery_codes_login
+            ON user_recovery_codes(login, used);
 
 CREATE VIEW workplaces AS
     SELECT w.row_id, w.workplace_id, c.value_text AS code,

@@ -1260,27 +1260,37 @@ def create_app(path: str | None = None,
     application.state.settings = settings
     application.state.config = config
     application.state.database = database
+    # db_path — всегда путь (каталог данных): от него ждут .name и .parent.
+    # Для внешней СУБД это локальный каталог данных, а не файл.
+    external = bool(getattr(database, "is_external", False))
     application.state.db_path = (
-        database.target if getattr(database, "is_external", False)
-        else database_path(path)
+        Path(database.path) if external else database_path(path)
     )
-    # itsm.db: миграция и открытие.
-    try:
-        from db.itsm_migration import migrate_itsm
-        from db.connection import Database as _Db
-        if os.environ.get("CMDB_ITSM_DB"):
-            itsm_path = Path(os.environ.get("CMDB_ITSM_DB"))
-        elif path is not None or os.environ.get("CMDB_WEB_DB"):
-            itsm_path = application.state.db_path.parent / "itsm.db"
-        else:
-            itsm_path = config.itsm_db_path
-        migrate_itsm(application.state.db_path, itsm_path)
-        application.state.itsm_database = _Db(itsm_path)
-        application.state.itsm_db_path = itsm_path
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("Миграция ITSM не выполнена: %s", exc)
+    application.state.db_target = (
+        database.target if external else str(application.state.db_path)
+    )
+    # ITSM: для внешней СУБД таблицы тикетов лежат в той же базе,
+    # отдельный файл itsm.db не нужен.
+    if external:
         application.state.itsm_database = database
         application.state.itsm_db_path = application.state.db_path
+    else:
+        try:
+            from db.itsm_migration import migrate_itsm
+            from db.connection import Database as _Db
+            if os.environ.get("CMDB_ITSM_DB"):
+                itsm_path = Path(os.environ.get("CMDB_ITSM_DB"))
+            elif path is not None or os.environ.get("CMDB_WEB_DB"):
+                itsm_path = application.state.db_path.parent / "itsm.db"
+            else:
+                itsm_path = config.itsm_db_path
+            migrate_itsm(application.state.db_path, itsm_path)
+            application.state.itsm_database = _Db(itsm_path)
+            application.state.itsm_db_path = itsm_path
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Миграция ITSM не выполнена: %s", exc)
+            application.state.itsm_database = database
+            application.state.itsm_db_path = application.state.db_path
     sessions = WebSessionService(
         database, settings.secret, settings.idle_minutes,
         settings.admin_idle_minutes, settings.absolute_hours,
@@ -1429,7 +1439,7 @@ def create_app(path: str | None = None,
             {
                 "ok": True,
                 "version": APP_VERSION,
-                "database": str(application.state.db_path),
+                "database": str(getattr(application.state, "db_target", application.state.db_path)),
                 "schema_version": database.schema_version(),
                 "counts": database.stats(),
                 "disk_free_mb": free // (1024 * 1024),
@@ -4342,7 +4352,7 @@ def create_app(path: str | None = None,
             "<label>Путь к файлу .db</label>"
             f"<input value='{esc(cfg.db_path)}' readonly></div></div>"
             f"<p class='muted'>Сейчас открыта база: "
-            f"{esc(application.state.db_path)}</p>"
+            f"{esc(getattr(application.state, 'db_target', application.state.db_path))}</p>"
             "<form method='post' action='/settings/database'>"
             "<div class='grid'>"
             "<div><label>Движок</label>"
@@ -5075,7 +5085,7 @@ def create_app(path: str | None = None,
             phone_card
             + card("Сервер работает",
                  f"<p>Адрес: <b>{esc(request.base_url)}</b></p>"
-                 f"<p>База: <code>{esc(application.state.db_path)}</code></p>"
+                 f"<p>База: <code>{esc(getattr(application.state, 'db_target', application.state.db_path))}</code></p>"
                  f"<p>Схема: v{esc(database.schema_version())}</p>"
                  f"<p class='muted'>{esc(counts)}</p>")
             + card("Вложения",

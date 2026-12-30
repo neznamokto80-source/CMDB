@@ -127,7 +127,7 @@ class StatusRepository:
                 f"SELECT status FROM {table} WHERE valid_to IS NULL AND status = ?"
                 for table in STATUS_TABLES
             )
-            + ")"
+            + ") AS status_usage"
         )
         return int(self.db.scalar(sql, (code,) * len(STATUS_TABLES), default=0))
 

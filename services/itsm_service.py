@@ -158,21 +158,36 @@ class ITSMService:
             return []
 
     def _ensure_stats_tables(self, conn) -> None:
-        conn.execute("""CREATE TABLE IF NOT EXISTS itsm_user_stats (
-            user_id INTEGER PRIMARY KEY, total_tickets INTEGER NOT NULL DEFAULT 0,
+        # Сначала проверка существования: во внешних СУБД (MSSQL) повторный
+        # CREATE TABLE с ошибкой внутри транзакции делает её неоткатываемой.
+        # Первичный ключ объявлен отдельной строкой: так перевод диалектов
+        # не делает из user_id/device_id IDENTITY (MSSQL не даёт вставить
+        # в IDENTITY явное значение).
+        from db.introspect import table_exists
+        tables = (
+            ("itsm_user_stats",
+             """CREATE TABLE IF NOT EXISTS itsm_user_stats (
+            user_id INTEGER NOT NULL, total_tickets INTEGER NOT NULL DEFAULT 0,
             active_tickets INTEGER NOT NULL DEFAULT 0, past_tickets INTEGER NOT NULL DEFAULT 0,
-            last_ticket_number TEXT, last_ticket_at TEXT)""")
-        conn.execute("""CREATE TABLE IF NOT EXISTS itsm_device_stats (
-            device_id INTEGER PRIMARY KEY, total_tickets INTEGER NOT NULL DEFAULT 0,
+            last_ticket_number TEXT, last_ticket_at TEXT, PRIMARY KEY (user_id))"""),
+            ("itsm_device_stats",
+             """CREATE TABLE IF NOT EXISTS itsm_device_stats (
+            device_id INTEGER NOT NULL, total_tickets INTEGER NOT NULL DEFAULT 0,
             active_tickets INTEGER NOT NULL DEFAULT 0, last_ticket_number TEXT,
-            last_ticket_at TEXT)""")
-        conn.execute("""CREATE TABLE IF NOT EXISTS itsm_group_stats (
-            group_id INTEGER PRIMARY KEY, group_name TEXT, department TEXT,
+            last_ticket_at TEXT, PRIMARY KEY (device_id))"""),
+            ("itsm_group_stats",
+             """CREATE TABLE IF NOT EXISTS itsm_group_stats (
+            group_id INTEGER NOT NULL, group_name TEXT, department TEXT,
             active_tickets INTEGER NOT NULL DEFAULT 0, closed_tickets INTEGER NOT NULL DEFAULT 0,
-            overdue_tickets INTEGER NOT NULL DEFAULT 0)""")
-        conn.execute("""CREATE TABLE IF NOT EXISTS itsm_period_stats (
+            overdue_tickets INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (group_id))"""),
+            ("itsm_period_stats",
+             """CREATE TABLE IF NOT EXISTS itsm_period_stats (
             period TEXT PRIMARY KEY, created_count INTEGER NOT NULL DEFAULT 0,
-            closed_count INTEGER NOT NULL DEFAULT 0, active_count INTEGER NOT NULL DEFAULT 0)""")
+            closed_count INTEGER NOT NULL DEFAULT 0, active_count INTEGER NOT NULL DEFAULT 0)"""),
+        )
+        for name, ddl in tables:
+            if not table_exists(conn, name):
+                conn.execute(ddl)
 
     def _is_past_status(self, status) -> bool:
         return str(status) in ("closed", "cancelled")
@@ -404,13 +419,18 @@ class ITSMService:
         ) is None:
             raise NotFoundError("Учётная запись не найдена")
         with self.db.transaction() as conn:
-            conn.execute(
-                "INSERT INTO assignment_group_members(group_id, app_user_id,"
-                " is_lead) VALUES (?,?,?)"
-                " ON CONFLICT(group_id, app_user_id) DO UPDATE SET"
-                " is_lead = excluded.is_lead",
-                (int(group_id), int(app_user_id), 1 if is_lead else 0),
+            # Портативный upsert: UPDATE, а при отсутствии строки — INSERT.
+            updated = conn.execute(
+                "UPDATE assignment_group_members SET is_lead = ?"
+                " WHERE group_id = ? AND app_user_id = ?",
+                (1 if is_lead else 0, int(group_id), int(app_user_id)),
             )
+            if getattr(updated, "rowcount", 0) == 0:
+                conn.execute(
+                    "INSERT INTO assignment_group_members(group_id,"
+                    " app_user_id, is_lead) VALUES (?,?,?)",
+                    (int(group_id), int(app_user_id), 1 if is_lead else 0),
+                )
             AuditRepository.write(
                 conn, "assignment_group_members",
                 f"{int(group_id)}:{int(app_user_id)}", "ATTACH", now_utc(),
@@ -669,11 +689,16 @@ class ITSMService:
             if tail.isdigit():
                 last = max(last, int(tail))
         last += 1
-        conn.execute(
-            "INSERT INTO ticket_counters(ticket_type, last_number) VALUES (?,?)"
-            " ON CONFLICT(ticket_type) DO UPDATE SET last_number = excluded.last_number",
-            (ticket_type, last),
+        updated = conn.execute(
+            "UPDATE ticket_counters SET last_number = ? WHERE ticket_type = ?",
+            (last, ticket_type),
         )
+        if getattr(updated, "rowcount", 0) == 0:
+            conn.execute(
+                "INSERT INTO ticket_counters(ticket_type, last_number)"
+                " VALUES (?,?)",
+                (ticket_type, last),
+            )
         return f"{prefix}-{last:05d}"
 
     # ------------------------------------------------------------------ #
@@ -682,9 +707,8 @@ class ITSMService:
 
     def _has_column(self, table: str, column: str) -> bool:
         try:
-            cols = {r[1] for r in self.db.connection().execute(
-                f"PRAGMA table_info({table})").fetchall()}
-            return column in cols
+            from db.introspect import table_columns
+            return column in table_columns(self.db.connection(), table)
         except Exception:  # noqa: BLE001
             return False
 
@@ -853,9 +877,13 @@ class ITSMService:
             " WHERE row_id = ? AND valid_to IS NULL",
             (moment, int(current["row_id"])),
         )
-        available = {r[1] for r in conn.execute(
-            "PRAGMA table_info(tickets_data)").fetchall()}
-        cols = [name for name in TICKET_COLUMNS if name in available]
+        from db.introspect import table_columns
+        available = table_columns(conn, "tickets_data")
+        # created_by добавляется ниже отдельно (автор новой версии).
+        cols = [
+            name for name in TICKET_COLUMNS
+            if name in available and name != "created_by"
+        ]
         placeholders = ", ".join("?" for _ in cols)
         values = [merged.get(name) for name in cols]
         values += [author, moment]
