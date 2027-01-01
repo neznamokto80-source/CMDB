@@ -1375,6 +1375,16 @@ def create_app(path: str | None = None,
                            "", nonce, theme="dark"),
                     status_code=403,
                 )
+        # Роль «просмотр» не делает ни одного изменяющего POST. Исключение —
+        # служебные действия сеанса и смена своего пароля.
+        if (account is not None
+                and access.role_of(account) == "viewer"
+                and access.post_denied(account, request.method)
+                and request.url.path not in (
+                    "/login", "/logout", "/password", "/keyword",
+                    "/forgot-password",
+                )):
+            return _denied(account, theme=_theme_of(request))
         if account is not None and (
             account.get("must_change_password")
             or account.get("password_expired")
@@ -1676,7 +1686,20 @@ def create_app(path: str | None = None,
         account = _login_or_none(request)
         if account is None:
             return _login_redirect()
-        result = auth.setup_totp(str(account["login"]))
+        form = await request.form()
+        login = str(account["login"])
+        password = str(form.get("password") or "")
+        code = str(form.get("code") or "")
+        error = ""
+        if not auth.verify_current_password(login, password):
+            error = "Неверный текущий пароль."
+        elif auth.totp_enabled(login) and not auth.verify_totp(login, code):
+            error = "Неверный код 2FA."
+        if error:
+            return _page(request, account, "Моя безопасность",
+                        _security_body(account, error=error),
+                        "/security", status=400)
+        result = auth.setup_totp(login)
         return _page(request, account, "Моя безопасность",
                     _security_body(account, secret=result["secret"],
                                    url=result["otpauth_url"]), "/security")
@@ -1687,8 +1710,22 @@ def create_app(path: str | None = None,
         if account is None:
             return _login_redirect()
         form = await request.form()
-        code = str(form.get("code") or "")
-        codes = auth.confirm_totp(str(account["login"]), code)
+        login = str(account["login"])
+        password = str(form.get("password") or "")
+        error = ""
+        if not auth.verify_current_password(login, password):
+            error = "Неверный текущий пароль."
+        elif auth.totp_enabled(login):
+            # Пока старая 2FA ещё включена, нужен её действующий код.
+            current = str(form.get("current_code") or form.get("old_code") or "")
+            if not auth.verify_totp(login, current):
+                error = "Неверный текущий код 2FA."
+        if error:
+            return _page(request, account, "Моя безопасность",
+                        _security_body(account, error=error),
+                        "/security", status=400)
+        code = str(form.get("code") or form.get("new_code") or "")
+        codes = auth.confirm_totp(login, code)
         if codes is None:
             return _page(request, account, "Моя безопасность",
                         _security_body(account, error="Неверный код"),
@@ -1703,12 +1740,23 @@ def create_app(path: str | None = None,
         if account is None:
             return _login_redirect()
         form = await request.form()
+        login = str(account["login"])
+        password = str(form.get("password") or "")
         code = str(form.get("code") or "")
-        if not auth.verify_totp(str(account["login"]), code):
+        error = ""
+        if not auth.verify_current_password(login, password):
+            error = "Неверный текущий пароль."
+        elif auth.totp_enabled(login) and not auth.verify_totp(login, code):
+            error = "Неверный код 2FA."
+        if error:
             return _page(request, account, "Моя безопасность",
-                        _security_body(account, error="Неверный код"),
+                        _security_body(account, error=error),
                         "/security", status=400)
-        codes = auth.regenerate_recovery_codes(str(account["login"]))
+        codes = auth.regenerate_recovery_codes(login)
+        if codes is None:
+            return _page(request, account, "Моя безопасность",
+                        _security_body(account, error="Сначала включите 2FA."),
+                        "/security", status=400)
         return _page(request, account, "Моя безопасность",
                     _security_body(account, codes=codes), "/security")
 
@@ -1718,12 +1766,19 @@ def create_app(path: str | None = None,
         if account is None:
             return _login_redirect()
         form = await request.form()
+        login = str(account["login"])
+        password = str(form.get("password") or "")
         code = str(form.get("code") or "")
-        if not auth.verify_totp(str(account["login"]), code):
+        error = ""
+        if not auth.verify_current_password(login, password):
+            error = "Неверный текущий пароль."
+        elif auth.totp_enabled(login) and not auth.verify_totp(login, code):
+            error = "Неверный код 2FA."
+        if error:
             return _page(request, account, "Моя безопасность",
-                        _security_body(account, error="Неверный код"),
+                        _security_body(account, error=error),
                         "/security", status=400)
-        auth.disable_totp(str(account["login"]), actor=str(account["login"]))
+        auth.disable_totp(login, actor=login)
         account["totp_enabled"] = 0
         return RedirectResponse("/security", status_code=303)
 
@@ -2676,19 +2731,22 @@ def create_app(path: str | None = None,
         if row is None:
             return HTMLResponse("Вложение не найдено", status_code=404)
         entity = str(row["entity"])
-        if entity == "tickets":
-            # Вложения тикетов: заявитель видит только свои заявки.
-            if str(account.get("role")) == "requester" and not portal_enabled(config):
+        if str(account.get("role")) == "requester":
+            # Заявитель получает только вложения своих заявок. Область
+            # подразделения для него не применяется, чужие записи — 404.
+            if entity != "tickets" or not portal_enabled(config):
                 return HTMLResponse("Вложение не найдено", status_code=404)
-            if str(account.get("role")) == "requester":
-                ticket = services_for(request, account).itsm.portal_ticket(
-                    str(row["entity_key"]), str(account["login"])
-                )
-                if ticket is None:
-                    return HTMLResponse("Вложение не найдено", status_code=404)
-            elif access.denied(account, "read"):
+            ticket = services_for(request, account).itsm.portal_ticket(
+                str(row["entity_key"]), str(account["login"])
+            )
+            if ticket is None:
                 return HTMLResponse("Вложение не найдено", status_code=404)
             record: object = True
+        elif entity == "tickets":
+            # Вложения тикетов: прочие роли читают по общему праву.
+            if access.denied(account, "read"):
+                return HTMLResponse("Вложение не найдено", status_code=404)
+            record = True
         else:
             record = _record(database, account, entity, str(row["entity_key"]))
         if record is None:
@@ -5476,14 +5534,23 @@ def _security_body(account: dict, error: str = "", secret: str | None = None,
         qr = qr_data_uri(url or totp.otpauth_url(secret, login))
         img = (f"<img src='{qr}' alt='QR' class='w-220'>" if qr
                else "<p class='muted'>QR недоступен: установите segno.</p>")
+        current_code_field = (
+            "<div><label>Текущий код 2FA</label>"
+            "<input name='current_code' autocomplete='one-time-code'></div>"
+            if enabled else ""
+        )
         parts.append(
             "<div class='card'><div class='title'>QR-код</div>"
             + img +
             "<p class='muted'>Отсканируйте код приложением-аутентификатором.</p>"
             f"<p><b>Секрет:</b> {esc(secret)}</p>"
             "<form method='post' action='/security/confirm'><div class='grid'>"
-            "<div><label>Код из приложения</label>"
-            "<input name='code' autocomplete='one-time-code'></div></div>"
+            "<div><label>Текущий пароль</label>"
+            "<input type='password' name='password' autocomplete='current-password'>"
+            "</div>"
+            + current_code_field
+            + "<div><label>Новый код из приложения</label>"
+              "<input name='code' autocomplete='one-time-code'></div></div>"
             "<div class='actions'><button class='btn btn-primary'>Подтвердить</button>"
             "</div></form></div>"
         )
@@ -5492,12 +5559,22 @@ def _security_body(account: dict, error: str = "", secret: str | None = None,
             "<div class='card'><div class='title'>2FA включена</div>"
             f"<p class='muted'>Подтверждена: {esc(confirmed or '—')}</p>"
             "<form method='post' action='/security/regenerate'><div class='grid'>"
-            "<div><label>Код 2FA</label><input name='code'></div></div>"
+            "<div><label>Текущий пароль</label>"
+            "<input type='password' name='password' autocomplete='current-password'>"
+            "</div><div><label>Код 2FA</label><input name='code'></div></div>"
             "<div class='actions'><button class='btn btn-secondary'>Перевыпустить коды</button>"
             "</div></form>"
             "<form method='post' action='/security/disable'><div class='grid'>"
-            "<div><label>Код 2FA</label><input name='code'></div></div>"
+            "<div><label>Текущий пароль</label>"
+            "<input type='password' name='password' autocomplete='current-password'>"
+            "</div><div><label>Код 2FA</label><input name='code'></div></div>"
             "<div class='actions'><button class='btn btn-danger'>Выключить 2FA</button>"
+            "</div></form>"
+            "<form method='post' action='/security/setup'><div class='grid'>"
+            "<div><label>Текущий пароль</label>"
+            "<input type='password' name='password' autocomplete='current-password'>"
+            "</div><div><label>Код 2FA</label><input name='code'></div></div>"
+            "<div class='actions'><button class='btn btn-secondary'>Перевыпустить 2FA</button>"
             "</div></form></div>"
         )
     else:
@@ -5505,6 +5582,8 @@ def _security_body(account: dict, error: str = "", secret: str | None = None,
             "<div class='card'><div class='title'>Двухфакторная аутентификация</div>"
             "<p class='muted'>2FA выключена. Включите, чтобы защитить вход.</p>"
             "<form method='post' action='/security/setup'>"
+            "<div><label>Текущий пароль</label>"
+            "<input type='password' name='password' autocomplete='current-password'></div>"
             "<div class='actions'><button class='btn btn-primary'>Включить</button>"
             "</div></form></div>"
         )

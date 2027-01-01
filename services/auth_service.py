@@ -133,6 +133,9 @@ class AuthService:
         self.events = AuthEventRepository(database)
         self.attempts = LoginAttemptRepository(database)
         self.history = PasswordHistoryRepository(database)
+        # Неподтверждённые секреты 2FA: хранятся отдельно, пока клиент не
+        # подтвердит новый код. Действующая 2FA при этом не выключается.
+        self._pending_totp: dict[str, str] = {}
 
     # ------------------------------------------------------------------ #
     #  Первый запуск
@@ -359,17 +362,29 @@ class AuthService:
     def is_totp_enabled(self, login: str) -> bool:
         return self.totp_enabled(login)
 
+    def verify_current_password(self, login: str, password: str) -> bool:
+        """Проверяет текущий пароль учётной записи."""
+        row = self.row_of(login)
+        if row is None or not int(row.get("is_active") or 0):
+            return False
+        iterations = int(row.get("password_iterations") or 0)
+        return check_password(
+            str(password or ""), str(row.get("password_salt") or ""),
+            str(row.get("password_hash") or ""),
+            iterations if iterations > 0 else LEGACY_ITERATIONS,
+        )
+
     def setup_totp(self, login: str) -> dict:
-        """Готовит секрет и URL для QR. Включение не активно до подтверждения."""
+        """Готовит секрет и URL для QR. Включение не активно до подтверждения.
+
+        Действующий секрет в базе не меняется: старая 2FA работает, пока
+        новый код не подтверждён.
+        """
         from services import totp
 
         text = normalize_login(login)
         secret = totp.generate_secret()
-        self.db.execute(
-            "UPDATE app_users SET totp_secret = ?, totp_enabled = 0, "
-            "totp_confirmed_at = NULL WHERE login = ?",
-            (secret, text),
-        )
+        self._pending_totp[text] = secret
         return {
             "secret": secret,
             "otpauth_url": totp.otpauth_url(secret, text),
@@ -381,16 +396,19 @@ class AuthService:
         from services import totp
 
         text = normalize_login(login)
-        row = self._totp_row(text)
-        if row is None or not row.get("totp_secret"):
-            return None
-        secret = str(row.get("totp_secret"))
+        secret = self._pending_totp.get(text)
+        if not secret:
+            row = self._totp_row(text)
+            if row is None or not row.get("totp_secret"):
+                return None
+            secret = str(row.get("totp_secret"))
         if not totp.verify_totp(secret, code):
             return None
         # Коды восстановления: 8 штук, показываются один раз.
         import secrets as _s
 
         codes = [_s.token_hex(4).upper() for _ in range(8)]
+        self._pending_totp.pop(text, None)
         self.db.execute(
             "DELETE FROM user_recovery_codes WHERE login = ?", (text,)
         )
@@ -402,9 +420,10 @@ class AuthService:
                 (text, digest, now_utc()),
             )
         self.db.execute(
-            "UPDATE app_users SET totp_enabled = 1, totp_confirmed_at = ?, "
-            "totp_failed_count = 0, totp_locked_until = NULL WHERE login = ?",
-            (now_utc(), text),
+            "UPDATE app_users SET totp_secret = ?, totp_enabled = 1, "
+            "totp_confirmed_at = ?, totp_failed_count = 0, "
+            "totp_locked_until = NULL WHERE login = ?",
+            (secret, now_utc(), text),
         )
         self.events.add("totp_enabled", actor=text, target=text,
                         details="2FA включена")
@@ -413,6 +432,7 @@ class AuthService:
 
     def disable_totp(self, login: str, actor: str = "") -> None:
         text = normalize_login(login)
+        self._pending_totp.pop(text, None)
         self.db.execute(
             "UPDATE app_users SET totp_enabled = 0, totp_secret = NULL, "
             "totp_confirmed_at = NULL, totp_failed_count = 0, "

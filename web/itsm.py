@@ -60,6 +60,15 @@ def register(application, config) -> None:
             return None, JSONResponse({"detail": "Нет прав"}, status_code=403)
         return account, None
 
+    def _portal_html(request: Request):
+        """Вход и роль для HTML-маршрутов портала: viewer — 403."""
+        account = _login_or_none(request)
+        if account is None:
+            return None, _login_redirect()
+        if not access.allowed(account, "portal"):
+            return None, _denied(account)
+        return account, None
+
     @application.get("/api/tickets")
     def api_tickets(request: Request, type: str = "", status: str = "",
                     mine: int = 0, mygroups: int = 0, overdue: int = 0,
@@ -987,9 +996,9 @@ def register(application, config) -> None:
     # --- Портал заявителя ----------------------------------------------
     @application.get("/portal", response_class=HTMLResponse)
     def portal_home(request: Request):
-        account = _login_or_none(request)
-        if account is None:
-            return _login_redirect()
+        account, denied = _portal_html(request)
+        if denied is not None:
+            return denied
         itsm = services_for(request, account).itsm
         items = itsm.catalog_items()
         wanted = {"password-reset", "hardware-failure", "cartridge-replacement"}
@@ -1017,9 +1026,9 @@ def register(application, config) -> None:
 
     @application.get("/portal/new", response_class=HTMLResponse)
     def portal_new(request: Request, item: int = 0, error: str = ""):
-        account = _login_or_none(request)
-        if account is None:
-            return _login_redirect()
+        account, denied = _portal_html(request)
+        if denied is not None:
+            return denied
         services = services_for(request, account)
         itsm = services.itsm
         templates = itsm.catalog_items()
@@ -1133,9 +1142,9 @@ def register(application, config) -> None:
 
     @application.post("/portal/tickets")
     async def portal_create(request: Request):
-        account = _login_or_none(request)
-        if account is None:
-            return _login_redirect()
+        account, denied = _portal_html(request)
+        if denied is not None:
+            return denied
         form = await request.form()
         login = str(account["login"])
         item_text = str(form.get("item_id") or "").strip()
@@ -1210,9 +1219,9 @@ def register(application, config) -> None:
 
     @application.get("/portal/tickets", response_class=HTMLResponse)
     def portal_tickets(request: Request):
-        account = _login_or_none(request)
-        if account is None:
-            return _login_redirect()
+        account, denied = _portal_html(request)
+        if denied is not None:
+            return denied
         itsm = services_for(request, account).itsm
         tickets = itsm.portal_my_tickets(str(account["login"]))
         rows = [
@@ -1236,9 +1245,9 @@ def register(application, config) -> None:
 
     @application.get("/portal/tickets/{number}", response_class=HTMLResponse)
     def portal_ticket_page(request: Request, number: str, error: str = ""):
-        account = _login_or_none(request)
-        if account is None:
-            return _login_redirect()
+        account, denied = _portal_html(request)
+        if denied is not None:
+            return denied
         ticket = services_for(request, account).itsm.portal_ticket(
             number, str(account["login"])
         )
@@ -1316,9 +1325,9 @@ def register(application, config) -> None:
 
     @application.post("/portal/tickets/{number}/edit")
     async def portal_edit(request: Request, number: str):
-        account = _login_or_none(request)
-        if account is None:
-            return _login_redirect()
+        account, denied = _portal_html(request)
+        if denied is not None:
+            return denied
         form = await request.form()
         try:
             services_for(request, account).itsm.portal_update_ticket(
@@ -1340,9 +1349,9 @@ def register(application, config) -> None:
 
     @application.post("/portal/tickets/{number}/comment")
     async def portal_comment(request: Request, number: str):
-        account = _login_or_none(request)
-        if account is None:
-            return _login_redirect()
+        account, denied = _portal_html(request)
+        if denied is not None:
+            return denied
         form = await request.form()
         try:
             services_for(request, account).itsm.portal_add_comment(
@@ -1354,9 +1363,9 @@ def register(application, config) -> None:
 
     @application.post("/portal/tickets/{number}/attach")
     async def portal_attach(request: Request, number: str):
-        account = _login_or_none(request)
-        if account is None:
-            return _login_redirect()
+        account, denied = _portal_html(request)
+        if denied is not None:
+            return denied
         if services_for(request, account).itsm.portal_ticket(
             number, str(account["login"])
         ) is None:
@@ -1366,9 +1375,9 @@ def register(application, config) -> None:
 
     @application.post("/portal/tickets/{number}/confirm")
     async def portal_confirm(request: Request, number: str):
-        account = _login_or_none(request)
-        if account is None:
-            return _login_redirect()
+        account, denied = _portal_html(request)
+        if denied is not None:
+            return denied
         try:
             services_for(request, account).itsm.portal_confirm(
                 number, str(account["login"])
@@ -1379,9 +1388,9 @@ def register(application, config) -> None:
 
     @application.post("/portal/tickets/{number}/return")
     async def portal_return(request: Request, number: str):
-        account = _login_or_none(request)
-        if account is None:
-            return _login_redirect()
+        account, denied = _portal_html(request)
+        if denied is not None:
+            return denied
         form = await request.form()
         try:
             services_for(request, account).itsm.portal_return_to_work(
