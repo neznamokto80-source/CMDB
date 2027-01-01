@@ -38,6 +38,7 @@ from ui import style
 from ui.design import icons as design_icons
 from ui.design import theme as design_theme
 from ui.dialogs.access_dialog import AccessDialog
+from ui.dialogs.twofa_dialog import TwoFactorDialog
 from ui.dialogs.database_dialog import DatabaseDialog
 from ui.dialogs.help_dialog import HelpDialog
 from ui.dialogs.import_dialog import ImportDialog
@@ -424,6 +425,10 @@ class MainWindow(QMainWindow):
         access_action = QAction("Пользователь и роль…", self)
         access_action.triggered.connect(self.open_access)
         file_menu.addAction(access_action)
+
+        twofa_action = QAction("Двухфакторная аутентификация…", self)
+        twofa_action.triggered.connect(self.open_twofa)
+        file_menu.addAction(twofa_action)
 
         # Веб-версия: запуск и остановка кнопкой. Только администратор.
         self.web_action = QAction("Веб-сервер…", self)
@@ -867,6 +872,10 @@ class MainWindow(QMainWindow):
         self.status.set_user(self.services.user)
         self._update_topbar_user()
         self.apply_roles()
+
+    def open_twofa(self) -> None:
+        """Включение, перевыпуск и выключение 2FA своей учётной записи."""
+        TwoFactorDialog(self.services, self.services.user, self).exec_()
 
     def open_web_server(self) -> None:
         """Запуск и остановка веб-версии кнопкой (только администратор)."""

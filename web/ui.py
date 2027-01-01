@@ -1026,6 +1026,7 @@ def layout(title: str, account: dict | None, body: str, active: str = "",
                 _menu_link("/portal", "Портал заявителя", active),
                 _menu_link("/portal/new", "Подать заявку", active),
                 _menu_link("/portal/tickets", "Мои заявки", active),
+                _menu_link("/security", "Моя безопасность", active),
                 _menu_link("/help", "Справка", active),
             ]
         sync_time = datetime.now().strftime("%H:%M")

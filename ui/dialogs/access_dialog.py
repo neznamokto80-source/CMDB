@@ -406,6 +406,9 @@ class AccessDialog(QDialog):
         self.password_button = QPushButton("Сменить пароль…")
         self.password_button.setObjectName("secondary")
         self.password_button.clicked.connect(self.reset_password)
+        self.twofa_button = QPushButton("Сбросить 2FA")
+        self.twofa_button.setObjectName("secondary")
+        self.twofa_button.clicked.connect(self.reset_twofa)
         self.database_button = QPushButton("База данных…")
         self.database_button.setObjectName("secondary")
         self.database_button.setToolTip(
@@ -425,6 +428,7 @@ class AccessDialog(QDialog):
         buttons.addWidget(self.add_button)
         buttons.addWidget(self.edit_button)
         buttons.addWidget(self.password_button)
+        buttons.addWidget(self.twofa_button)
         buttons.addWidget(self.database_button)
         buttons.addWidget(self.lock_button)
         buttons.addWidget(self.active_button)
@@ -433,7 +437,7 @@ class AccessDialog(QDialog):
         root.addLayout(buttons)
 
         self.action_buttons = (
-            self.edit_button, self.password_button,
+            self.edit_button, self.password_button, self.twofa_button,
             self.lock_button, self.active_button,
         )
         if not self.services.can_admin:
@@ -563,6 +567,26 @@ class AccessDialog(QDialog):
         )
         box.setTextInteractionFlags(Qt.TextSelectableByMouse)
         box.exec_()
+        self.refresh()
+
+    def reset_twofa(self) -> None:
+        """Сбрасывает 2FA выбранной учётной записи (только администратор)."""
+        item = self._selected()
+        if item is None:
+            return
+        answer = QMessageBox.question(
+            self, "Сброс 2FA",
+            f"Сбросить двухфакторную аутентификацию для {item['login']}?",
+        )
+        if answer != QMessageBox.Yes:
+            return
+        try:
+            self.auth.reset_totp(
+                int(item["id"]), actor=str(self.services.user)
+            )
+        except CmdbError as exc:
+            QMessageBox.warning(self, "Сброс 2FA", str(exc))
+            return
         self.refresh()
 
     def toggle_active(self) -> None:

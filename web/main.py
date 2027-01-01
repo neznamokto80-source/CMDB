@@ -1412,8 +1412,8 @@ def create_app(path: str | None = None,
             path = request.url.path
             allowed_prefixes = (
                 "/portal", "/api/portal", "/login", "/logout", "/password",
-                "/forgot-password", "/keyword", "/theme", "/health",
-                "/help", "/favicon.ico", "/attachment/",
+                "/forgot-password", "/keyword", "/security", "/theme",
+                "/health", "/help", "/favicon.ico", "/attachment/",
             )
             if not path.startswith(allowed_prefixes):
                 body = (
