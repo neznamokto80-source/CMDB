@@ -1,6 +1,6 @@
 # Инструменты проверки качества (CI и локально).
 # Установка: python -m pip install -r requirements-dev.txt
-ruff>=0.5
+ruff>=0.17.8
 bandit>=1.7
 pip-audit>=2.7
 coverage>=7.4
