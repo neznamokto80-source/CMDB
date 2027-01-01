@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import os
 import secrets
+import socket
 from types import SimpleNamespace
 
 import pytest
@@ -130,6 +131,13 @@ class _FakeProcess:
         return None
 
 
+def _free_port() -> int:
+    """Свободный локальный порт: тесты не зависят от занятого порта 8000."""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
 def _controller(tmp_path, monkeypatch, cert: str = "", key: str = ""):
     controller = WebServerController(
         root=tmp_path, db_path=tmp_path / "cmdb.db"
@@ -163,7 +171,8 @@ def test_start_local_without_cert_on_local_host(tmp_path, monkeypatch, host):
                         STDOUT=-2),
     )
     controller = _controller(tmp_path, monkeypatch)
-    result = controller.start_local(host, 8000)
+    port = _free_port()
+    result = controller.start_local(host, port)
     assert result["ok"] is True
     assert "Сервер запущен" in result["message"]
     command = captured["command"]
