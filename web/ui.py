@@ -984,7 +984,7 @@ _LINK_ICONS = {
     "/reports": "report",
     "/audit": "history",
     "/cartridges": "device",
-    "/cartridge-movements": "package",
+    "/cartridge-movements": "boxes",
     "/reminders": "bell",
     "/settings": "settings",
     "/accounts": "user",

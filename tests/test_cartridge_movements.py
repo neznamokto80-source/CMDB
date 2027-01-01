@@ -173,6 +173,19 @@ def test_movement_tab_hides_write_forms_for_viewer(qapp, database):
     assert viewer_tab.tables.count() == 3
 
 
+def test_web_menu_cartridge_movements_has_its_own_icon():
+    from web import ui
+
+    icon_name = ui._LINK_ICONS["/cartridge-movements"]
+    assert icon_name != "overview"
+    assert icon_name in ui._ICON_PATHS
+    link = ui._menu_link(
+        "/cartridge-movements", "Движение картриджей", "/cartridge-movements"
+    )
+    assert ui.icon(icon_name) in link
+    assert ui.icon("overview") not in link
+
+
 def test_schema_v41_migration_has_a_pre_migration_backup(tmp_path):
     path = tmp_path / "old.db"
     assert ensure_database(path) is True
@@ -214,6 +227,121 @@ def test_v41_migration_adds_cartridge_history_tables():
         ).fetchone()[0] == SCHEMA_VERSION == 41
     finally:
         conn.close()
+
+
+def test_v40_database_upgrades_to_v41_and_repeats_safely(tmp_path):
+    """Реальная база v40 без новых таблиц и представления обновляется до v41."""
+    path = tmp_path / "v40.db"
+    assert ensure_database(path) is True
+    seed = Database(path)
+    try:
+        services = AppServices(seed, user="tester", role="admin")
+        services.users.create({"login": "ivanov", "fio": "Иванов Иван",
+                               "status": "active"})
+        services.printers.create({"inventory_no": "PRN-0001",
+                                  "model": "HP LaserJet"})
+        seed.execute(
+            "CREATE TABLE tickets_data (row_id INTEGER PRIMARY KEY,"
+            " ticket_number TEXT, requester_user_id INTEGER)"
+        )
+        seed.execute("INSERT INTO tickets_data VALUES (1, 'HD-00001', 1)")
+    finally:
+        seed.close()
+
+    # Приводим схему к настоящей v40: убираем объекты v41 и его версию.
+    conn = sqlite3.connect(path)
+    try:
+        conn.execute("DROP VIEW IF EXISTS v_cartridge_stock")
+        conn.execute("DROP TABLE IF EXISTS cartridge_receipts")
+        conn.execute("DROP TABLE IF EXISTS cartridge_replacements")
+        conn.execute("DELETE FROM schema_version WHERE version > 40")
+        conn.execute(
+            "DELETE FROM schema_docs WHERE object_name IN"
+            " ('cartridge_receipts', 'cartridge_replacements',"
+            " 'v_cartridge_stock')"
+        )
+        conn.commit()
+        assert conn.execute(
+            "SELECT MAX(version) FROM schema_version"
+        ).fetchone()[0] == 40
+    finally:
+        conn.close()
+
+    def snapshot() -> dict:
+        con = sqlite3.connect(path)
+        try:
+            return {
+                "users": con.execute(
+                    "SELECT login, fio FROM users WHERE valid_to IS NULL"
+                    " ORDER BY login"
+                ).fetchall(),
+                "printers": con.execute(
+                    "SELECT inventory_no, model FROM devices"
+                    " WHERE device_type = 'printer' AND valid_to IS NULL"
+                    " ORDER BY inventory_no"
+                ).fetchall(),
+                "cartridges": con.execute(
+                    "SELECT cartridge_id, model FROM cartridges"
+                    " ORDER BY cartridge_id"
+                ).fetchall(),
+                "archive": con.execute(
+                    "SELECT * FROM tickets_data ORDER BY row_id"
+                ).fetchall(),
+            }
+        finally:
+            con.close()
+
+    before = snapshot()
+    assert before["users"] == [("ivanov", "Иванов Иван")]
+    assert before["printers"] == [("PRN-0001", "HP LaserJet")]
+    assert before["archive"] == [(1, "HD-00001", 1)]
+
+    assert ensure_database(path) is False
+    check = Database(path)
+    try:
+        assert check.schema_version() == SCHEMA_VERSION == 41
+        objects = {
+            row[0] for row in check.query(
+                "SELECT name FROM sqlite_master"
+                " WHERE type IN ('table', 'view', 'index')"
+            )
+        }
+        assert {"cartridge_receipts", "cartridge_replacements",
+                "v_cartridge_stock"} <= objects
+        assert {
+            "ix_cartridge_receipts_model_date",
+            "ix_cartridge_replacements_model_date",
+            "ix_cartridge_replacements_device_date",
+        } <= objects
+        assert check.scalar("SELECT COUNT(*) FROM cartridge_receipts") == 0
+        assert check.scalar("SELECT COUNT(*) FROM cartridge_replacements") == 0
+        assert check.scalar("PRAGMA integrity_check") == "ok"
+        docs = {
+            row["object_name"] for row in check.query(
+                "SELECT DISTINCT object_name FROM schema_docs"
+                " WHERE object_name IN ('cartridge_receipts',"
+                " 'cartridge_replacements', 'v_cartridge_stock')"
+            )
+        }
+        assert docs == {"cartridge_receipts", "cartridge_replacements",
+                        "v_cartridge_stock"}
+    finally:
+        check.close()
+    assert snapshot() == before
+    backups = list((tmp_path / "backup").glob("v40_before_v41_*.db"))
+    assert len(backups) == 1
+
+    # Повторный запуск не меняет данные и не создаёт вторую копию.
+    assert ensure_database(path) is False
+    assert snapshot() == before
+    assert len(list((tmp_path / "backup").glob("v40_before_v41_*.db"))) == 1
+    repeat = Database(path)
+    try:
+        assert repeat.schema_version() == 41
+        assert apply_migrations(repeat.connection()) == []
+        assert repeat.scalar("PRAGMA integrity_check") == "ok"
+    finally:
+        repeat.close()
 
 
 def _web_login(client, login: str, password: str) -> str:
