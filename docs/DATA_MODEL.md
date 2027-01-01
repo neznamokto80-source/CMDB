@@ -181,7 +181,7 @@ MAC-адрес хранится единообразно в виде `AA:BB:CC:D
 ключи. `workplaces.code` — `РМ-0001`, `users.login` — `user-0001`,
 техника — `PC-0001`, `LT-0001`, `PRN-0001`, `MON-0001`, `PH-0001`.
 
-## ITSM-контур, связи КЕ и иерархия (схема v26–v29)
+## Связи КЕ, иерархия и история ITSM (схема v26–v40)
 
 * `ci_relation_types` — справочник типов связей КЕ (`connected_to`,
   `powered_by`, `mounted_in`, `depends_on`) с обратными названиями.
@@ -190,16 +190,14 @@ MAC-адрес хранится единообразно в виде `AA:BB:CC:D
   действуют частичные UNIQUE-индексы.
 * `departments`, `locations` — иерархические деревья подразделений и локаций
   (старые плоские значения перенесены с сохранением ID, `parent_id = NULL`).
-* `assignment_groups`, `assignment_group_members` — рабочие группы и состав.
-* `sla_rules` — нормативы реакции и решения по типу и приоритету и
-  текстовое описание правила (`description`).
-* `ticket_counters`, `tickets_data` + VIEW `tickets`, `ticket_devices_data` +
-  VIEW `ticket_devices`, `ticket_activities` — заявки HD, инциденты INC,
-  изменения CHG (SCD2), связанные КЕ, ход работ с признаком `is_public`;
-  прежние `service_jobs_data` перенесены как изменения CHG.
-* `service_catalog_items` — шаблоны портала с `auto_escalate_to_incident`.
-* `app_users.user_id` — привязка учётной записи роли `requester` к
-  пользователю CMDB (`users_data.user_id`).
+* С версии 3.27.0 ITSM вынесен в отдельный продукт. Новые базы CMDB
+  создаются без таблиц и представлений ITSM; в существующих базах таблицы
+  `assignment_groups`, `assignment_group_members`, `sla_rules`,
+  `ticket_counters`, `tickets_data`, `ticket_devices_data`,
+  `ticket_activities`, `service_catalog_items` и представления `tickets`,
+  `ticket_devices` остаются архивом и не удаляются. Счётчики заявок у
+  пользователей читаются из `tickets_data` только на чтение; если таблицы
+  нет, счётчики скрыты. Схема v40, миграция v40 данных не меняет.
 
 ## Миграции
 

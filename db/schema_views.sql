@@ -38,8 +38,6 @@ DROP VIEW IF EXISTS v_phones_history;
 DROP VIEW IF EXISTS v_workplace_equipment_history;
 DROP VIEW IF EXISTS v_user_equipment_history;
 DROP VIEW IF EXISTS ci_relationships;
-DROP VIEW IF EXISTS tickets;
-DROP VIEW IF EXISTS ticket_devices;
 
 -- --- Основные сущности ----------------------------------------------------
 CREATE VIEW workplaces AS
@@ -316,32 +314,3 @@ CREATE VIEW ci_relationships AS
     LEFT JOIN devices c ON c.device_id = r.child_device_id
          AND c.valid_to IS NULL;
 
--- --- Заявки и изменения ---------------------------------------------------
-CREATE VIEW tickets AS
-    SELECT t.row_id, t.ticket_id, t.ticket_number, t.ticket_type, t.title,
-           t.description, t.status, t.priority, t.requester_user_id,
-           ru.login AS requester_login, ru.fio AS requester_fio,
-           t.assignment_group_id, g.code AS assignment_group_code,
-           g.name AS assignment_group_name,
-           t.cartridge_id,
-           t.assignee_app_user_id, au.login AS assignee_login,
-           t.parent_ticket_id, pt.ticket_number AS parent_ticket_number,
-           t.sla_due_at, t.sla_paused_at, t.resolution_summary,
-           t.change_risk, t.rollback_plan, t.created_by,
-           t.valid_from, t.valid_to
-    FROM tickets_data t
-    LEFT JOIN users ru ON ru.user_id = t.requester_user_id
-         AND ru.valid_to IS NULL
-    LEFT JOIN assignment_groups g ON g.group_id = t.assignment_group_id
-    LEFT JOIN app_users au ON au.id = t.assignee_app_user_id
-    LEFT JOIN tickets_data pt ON pt.ticket_id = t.parent_ticket_id
-         AND pt.valid_to IS NULL;
-
-CREATE VIEW ticket_devices AS
-    SELECT td.row_id, td.ticket_id, t.ticket_number, td.device_id,
-           d.device_type, d.inventory_no, d.name,
-           td.valid_from, td.valid_to
-    FROM ticket_devices_data td
-    LEFT JOIN tickets_data t ON t.ticket_id = td.ticket_id
-         AND t.valid_to IS NULL
-    LEFT JOIN devices d ON d.device_id = td.device_id AND d.valid_to IS NULL;

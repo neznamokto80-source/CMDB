@@ -14,29 +14,6 @@ from urllib.parse import quote
 
 from db.attrs import DICT_MENU_CODES, DICT_TITLES
 
-try:
-    from utils.config import load_config
-except Exception:  # noqa: BLE001
-    load_config = None
-
-
-def _portal_enabled() -> bool:
-    import os
-    env = os.environ.get("CMDB_PORTAL_ENABLED")
-    if env is not None and str(env).strip() != "":
-        return str(env).strip().lower() not in (
-            "0", "false", "no", "off", "disabled"
-        )
-    if load_config is not None:
-        try:
-            cfg = load_config()
-            section = cfg.section("portal") if hasattr(cfg, "section") else {}
-            if isinstance(section, dict) and "enabled" in section:
-                return bool(section.get("enabled"))
-        except Exception:  # noqa: BLE001
-            pass
-    return True
-
 #: Тёмная тема (Modern Enterprise Desktop UI).
 DARK = {
     "bg": "#111827",
@@ -869,7 +846,6 @@ SECTIONS: tuple[tuple[str, str, bool], ...] = (
     ("/drafts", "Черновики", False),
     ("/entity/workplaces", "Рабочие места", False),
     ("/entity/users", "Пользователи", False),
-    ("/tickets", "Заявки и изменения", False),
     ("/org", "Подразделения и локации", False),
     ("/software", "Программы и лицензии", False),
     ("/inventory", "Инвентаризация", False),
@@ -893,7 +869,6 @@ REFERENCE_SECTIONS: tuple[tuple[str, str, bool], ...] = ()
 #: Последние разделы.
 LAST_SECTIONS: tuple[tuple[str, str, bool], ...] = (
     ("/reminders", "Напоминания", False),
-    ("/itsm/groups", "Рабочие группы и SLA", True),
     ("/settings", "Настройки", True),
     ("/security", "Моя безопасность", False),
     ("/accounts", "Учётные записи", True),
@@ -908,20 +883,18 @@ _EXTRA_NAV: dict[str, list[tuple[str, str, bool]]] = {
     "equipment": [],
     "reference": [],
     "last": [],
-    "portal": [],
 }
 
 
 def register_sections(*, main=(), computers=(), equipment=(),
-                      reference=(), last=(), portal=()) -> None:
+                      reference=(), last=()) -> None:
     """Подключает разделы меню из внешнего модуля (ядро их не знает).
 
-    portal — пункты для роли заявителя; остальные — для остальных ролей.
     Повторный вызов добавляет пункты к уже зарегистрированным.
     """
     groups = {
         "main": main, "computers": computers, "equipment": equipment,
-        "reference": reference, "last": last, "portal": portal,
+        "reference": reference, "last": last,
     }
     for name, items in groups.items():
         for item in items:
@@ -1059,41 +1032,9 @@ def layout(title: str, account: dict | None, body: str, active: str = "",
     """Страница с верхней панелью и боковым меню, как в программе."""
     sidebar = ""
     topbar = ""
-    if account is not None and str(account.get("role")) == "requester":
-        if not _portal_enabled():
-            links = [_menu_link("/help", "Справка", active)]
-        else:
-            links = [
-                _menu_link("/portal", "Портал заявителя", active),
-                _menu_link("/portal/new", "Подать заявку", active),
-                _menu_link("/portal/tickets", "Мои заявки", active),
-                _menu_link("/security", "Моя безопасность", active),
-                _menu_link("/help", "Справка", active),
-            ]
-            links += [_menu_link(href, label, active)
-                      for href, label, admin_only in _nav_items("portal")
-                      if not admin_only]
-        sync_time = datetime.now().strftime("%H:%M")
-        sidebar = (
-            "<div class='sidebar'>"
-            f"<div class='side-brand'>{icon('boxes', 20)}<span>CMDB</span></div>"
-            f"{''.join(links)}"
-            "</div>"
-        )
-        role_label = "Заявитель"
-        topbar = (
-            "<div class='topbar'><span class='spacer'></span>"
-            f"<div class='who'><b>{esc(account.get('login'))}</b>"
-            f"<span>{esc(role_label)}</span></div>"
-            "<form method='post' action='/logout'>"
-            "<button class='btn btn-ghost'>Выйти</button></form></div>"
-        )
-    elif account is not None:
+    if account is not None:
         is_admin = str(account.get("role")) == "admin"
         sections = _nav_items("main", SECTIONS)
-        if not _portal_enabled():
-            sections = tuple(item for item in sections
-                            if item[0] not in ("/tickets",))
         links = [_menu_link(href, label, active)
                  for href, label, admin_only in sections
                  if is_admin or not admin_only]
@@ -1128,9 +1069,6 @@ def layout(title: str, account: dict | None, body: str, active: str = "",
             + "".join(reference_links) + "</details>"
         )
         last_sections = _nav_items("last", LAST_SECTIONS)
-        if not _portal_enabled():
-            last_sections = tuple(item for item in last_sections
-                                 if item[0] not in ("/itsm/groups",))
         links += [_menu_link(href, label, active)
                   for href, label, admin_only in last_sections
                   if is_admin or not admin_only]
@@ -1152,8 +1090,7 @@ def layout(title: str, account: dict | None, body: str, active: str = "",
         scope = f" · {account.get('department')}" if account.get("department") else ""
         role = str(account.get("role") or "")
         role_label = {"admin": "Администратор", "editor": "Редактор",
-                      "viewer": "Просмотр",
-                      "requester": "Заявитель"}.get(role, role)
+                      "viewer": "Просмотр"}.get(role, role)
         target = next_url or active or "/overview"
         if theme == "light":
             toggle = (

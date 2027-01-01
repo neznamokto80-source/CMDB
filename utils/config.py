@@ -134,19 +134,6 @@ DEFAULTS: dict = {
     },
     # Сохранённые условия фильтра: раздел → [{name, values}].
     "saved_filters": {},
-    # Портал заявителя: включён по умолчанию. Можно отключить флагом
-    # portal.enabled в config.json или переменной CMDB_PORTAL_ENABLED=0.
-    "portal": {
-        "enabled": True,
-        "db": None,
-        "host": "127.0.0.1",
-        "port": 8000,
-        "session_minutes": 480,
-        "ticket_types": ["interaction", "incident", "change"],
-        "attachments_dir": "data/attachments",
-        "ticket_prefix": "HD-",
-        "ticket_counter": 1,
-    },
     # Сопоставление колонок файла с полями: подпись заголовков → поле.
     "import_mapping": {},
 }
@@ -256,20 +243,6 @@ class AppConfig:
     def db_path(self) -> Path:
         raw = Path(str(self.value("database", "path", "data/cmdb.db")))
         return raw if raw.is_absolute() else data_dir() / raw
-
-    @property
-    def itsm_db_path(self) -> Path:
-        """Файл базы портала ITSM (itsm.db), рядом с cmdb.db."""
-        import os
-        override = str(os.environ.get("CMDB_ITSM_DB") or "").strip()
-        if override:
-            return Path(override)
-        raw = self.value("portal", "db", None)
-        if raw:
-            path = Path(str(raw))
-            return path if path.is_absolute() else data_dir() / path
-        base = self.db_path.parent
-        return base / "itsm.db"
 
     @property
     def log_dir(self) -> Path:
@@ -625,32 +598,6 @@ def validate_config(config) -> list[str]:
     sec = section("validation")
     if sec is not None:
         check_bool("validation", sec, "lenient_codes", "мягкая проверка кодов")
-
-    sec = section("portal")
-    if sec is not None:
-        check_bool("portal", sec, "enabled", "портал включён")
-        if "db" in sec and sec["db"] is not None:
-            check_str("portal", sec, "db", "файл базы ITSM")
-        check_str("portal", sec, "host", "адрес веб-сервера")
-        check_int("portal", sec, "port", "порт веб-сервера", 0, 65535)
-        check_int("portal", sec, "session_minutes", "срок сессии, минут",
-                  1, 10080)
-        if "ticket_types" in sec:
-            value = sec["ticket_types"]
-            if not isinstance(value, list) or any(
-                not isinstance(x, str) for x in value
-            ):
-                say("portal", "ticket_types", "типы заявок",
-                    "нужен список строк: interaction, incident, change")
-            else:
-                bad = [x for x in value if x not in ("interaction", "incident", "change")]
-                if bad:
-                    say("portal", "ticket_types", "типы заявок",
-                        "допустимо: interaction, incident, change")
-        check_str("portal", sec, "attachments_dir", "папка вложений")
-        check_str("portal", sec, "ticket_prefix", "префикс номера")
-        check_int("portal", sec, "ticket_counter", "счётчик заявок",
-                  0, 10_000_000)
 
     sec = section("access")
     if sec is not None:

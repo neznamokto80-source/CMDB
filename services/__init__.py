@@ -39,6 +39,7 @@ from services.scanner_exchange import ScannerExchangeService
 from services.search_service import SearchService
 from services.session_service import SessionService
 from services.status_service import StatusService
+from services.ticket_archive import TicketArchiveService
 from services.transfer_service import TransferService
 from services.user_service import UserService
 from services.value_dict_service import ValueDictService
@@ -115,6 +116,8 @@ class AppServices:
         self.ci_relationships = CIRelationshipService(database, self.user)
         self.organization = OrganizationService(database, self.user)
         self.search = SearchService(database)
+        # Счётчики заявок из архивных ITSM-таблиц (только чтение).
+        self.ticket_archive = TicketArchiveService(database)
         self.audit = AuditRepository(database)
         # Последние условия фильтра: раздел + логин, общие для программы и веба.
         self.filter_state = FilterStateRepository(database)
@@ -284,6 +287,7 @@ __all__ = [
     "SessionService",
     "TransferService",
     "StatusService",
+    "TicketArchiveService",
     "UserService",
     "ValueDictService",
     "WorkplaceService",

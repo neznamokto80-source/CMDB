@@ -76,10 +76,9 @@ def build(path: Path) -> Path:
             parts.append(str(row["sql"]).rstrip(";") + ";")
             parts.append("")
         # Начальные записи справочников: те же, что создают миграции
-        # SQLite (SLA, типы связей КЕ, шаблоны портала).
+        # SQLite (статусы, типы сущностей, типы связей КЕ).
         for table in (
-            "statuses", "entity_types", "sla_rules",
-            "ci_relation_types", "service_catalog_items",
+            "statuses", "entity_types", "ci_relation_types",
         ):
             rows = conn.execute(f"SELECT * FROM {table}").fetchall()
             if not rows:

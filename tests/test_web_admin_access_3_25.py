@@ -59,7 +59,7 @@ def _set_role(window, role: str) -> None:
     window.apply_roles()
 
 
-@pytest.mark.parametrize("role", ["editor", "viewer", "requester"])
+@pytest.mark.parametrize("role", ["editor", "viewer"])
 def test_web_controls_hidden_for_non_admin(window, role):
     _set_role(window, role)
     assert not window.web_action.isVisible()
@@ -128,7 +128,6 @@ def test_settings_path_hidden_for_non_admin(window):
     assert not window.settings_tab.database_group.isVisible()
     assert not window.settings_tab.path_edit.isVisible()
     assert not window.settings_tab.network_hint.isVisible()
-    assert not window.settings_tab.portal_note.isVisible()
 
 
 def test_settings_path_visible_for_admin(window):
@@ -145,7 +144,7 @@ def test_help_web_tab_hidden_for_non_admin(window):
     dlg = HelpDialog(window)
     labels = [dlg.tabs.tabText(i) for i in range(dlg.tabs.count())]
     assert "Веб версия" not in labels
-    assert dlg.tabs.count() == 3
+    assert dlg.tabs.count() == 2
     dlg.close()
 
 

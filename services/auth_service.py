@@ -48,7 +48,7 @@ from repositories.auth_events import (
     PasswordHistoryRepository,
 )
 from services import password_policy
-from utils.errors import ConflictError, NotFoundError, ValidationError
+from utils.errors import ConflictError, NotFoundError, RoleRetiredError, ValidationError
 from utils.timeutil import now_utc, parse_iso
 
 logger = logging.getLogger(__name__)
@@ -62,6 +62,8 @@ ALGORITHM = "pbkdf2_sha256"
 #: Первая учётная запись: логин `admin`, пароль только из окружения.
 DEFAULT_ADMIN_LOGIN = "admin"
 ADMIN_PASSWORD_ENV = "CMDB_ADMIN_PASSWORD"
+#: Алгоритм-метка начальной записи без пароля: пароль задаётся при первом входе.
+BOOTSTRAP_EMPTY_PASSWORD_ALGO = "bootstrap_empty"
 #: Минимальная длина пароля — из политики.
 MIN_PASSWORD_LENGTH = password_policy.MIN_LENGTH
 #: Сколько неудач подряд ведут к блокировке.
@@ -71,7 +73,11 @@ LOCK_MINUTES = 15
 #: Задержка ответа при неудаче, секунд: 300–500 мс.
 FAILURE_DELAY_RANGE = (0.3, 0.5)
 
-ROLES = ("admin", "editor", "viewer", "requester")
+ROLES = ("admin", "editor", "viewer")
+REQUESTER_RETIRED_MESSAGE = (
+    "Учётные записи заявителей перенесены в ITSM. "
+    "Вход в CMDB для этой роли закрыт."
+)
 
 
 def hash_password(password: str, salt: str | None = None,
@@ -176,28 +182,51 @@ class AuthService:
     def ensure_bootstrap(self) -> bool:
         """Создаёт первого администратора, если учётных записей нет.
 
-        Пароль берётся только из переменной окружения `CMDB_ADMIN_PASSWORD`.
-        Без неё учётная запись не создаётся: админ без пароля запрещён.
+        Явно заданный пароль берётся из `CMDB_ADMIN_PASSWORD`. По умолчанию
+        первая запись создаётся с пустым паролем и обязательной сменой.
         """
         if self.has_users():
             return False
         login = os.environ.get("CMDB_ADMIN_LOGIN", DEFAULT_ADMIN_LOGIN)
         password = str(os.environ.get(ADMIN_PASSWORD_ENV) or "")
-        if not password.strip():
-            logger.error(
-                "Первая учётная запись не создана: задайте пароль в переменной "
-                "окружения %s и перезапустите программу.",
-                ADMIN_PASSWORD_ENV,
-            )
-            return False
-        self.add(login, password, "admin", full_name="Администратор",
-                 actor="system", must_change_password=True)
+        if password.strip():
+            self.add(login, password, "admin", full_name="Администратор",
+                     actor="system", must_change_password=True)
+        else:
+            self._add_empty_bootstrap_admin(login)
         logger.warning(
             "Создана первая учётная запись «%s». Смените пароль при первом "
             "входе.",
             login,
         )
         return True
+
+    def _add_empty_bootstrap_admin(self, login: str) -> int:
+        """Создаёт только начального администратора без заданного пароля."""
+        text = normalize_login(login)
+        moment = now_utc()
+        with self.db.transaction() as conn:
+            exists = conn.execute(
+                "SELECT 1 FROM app_users WHERE login = ?", (text,)
+            ).fetchone()
+            if exists:
+                raise ConflictError(f"Учётная запись «{text}» уже есть")
+            cursor = conn.execute(
+                "INSERT INTO app_users(login, full_name, role, password_hash,"
+                " password_salt, is_active, created_at, must_change_password,"
+                " password_changed_at, failed_count, password_algo,"
+                " password_iterations, allow_admin_reset)"
+                " VALUES (?, 'Администратор', 'admin', '', '', 1, ?, 1,"
+                " NULL, 0, ?, 0, 1)",
+                (text, moment, BOOTSTRAP_EMPTY_PASSWORD_ALGO),
+            )
+            user_id = int(cursor.lastrowid)
+        self.events.add(
+            EVENT_ACCOUNT_CREATED, actor="system", target=text,
+            details="роль admin; пароль задаётся при первом входе",
+        )
+        logger.info("Создан начальный администратор %s без пароля", text)
+        return user_id
 
     # ------------------------------------------------------------------ #
     #  Вход
@@ -242,11 +271,26 @@ class AuthService:
             return None
         stored_iterations = int(row.get("password_iterations") or 0)
         used = stored_iterations if stored_iterations > 0 else LEGACY_ITERATIONS
-        if not check_password(password, str(row.get("password_salt") or ""),
-                              str(row.get("password_hash") or ""), used):
+        bootstrap_empty = (
+            not str(password or "")
+            and row.get("password_algo") == BOOTSTRAP_EMPTY_PASSWORD_ALGO
+            and not str(row.get("password_hash") or "")
+            and not str(row.get("password_salt") or "")
+            and str(row.get("role") or "") == "admin"
+            and bool(int(row.get("must_change_password") or 0))
+            and self.count_users() == 1
+        )
+        if not bootstrap_empty and not check_password(
+            password, str(row.get("password_salt") or ""),
+            str(row.get("password_hash") or ""), used
+        ):
             self._register_failure(row, address)
             self._pause(delay)
             return None
+        if str(row.get("role") or "") == "requester":
+            self._fail_event(text, address, "роль заявителя перенесена в ITSM")
+            self._pause(delay)
+            raise RoleRetiredError(REQUESTER_RETIRED_MESSAGE)
         provided = totp_code if totp_code is not None else (
             code if code is not None else (otp if otp is not None else second_factor)
         )
@@ -600,6 +644,10 @@ class AuthService:
         """Создаёт учётную запись."""
         text = normalize_login(login)
         if role not in ROLES:
+            if role == "requester":
+                raise ValidationError(
+                    "role", "Роль «Заявитель» перенесена в ITSM и недоступна"
+                )
             raise ValidationError("role", "Неизвестная роль")
         text_password = str(password or "")
         if not text_password:
@@ -661,220 +709,6 @@ class AuthService:
                         target=text, details=f"роль {role}")
         logger.info("Создана учётная запись %s (%s)", text, role)
         return user_id
-
-    _TRANSLIT = {
-        "а": "a", "б": "b", "в": "v", "г": "g", "д": "d", "е": "e",
-        "ё": "e", "ж": "zh", "з": "z", "и": "i", "й": "y", "к": "k",
-        "л": "l", "м": "m", "н": "n", "о": "o", "п": "p", "р": "r",
-        "с": "s", "т": "t", "у": "u", "ф": "f", "х": "kh", "ц": "ts",
-        "ч": "ch", "ш": "sh", "щ": "sch", "ъ": "", "ы": "y", "ь": "",
-        "э": "e", "ю": "yu", "я": "ya",
-    }
-
-    @staticmethod
-    def translit_login(text: str) -> str:
-        """Транслитерация ФИО в логин вида ivanov-ii."""
-        parts = str(text or "").split()
-        if not parts:
-            return ""
-        surname = parts[0]
-        initials = "".join(part[:1] for part in parts[1:])
-        base = surname + ("-" + initials if initials else "")
-        result = []
-        for char in base.lower():
-            if char in AuthService._TRANSLIT:
-                result.append(AuthService._TRANSLIT[char])
-            elif char.isascii() and (char.isalnum() or char in "-."):
-                result.append(char)
-            elif char in " _":
-                result.append("-")
-        login = "".join(result).strip("-")
-        while "--" in login:
-            login = login.replace("--", "-")
-        return login or "user"
-
-    @staticmethod
-    def _sanitize_login(text: str) -> str:
-        value = str(text or "").strip().lower()
-        return value
-
-    def _account_exists_by_user(self, cmdb_user_id: int) -> dict | None:
-        row = self.db.query_one(
-            "SELECT * FROM app_users WHERE user_id = ?", (int(cmdb_user_id),)
-        )
-        return dict(row) if row else None
-
-    def _account_exists_by_login(self, login: str) -> dict | None:
-        row = self.db.query_one(
-            "SELECT * FROM app_users WHERE login = ?", (str(login),)
-        )
-        return dict(row) if row else None
-
-    def _unique_login(self, base: str) -> str:
-        candidate = self._sanitize_login(base)
-        if not candidate:
-            candidate = "user"
-        if self._account_exists_by_login(candidate) is None:
-            return candidate
-        number = 2
-        while True:
-            next_candidate = f"{candidate}{number}"
-            if self._account_exists_by_login(next_candidate) is None:
-                return next_candidate
-            number += 1
-
-    def create_account_from_user(self, user: dict, actor: str = "") -> dict:
-        """Создаёт учётную запись requester для пользователя CMDB."""
-        cmdb_user_id = int(user["user_id"])
-        existing = self._account_exists_by_user(cmdb_user_id)
-        if existing is not None:
-            raise ConflictError("Учётная запись для этого пользователя уже есть")
-        full_name = str(user.get("fio") or "").strip()
-        department = str(user.get("department") or "").strip()
-        raw_login = str(user.get("login") or "").strip()
-        generated = not bool(raw_login)
-        if generated:
-            base = self.translit_login(full_name)
-            login = self._unique_login(base)
-        else:
-            login = self._sanitize_login(raw_login)
-            if self._account_exists_by_login(login) is not None:
-                raise ConflictError(
-                    f"Учётная запись «{login}» уже есть"
-                )
-        temp_password = self.suggested_password()
-        account_id = self.add(
-            login, temp_password, role="requester", full_name=full_name,
-            department=department, actor=actor or "system",
-            allow_admin_reset=True,
-        )
-        self.db.execute(
-            "UPDATE app_users SET user_id = ?, must_change_password = 1 "
-            "WHERE id = ?",
-            (cmdb_user_id, int(account_id)),
-        )
-        self.events.add(
-            EVENT_ACCOUNT_CREATED, actor=str(actor or "system"),
-            target=login, details="автоматическая учётная запись requester",
-        )
-        logger.info("Создана учётная запись %s из пользователя CMDB %s",
-                    login, cmdb_user_id)
-        return {
-            "account_id": int(account_id),
-            "user_id": cmdb_user_id,
-            "login": login,
-            "full_name": full_name,
-            "department": department,
-            "password": temp_password,
-            "generated_login": generated,
-        }
-
-    def plan_accounts_for_users(self, users: list[dict]) -> list[dict]:
-        """Строит план создания учётных записей без записи в базу."""
-        plan: list[dict] = []
-        used_logins: set[str] = set()
-        for user in users or []:
-            cmdb_user_id = int(user["user_id"])
-            full_name = str(user.get("fio") or "").strip()
-            department = str(user.get("department") or "").strip()
-            raw_login = str(user.get("login") or "").strip()
-            existing = self._account_exists_by_user(cmdb_user_id)
-            if existing is not None:
-                existing = dict(existing)
-                plan.append({
-                    "user_id": cmdb_user_id,
-                    "login": str(existing.get("login") or ""),
-                    "full_name": full_name,
-                    "department": department,
-                    "status": "skip",
-                    "reason": "Учётная запись уже есть",
-                })
-                continue
-            generated = not bool(raw_login)
-            if generated:
-                base = self.translit_login(full_name)
-                login = self._unique_login(base)
-                suffix = 2
-                while login in used_logins:
-                    candidate = f"{base}{suffix}"
-                    if self._account_exists_by_login(candidate) is None and candidate not in used_logins:
-                        login = candidate
-                        break
-                    suffix += 1
-                    login = self._unique_login(candidate)
-            else:
-                login = self._sanitize_login(raw_login)
-                if self._account_exists_by_login(login) is not None:
-                    plan.append({
-                        "user_id": cmdb_user_id,
-                        "login": login,
-                        "full_name": full_name,
-                        "department": department,
-                        "status": "skip",
-                        "reason": "Логин уже занят",
-                    })
-                    continue
-            used_logins.add(login)
-            plan.append({
-                "user_id": cmdb_user_id,
-                "login": login,
-                "full_name": full_name,
-                "department": department,
-                "status": "create",
-                "reason": "",
-                "password": self.suggested_password(),
-                "generated_login": generated,
-            })
-        return plan
-
-    def create_accounts_for_users(self, users: list[dict],
-                                 actor: str = "") -> dict:
-        """Пакетно создаёт учётные записи и возвращает результат."""
-        plan = self.plan_accounts_for_users(users)
-        created: list[dict] = []
-        skipped: list[dict] = []
-        for entry in plan:
-            if entry["status"] != "create":
-                skipped.append(entry)
-                continue
-            user = next(
-                (item for item in (users or [])
-                 if int(item["user_id"]) == int(entry["user_id"])),
-                {"user_id": entry["user_id"], "fio": entry["full_name"],
-                 "department": entry["department"], "login": entry["login"]},
-            )
-            result = self.create_account_from_user(user, actor=actor)
-            # Preserve the password generated in preview, if it was generated.
-            if entry.get("password"):
-                self.set_password(
-                    int(result["account_id"]), str(entry["password"]),
-                    actor=actor or "system", force_change=True, force=True,
-                )
-                result["password"] = entry["password"]
-            created.append(result)
-        return {"created": created, "skipped": skipped, "plan": plan}
-
-    def create_account_for_user(self, user, actor=""):
-        return self.create_account_from_user(user, actor=actor)
-
-    create_user_account = create_account_for_user
-    create_account_from_cmdb_user = create_account_from_user
-
-    def create_accounts_from_users(self, users, actor=""):
-        return self.create_accounts_for_users(users, actor=actor)
-
-    create_accounts = create_accounts_from_users
-    batch_create_accounts = create_accounts_from_users
-
-    def preview_accounts(self, users):
-        return self.plan_accounts_for_users(users)
-
-    preview_create_accounts = preview_accounts
-    plan_create_accounts = preview_accounts
-    plan_accounts = preview_accounts
-
-    transliterate_login = staticmethod(translit_login)
-    make_login = staticmethod(translit_login)
 
     def set_password(self, user_id: int, password: str, actor: str = "",
                      force_change: bool = False,
@@ -1197,6 +1031,10 @@ class AuthService:
     def set_role(self, user_id: int, role: str, actor: str = "") -> None:
         """Меняет роль учётной записи."""
         if role not in ROLES:
+            if role == "requester":
+                raise ValidationError(
+                    "role", "Роль «Заявитель» перенесена в ITSM и недоступна"
+                )
             raise ValidationError("role", "Неизвестная роль")
         user = self.get(user_id)
         if user is None:
@@ -1220,28 +1058,6 @@ class AuthService:
         self.events.add(EVENT_ROLE_CHANGED, actor=str(actor or "system"),
                         target=str(user["login"]),
                         details=f"{user['role']} → {role}")
-
-    def link_user(self, account_id: int, cmdb_user_id: int | None,
-                  actor: str = "") -> None:
-        """Привязывает учётную запись (роль requester) к пользователю CMDB."""
-        user = self.get(account_id)
-        if user is None:
-            raise NotFoundError("Учётная запись не найдена")
-        self.db.execute(
-            "UPDATE app_users SET user_id = ? WHERE id = ?",
-            (int(cmdb_user_id) if cmdb_user_id else None, int(account_id)),
-        )
-        self.events.add(EVENT_ROLE_CHANGED, actor=str(actor or "system"),
-                        target=str(user["login"]),
-                        details=f"пользователь CMDB: {cmdb_user_id}")
-
-    def list_cmdb_users(self) -> list[dict]:
-        """Пользователи CMDB для привязки к учётной записи заявителя."""
-        rows = self.db.query(
-            "SELECT user_id, login, fio, department FROM users"
-            " WHERE valid_to IS NULL ORDER BY fio, login"
-        )
-        return [dict(row) for row in rows]
 
     def set_active(self, user_id: int, active: bool, actor: str = "") -> None:
         """Включает или отключает учётную запись."""
@@ -1353,6 +1169,7 @@ __all__ = [
     "ADMIN_PASSWORD_ENV",
     "ALGORITHM",
     "AuthService",
+    "BOOTSTRAP_EMPTY_PASSWORD_ALGO",
     "DEFAULT_ADMIN_LOGIN",
     "FAILURE_DELAY_RANGE",
     "ITERATIONS",

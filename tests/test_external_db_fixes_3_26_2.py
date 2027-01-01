@@ -109,27 +109,8 @@ def test_consistency_checks_cast_ids_before_concat():
     assert "CAST(e.device_id AS TEXT)" in check_sql
 
 
-def test_itsm_service_has_no_sqlite_only_syntax():
-    """В services/itsm_service.py нет ON CONFLICT и PRAGMA table_info."""
-    source = (ROOT / "services" / "itsm_service.py").read_text(encoding="utf-8")
-    assert "ON CONFLICT" not in source
-    assert "PRAGMA table_info" not in source
-
-
-def test_itsm_ticket_columns_have_no_duplicate_created_by():
-    """created_by не попадает в INSERT дважды (PG: column specified more than once)."""
-    from services import itsm_service
-
-    sql_part = itsm_service.TICKET_COLUMNS
-    assert sql_part.count("created_by") <= 1
-    source = (ROOT / "services" / "itsm_service.py").read_text(encoding="utf-8")
-    assert 'name != "created_by"' in source
-    assert 'table_columns(conn, "tickets_data")' in source
-
-
 def test_web_external_db_path_is_path_not_target():
     """Веб-версия держит db_path путём, а внешнюю цель — в db_target."""
     source = (ROOT / "web" / "main.py").read_text(encoding="utf-8")
     assert "application.state.db_target" in source
     assert 'application.state.db_path = (\n        Path(database.path) if external' in source
-    assert "if external:\n        application.state.itsm_database = database" in source

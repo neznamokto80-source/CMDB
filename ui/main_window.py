@@ -204,10 +204,7 @@ class MainWindow(QMainWindow):
         self.phones_tab = PhonesTab(self.services, self.config, self)
         self.assignments_tab = AssignmentsTab(self.services, self.config, self)
         self.links_tab = LinksTab(self.services, self.config, self)
-        from ui.tabs.itsm_admin_tab import GroupsSlaTab, OrgTab
-        from ui.tabs.tickets_tab import TicketsTab
-        self.tickets_tab = TicketsTab(self.services, self.config, self)
-        self.groups_tab = GroupsSlaTab(self.services, self.config, self)
+        from ui.tabs.org_tab import OrgTab
         self.org_tab = OrgTab(self.services, self.config, self)
         self.search_tab = SearchTab(self.services, self, embedded=True)
         self.search_tab.set_global_search(self.global_search)
@@ -286,7 +283,6 @@ class MainWindow(QMainWindow):
         workplaces_item.setExpanded(False)
 
         add_item("Пользователи", self.users_tab, icon_name="users")
-        add_item("Заявки и изменения", self.tickets_tab, icon_name="clipboard-check")
         add_item("Программы и лицензии", self.software_tab, icon_name="package")
         add_item("Инвентаризация", self.inventory_tab, icon_name="clipboard-check")
         add_item("История изменений", self.audit_tab, icon_name="history")
@@ -296,7 +292,6 @@ class MainWindow(QMainWindow):
         # Все справочники — в один раскрывающийся пункт.
         dictionaries_group = add_group("Справочники", "book-open")
         add_item("Подразделения и локации", self.org_tab, dictionaries_group, "globe")
-        add_item("Рабочие группы и SLA", self.groups_tab, dictionaries_group, "users")
         add_item("Картриджи", self.cartridges_tab, dictionaries_group, "package")
         add_item("Модели", self.models_tab, dictionaries_group, "book")
         # Статусы — сразу под Моделями.

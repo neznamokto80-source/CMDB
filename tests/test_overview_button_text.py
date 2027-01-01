@@ -73,7 +73,6 @@ def _buttons_fit_widget(widget) -> list[str]:
 
 
 def test_all_panel_buttons_text_fits(qapp, services, tmp_path, monkeypatch):
-    import os
 
     class FakeSettings:
         def __init__(self, *_args, **_kwargs):
@@ -98,7 +97,7 @@ def test_all_panel_buttons_text_fits(qapp, services, tmp_path, monkeypatch):
         win.overview_tab, win.search_tab, win.drafts_tab, win.computers_tab,
         win.laptops_tab, win.printers_tab, win.monitors_tab, win.phones_tab,
         win.workplaces_tab, win.links_tab, win.assignments_tab, win.users_tab,
-        win.tickets_tab, win.software_tab, win.inventory_tab, win.audit_tab,
+        win.software_tab, win.inventory_tab, win.audit_tab,
         win.reports_tab, win.quality_tab, win.cartridges_tab, win.models_tab,
         win.statuses_tab, win.settings_tab,
     ] + list(win.dictionary_tabs)

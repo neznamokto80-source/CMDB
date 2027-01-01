@@ -54,11 +54,7 @@ class _AvatarLabel(QWidget):
             inner.setText("CMDB")
 
 
-from utils.help_text import (
-    GUIDE_HTML,
-    PORTAL_HTML as PORTAL_GUIDE_HTML,
-    WEB_HTML,
-)
+from utils.help_text import GUIDE_HTML, WEB_HTML
 
 
 class HelpDialog(QDialog):
@@ -91,7 +87,6 @@ class HelpDialog(QDialog):
         self.tabs.addTab(self._build_guide(), "Локальная версия")
         if self._can_admin:
             self.tabs.addTab(self._build_web(), "Веб версия")
-        self.tabs.addTab(self._build_portal(), "Портал заявителя")
         self.tabs.addTab(self._build_developer(), "Разработчик")
         layout.addWidget(self.tabs, 1)
 
@@ -161,22 +156,6 @@ class HelpDialog(QDialog):
         browser = QTextBrowser(page)
         browser.setOpenExternalLinks(True)
         self._browsers.append((browser, WEB_HTML))
-        layout.addWidget(browser, 1)
-        return page
-
-    def _build_portal(self) -> QWidget:
-        """Вкладка «Портал заявителя»: инструкция для пользователя портала."""
-        page = QWidget(self)
-        layout = QVBoxLayout(page)
-        layout.setContentsMargins(0, 8, 0, 0)
-
-        version = QLabel(f"{APP_NAME} — портал самообслуживания")
-        version.setObjectName("hint")
-        layout.addWidget(version)
-
-        browser = QTextBrowser(page)
-        browser.setOpenExternalLinks(True)
-        self._browsers.append((browser, PORTAL_GUIDE_HTML))
         layout.addWidget(browser, 1)
         return page
 

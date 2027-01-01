@@ -14,19 +14,15 @@ class UsersTab(EntityTab):
 
     def create_model(self) -> UsersModel:
         show = False
-        itsm = None
+        archive = None
         try:
-            portal_enabled = True
-            if getattr(self.services, "config", None) is not None:
-                portal_enabled = bool(
-                    self.services.config.section("portal").get("enabled", True)
-                )
-            if portal_enabled and getattr(self.services, "can_admin", False) \
-                    and getattr(self.services, "itsm", None) is not None:
-                itsm = self.services.itsm
+            candidate = getattr(self.services, "ticket_archive", None)
+            if (candidate is not None and candidate.available()
+                    and getattr(self.services, "can_admin", False)):
+                archive = candidate
                 show = True
         except Exception:
             show = False
-            itsm = None
+            archive = None
         return UsersModel(self.service, self.services.table_limit,
-                          show_tickets=show, itsm_service=itsm)
+                          show_tickets=show, archive_service=archive)

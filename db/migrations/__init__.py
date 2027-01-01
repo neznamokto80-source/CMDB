@@ -46,6 +46,8 @@
 Версия 36 — MAC-адрес у всей техники: единый формат хранения AA:BB:CC:DD:EE:FF.
 Версия 37 — справочник моделей device_models и совместимые картриджи модели
 принтера device_model_cartridges.
+Версия 40 — ITSM-таблицы исключены из схемы новых БД; в существующих БД
+они остаются архивом и не удаляются.
 
 Каждый шаг — либо SQL-текст, либо функция(conn). Функции нужны там, где
 решение зависит от состояния БД: добавить колонку только при её отсутствии,
@@ -62,7 +64,7 @@ from utils.timeutil import next_after
 
 logger = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 39
+SCHEMA_VERSION = 40
 
 
 def current_version(conn: sqlite3.Connection) -> int:
@@ -1943,6 +1945,15 @@ def _migrate_v39(conn: sqlite3.Connection) -> None:
     logger.info("Миграция v39: former_owner_attr_id")
 
 
+def _migrate_v40(conn: sqlite3.Connection) -> None:
+    """ITSM вынесен в отдельный продукт.
+
+    В существующих базах таблицы ITSM остаются архивом: данные не удаляются.
+    В новых базах их создаёт только schema.sql, где ITSM-таблиц уже нет.
+    """
+    logger.info("Миграция v40: ITSM-таблицы остаются архивом")
+
+
 MIGRATIONS: dict[int, str | Callable[[sqlite3.Connection], None]] = {
     2: _migrate_v2,
     3: _SCHEMA_V3_STATUSES,
@@ -1982,6 +1993,7 @@ MIGRATIONS: dict[int, str | Callable[[sqlite3.Connection], None]] = {
     37: _migrate_v37,
     38: _migrate_v38,
     39: _migrate_v39,
+    40: _migrate_v40,
 }
 
 

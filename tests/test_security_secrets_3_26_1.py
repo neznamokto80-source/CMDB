@@ -49,16 +49,25 @@ def test_empty_password_hash_never_authenticates(database):
     assert auth.authenticate("admin", "any-password") is None
 
 
-def test_bootstrap_without_password_creates_no_account(database, monkeypatch,
-                                                        caplog):
-    """Без CMDB_ADMIN_PASSWORD первая учётная запись не создаётся."""
+def test_bootstrap_without_password_creates_empty_admin(database, monkeypatch):
+    """Без CMDB_ADMIN_PASSWORD первая запись создаётся с пустым паролем."""
     monkeypatch.delenv("CMDB_ADMIN_PASSWORD", raising=False)
     auth = _auth(database)
-    with caplog.at_level(logging.ERROR, logger="services.auth_service"):
-        assert auth.ensure_bootstrap() is False
-    assert auth.count_users() == 0
-    assert auth.row_of("admin") is None
-    assert "CMDB_ADMIN_PASSWORD" in caplog.text
+    assert auth.ensure_bootstrap() is True
+    assert auth.ensure_bootstrap() is False
+    assert auth.count_users() == 1
+    row = auth.row_of("admin")
+    assert row is not None
+    assert row["password_hash"] == ""
+    assert row["must_change_password"] == 1
+    user = auth.authenticate("admin", "")
+    assert user is not None
+    assert auth.password_state(user)["must_change_password"] is True
+    assert auth.authenticate("admin", "not-the-empty-password") is None
+    new_password = "New-" + secrets.token_hex(8) + "!aA1"
+    auth.change_own_password("admin", "", new_password, force=True)
+    assert auth.authenticate("admin", "") is None
+    assert auth.authenticate("admin", new_password) is not None
 
 
 def test_bootstrap_with_password_requires_change(database, monkeypatch):

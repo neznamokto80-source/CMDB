@@ -35,7 +35,6 @@ from ui.dialogs.assignment_dialog import AssignmentDialog
 from ui.dialogs.attachments_dialog import AttachmentsDialog
 from ui.dialogs.link_dialog import LinkDialog
 from ui.dialogs.maintenance_dialog import MaintenanceDialog
-from ui.dialogs.ticket_dialog import TicketDialog
 from ui.dialogs.transfer_dialog import TransferDialog
 from ui.design.theme import repolish
 from ui.widgets.tabs import ProjectTabWidget
@@ -207,26 +206,6 @@ class CardDialog(QDialog):
             rel_layout.addLayout(rel_buttons)
             self.tabs.addTab(self.relations_page, "Связанные КЕ")
 
-            # Обращения и изменения по этому устройству.
-            self.tickets_page = QWidget(self)
-            tickets_layout = QVBoxLayout(self.tickets_page)
-            tickets_layout.setContentsMargins(0, 8, 0, 0)
-            self.tickets_view = _table(
-                ("Номер", "Тип", "Название", "Статус", "Приоритет", "SLA до"),
-                self,
-            )
-            self.tickets_view.doubleClicked.connect(
-                lambda _index: self._open_ticket()
-            )
-            tickets_layout.addWidget(self.tickets_view, 1)
-            ticket_buttons = QHBoxLayout()
-            open_ticket_button = QPushButton("Открыть тикет")
-            open_ticket_button.clicked.connect(self._open_ticket)
-            ticket_buttons.addWidget(open_ticket_button)
-            ticket_buttons.addStretch(1)
-            tickets_layout.addLayout(ticket_buttons)
-            self.tabs.addTab(self.tickets_page, "Обращения и изменения")
-
         self.tabs.addTab(history_page, "История")
         root.addWidget(self.tabs, 1)
 
@@ -315,7 +294,6 @@ class CardDialog(QDialog):
             self._fill_maintenance()
         if self.equipment_type:
             self._fill_relations()
-            self._fill_tickets()
         self._fill_history()
         return True
 
@@ -411,20 +389,13 @@ class CardDialog(QDialog):
             return
 
         if self.entity == "users":
-            itsm = getattr(self.services, "itsm", None)
-            portal_enabled = True
-            try:
-                if getattr(self.services, "config", None) is not None:
-                    portal_enabled = bool(
-                        self.services.config.section("portal").get("enabled", True)
-                    )
-            except Exception:
-                portal_enabled = True
-            if itsm is not None and portal_enabled and getattr(self.services, "can_admin", False):
+            archive = getattr(self.services, "ticket_archive", None)
+            if (archive is not None and archive.available()
+                    and getattr(self.services, "can_admin", False)):
                 uid = current.get("user_id")
                 if uid is not None:
                     try:
-                        st = itsm.user_stats_detail(int(uid))
+                        st = archive.user_stats_detail(int(uid))
                         info = QLabel(
                             "Заявки: активные %s, всего %s, прошлых %s, последняя %s (%s)"
                             % (st.get("active_tickets", 0), st.get("total_tickets", 0),
@@ -630,31 +601,6 @@ class CardDialog(QDialog):
         self.add_relation_button.setEnabled(editable)
         self.close_relation_button.setEnabled(editable and bool(items))
 
-    def _fill_tickets(self) -> None:
-        """Заполняет вкладку «Обращения и изменения» по устройству."""
-        if not hasattr(self, "tickets_view"):
-            return
-        try:
-            items = self.services.itsm.tickets_for_device(self.key)
-        except CmdbError:
-            items = []
-        from services.itsm_service import PRIORITY_LABELS, STATUS_LABELS, TICKET_TYPES
-        self.ticket_items = items
-        self.tickets_view.setRowCount(len(items))
-        for row, item in enumerate(items):
-            values = [
-                item.get("ticket_number") or "",
-                TICKET_TYPES.get(str(item.get("ticket_type")), ("", "", ""))[0],
-                item.get("title") or "",
-                STATUS_LABELS.get(str(item.get("status")),
-                                  str(item.get("status") or "")),
-                PRIORITY_LABELS.get(str(item.get("priority")),
-                                    str(item.get("priority") or "")),
-                to_local_text(item.get("sla_due_at") or ""),
-            ]
-            for col, value in enumerate(values):
-                self.tickets_view.setItem(row, col, QTableWidgetItem(str(value)))
-
     def _open_related_device(self) -> None:
         """Двойной клик по связи: переход в карточку связанного устройства."""
         row = self.relations_view.currentRow()
@@ -714,17 +660,6 @@ class CardDialog(QDialog):
             QMessageBox.warning(self, "Связанные КЕ", str(exc))
             return
         self._fill_relations()
-
-    def _open_ticket(self) -> None:
-        """Открывает карточку выбранного обращения или изменения."""
-        row = self.tickets_view.currentRow()
-        items = getattr(self, "ticket_items", [])
-        if row < 0 or row >= len(items):
-            return
-        number = str(items[row].get("ticket_number") or "")
-        if number:
-            TicketDialog(self.services, number, self).exec_()
-            self._fill_tickets()
 
     def _fill_history(self) -> None:
         versions = self.service.get_history(self.key)

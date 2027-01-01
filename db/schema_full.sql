@@ -1,5 +1,5 @@
 -- Полная схема CMDB для внешних СУБД.
--- Сгенерировано tools/make_external_schema.py (схема v39).
+-- Сгенерировано tools/make_external_schema.py (схема v40).
 -- Не правьте вручную: пересоберите скриптом.
 
 CREATE TABLE workplaces_data (
@@ -517,96 +517,6 @@ CREATE TABLE locations (
     deleted       INTEGER NOT NULL DEFAULT 0
 );
 
-CREATE TABLE assignment_groups (
-    group_id            INTEGER PRIMARY KEY AUTOINCREMENT,
-    code                TEXT NOT NULL UNIQUE,
-    name                TEXT NOT NULL,
-    description         TEXT,
-    support_line        TEXT NOT NULL DEFAULT '',
-    default_sla_rule_id INTEGER,
-    deleted             INTEGER NOT NULL DEFAULT 0
-);
-
-CREATE TABLE assignment_group_members (
-    group_id    INTEGER NOT NULL,
-    app_user_id INTEGER NOT NULL,
-    is_lead     INTEGER NOT NULL DEFAULT 0,
-    UNIQUE (group_id, app_user_id)
-);
-
-CREATE TABLE sla_rules (
-    rule_id            INTEGER PRIMARY KEY AUTOINCREMENT,
-    ticket_type        TEXT NOT NULL,
-    priority           TEXT NOT NULL,
-    response_minutes   INTEGER NOT NULL,
-    resolution_minutes INTEGER NOT NULL,
-    active             INTEGER NOT NULL DEFAULT 1,
-    description        TEXT NOT NULL DEFAULT '',
-    UNIQUE (ticket_type, priority)
-);
-
-CREATE TABLE ticket_counters (
-    ticket_type TEXT PRIMARY KEY,
-    last_number INTEGER NOT NULL DEFAULT 0
-);
-
-CREATE TABLE tickets_data (
-    row_id              INTEGER PRIMARY KEY AUTOINCREMENT,
-    ticket_id           INTEGER NOT NULL,
-    ticket_number       TEXT NOT NULL,
-    ticket_type         TEXT NOT NULL
-                        CHECK (ticket_type IN ('interaction','incident','change')),
-    title               TEXT NOT NULL,
-    description         TEXT,
-    status              TEXT NOT NULL DEFAULT 'new',
-    priority            TEXT NOT NULL DEFAULT 'medium',
-    requester_user_id   INTEGER,
-    assignment_group_id INTEGER,
-    cartridge_id        INTEGER,
-    assignee_app_user_id INTEGER,
-    parent_ticket_id    INTEGER,
-    sla_due_at          TEXT,
-    sla_paused_at       TEXT,
-    resolution_summary  TEXT,
-    change_risk         TEXT,
-    rollback_plan       TEXT,
-    created_by          TEXT NOT NULL,
-    valid_from          TEXT NOT NULL,
-    valid_to            TEXT,
-    CHECK (valid_to IS NULL OR valid_to > valid_from)
-);
-
-CREATE TABLE ticket_devices_data (
-    row_id     INTEGER PRIMARY KEY AUTOINCREMENT,
-    ticket_id  INTEGER NOT NULL,
-    device_id  INTEGER NOT NULL,
-    valid_from TEXT NOT NULL,
-    valid_to   TEXT,
-    CHECK (valid_to IS NULL OR valid_to > valid_from)
-);
-
-CREATE TABLE ticket_activities (
-    activity_id   INTEGER PRIMARY KEY AUTOINCREMENT,
-    ticket_id     INTEGER NOT NULL,
-    activity_type TEXT NOT NULL,
-    author_login  TEXT NOT NULL,
-    message       TEXT,
-    created_at    TEXT NOT NULL,
-    is_public     INTEGER NOT NULL DEFAULT 0
-);
-
-CREATE TABLE service_catalog_items (
-    item_id                   INTEGER PRIMARY KEY AUTOINCREMENT,
-    code                      TEXT NOT NULL UNIQUE,
-    name                      TEXT NOT NULL,
-    category                  TEXT,
-    description               TEXT,
-    assignment_group_id       INTEGER,
-    priority                  TEXT NOT NULL DEFAULT 'medium',
-    auto_escalate_to_incident INTEGER NOT NULL DEFAULT 0,
-    active                    INTEGER NOT NULL DEFAULT 1
-);
-
 CREATE TABLE device_acts (
     act_id      INTEGER PRIMARY KEY AUTOINCREMENT,
     device_id   INTEGER NOT NULL,
@@ -846,29 +756,10 @@ INSERT OR IGNORE INTO entity_types(code, title) VALUES ('phone', 'Телефон
 INSERT OR IGNORE INTO entity_types(code, title) VALUES ('user', 'Пользователь');
 INSERT OR IGNORE INTO entity_types(code, title) VALUES ('workplace', 'Рабочее место');
 
-INSERT OR IGNORE INTO sla_rules(ticket_type, priority, response_minutes, resolution_minutes, active, description) VALUES ('incident', 'critical', 240, 240, 1, 'Критический инцидент: полная недоступность сервиса или массовый сбой; реакция и решение 4 ч.');
-INSERT OR IGNORE INTO sla_rules(ticket_type, priority, response_minutes, resolution_minutes, active, description) VALUES ('incident', 'high', 240, 480, 1, 'Высокий инцидент: важный сервис сильно нарушен; реакция 4 ч, решение 8 ч.');
-INSERT OR IGNORE INTO sla_rules(ticket_type, priority, response_minutes, resolution_minutes, active, description) VALUES ('incident', 'medium', 480, 1440, 1, 'Средний инцидент: сбой у одного пользователя или некритичной функции; реакция 8 ч, решение 24 ч.');
-INSERT OR IGNORE INTO sla_rules(ticket_type, priority, response_minutes, resolution_minutes, active, description) VALUES ('incident', 'low', 1440, 2880, 1, 'Низкий инцидент: неудобство без потери работы; реакция 24 ч, решение 48 ч.');
-INSERT OR IGNORE INTO sla_rules(ticket_type, priority, response_minutes, resolution_minutes, active, description) VALUES ('interaction', 'critical', 120, 480, 1, 'Критическое обращение: срочная заявка с остановкой работы; реакция 2 ч, решение 8 ч.');
-INSERT OR IGNORE INTO sla_rules(ticket_type, priority, response_minutes, resolution_minutes, active, description) VALUES ('interaction', 'high', 120, 480, 1, 'Высокое обращение: срочная заявка; реакция 2 ч, решение 8 ч.');
-INSERT OR IGNORE INTO sla_rules(ticket_type, priority, response_minutes, resolution_minutes, active, description) VALUES ('interaction', 'medium', 120, 480, 1, 'Обычное обращение: плановая заявка или вопрос; реакция 2 ч, решение 8 ч.');
-INSERT OR IGNORE INTO sla_rules(ticket_type, priority, response_minutes, resolution_minutes, active, description) VALUES ('interaction', 'low', 240, 480, 1, 'Низкое обращение: несрочный запрос; реакция 4 ч, решение 8 ч.');
-INSERT OR IGNORE INTO sla_rules(ticket_type, priority, response_minutes, resolution_minutes, active, description) VALUES ('change', 'critical', 240, 4320, 1, 'Критическое изменение: аварийные работы с максимальным риском; согласование 4 ч, решение 72 ч.');
-INSERT OR IGNORE INTO sla_rules(ticket_type, priority, response_minutes, resolution_minutes, active, description) VALUES ('change', 'high', 240, 4320, 1, 'Высокое изменение: работы с высоким риском; согласование 4 ч, решение 72 ч.');
-INSERT OR IGNORE INTO sla_rules(ticket_type, priority, response_minutes, resolution_minutes, active, description) VALUES ('change', 'medium', 240, 4320, 1, 'Среднее изменение: плановые работы; согласование 4 ч, решение 72 ч.');
-INSERT OR IGNORE INTO sla_rules(ticket_type, priority, response_minutes, resolution_minutes, active, description) VALUES ('change', 'low', 480, 4320, 1, 'Низкое изменение: безопасные работы; согласование 8 ч, решение 72 ч.');
-
 INSERT OR IGNORE INTO ci_relation_types(code, name, reverse_name, deleted) VALUES ('connected_to', 'Подключено к', 'Связано с', 0);
 INSERT OR IGNORE INTO ci_relation_types(code, name, reverse_name, deleted) VALUES ('powered_by', 'Питается от', 'Питает', 0);
 INSERT OR IGNORE INTO ci_relation_types(code, name, reverse_name, deleted) VALUES ('mounted_in', 'Установлено в', 'Содержит', 0);
 INSERT OR IGNORE INTO ci_relation_types(code, name, reverse_name, deleted) VALUES ('depends_on', 'Зависит от', 'От чего зависит', 0);
-
-INSERT OR IGNORE INTO service_catalog_items(code, name, category, description, assignment_group_id, priority, auto_escalate_to_incident, active) VALUES ('request', 'Заявка на обслуживание', 'Общие', 'Вопрос или заявка на работу с техникой', NULL, 'medium', 0, 1);
-INSERT OR IGNORE INTO service_catalog_items(code, name, category, description, assignment_group_id, priority, auto_escalate_to_incident, active) VALUES ('incident', 'Не работает техника', 'Инциденты', 'Оборудование или программа не работают', NULL, 'high', 1, 1);
-INSERT OR IGNORE INTO service_catalog_items(code, name, category, description, assignment_group_id, priority, auto_escalate_to_incident, active) VALUES ('password-reset', 'Сброс пароля', 'Доступ', 'Сброс или восстановление пароля учётной записи', NULL, 'medium', 0, 1);
-INSERT OR IGNORE INTO service_catalog_items(code, name, category, description, assignment_group_id, priority, auto_escalate_to_incident, active) VALUES ('hardware-failure', 'Неработоспособность техники', 'Инциденты', 'Техника или программа не работает', NULL, 'high', 1, 1);
-INSERT OR IGNORE INTO service_catalog_items(code, name, category, description, assignment_group_id, priority, auto_escalate_to_incident, active) VALUES ('cartridge-replacement', 'Замена картриджа', 'Расходные материалы', 'Замена картриджа в принтере', NULL, 'medium', 0, 1);
 
 CREATE UNIQUE INDEX ux_workplaces_code_current
     ON workplaces_data(code_attr_id) WHERE valid_to IS NULL;
@@ -1111,24 +1002,6 @@ CREATE INDEX ix_ci_rel_child
 CREATE INDEX ix_departments_parent ON departments(parent_id);
 
 CREATE INDEX ix_locations_parent ON locations(parent_id);
-
-CREATE UNIQUE INDEX ux_tickets_number_active
-    ON tickets_data(ticket_number) WHERE valid_to IS NULL;
-
-CREATE INDEX ix_tickets_type
-    ON tickets_data(ticket_type, valid_to);
-
-CREATE INDEX ix_tickets_parent
-    ON tickets_data(parent_ticket_id, valid_to);
-
-CREATE UNIQUE INDEX ux_ticket_devices_active
-    ON ticket_devices_data(ticket_id, device_id) WHERE valid_to IS NULL;
-
-CREATE INDEX ix_ticket_devices_device
-    ON ticket_devices_data(device_id, valid_to);
-
-CREATE INDEX ix_ticket_activities_ticket
-    ON ticket_activities(ticket_id, created_at);
 
 CREATE INDEX ix_device_acts_device ON device_acts(device_id, act_type, created_at DESC);
 
@@ -1484,32 +1357,3 @@ CREATE VIEW ci_relationships AS
          AND p.valid_to IS NULL
     LEFT JOIN devices c ON c.device_id = r.child_device_id
          AND c.valid_to IS NULL;
-
-CREATE VIEW tickets AS
-    SELECT t.row_id, t.ticket_id, t.ticket_number, t.ticket_type, t.title,
-           t.description, t.status, t.priority, t.requester_user_id,
-           ru.login AS requester_login, ru.fio AS requester_fio,
-           t.assignment_group_id, g.code AS assignment_group_code,
-           g.name AS assignment_group_name,
-           t.cartridge_id,
-           t.assignee_app_user_id, au.login AS assignee_login,
-           t.parent_ticket_id, pt.ticket_number AS parent_ticket_number,
-           t.sla_due_at, t.sla_paused_at, t.resolution_summary,
-           t.change_risk, t.rollback_plan, t.created_by,
-           t.valid_from, t.valid_to
-    FROM tickets_data t
-    LEFT JOIN users ru ON ru.user_id = t.requester_user_id
-         AND ru.valid_to IS NULL
-    LEFT JOIN assignment_groups g ON g.group_id = t.assignment_group_id
-    LEFT JOIN app_users au ON au.id = t.assignee_app_user_id
-    LEFT JOIN tickets_data pt ON pt.ticket_id = t.parent_ticket_id
-         AND pt.valid_to IS NULL;
-
-CREATE VIEW ticket_devices AS
-    SELECT td.row_id, td.ticket_id, t.ticket_number, td.device_id,
-           d.device_type, d.inventory_no, d.name,
-           td.valid_from, td.valid_to
-    FROM ticket_devices_data td
-    LEFT JOIN tickets_data t ON t.ticket_id = td.ticket_id
-         AND t.valid_to IS NULL
-    LEFT JOIN devices d ON d.device_id = td.device_id AND d.valid_to IS NULL;

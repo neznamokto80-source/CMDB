@@ -92,12 +92,11 @@ from db.external import driver_hint
 from utils import secrets_store
 from utils.config import ConfigError, ensure_valid_config, load_config, validate_config
 from utils.documents import inventory_protocol
-from utils.errors import CmdbError, DatabaseError, StaleVersionError
+from utils.errors import CmdbError, DatabaseError, RoleRetiredError, StaleVersionError
 from utils.timeutil import ISO_FORMAT, parse_iso, to_local_text
 from utils.fields import ENTITY_LABELS, ENTITY_LABELS_PLURAL, FIELDS
 from utils.help_text import (
     GUIDE_HTML as HELP_GUIDE,
-    PORTAL_HTML as HELP_PORTAL,
     WEB_HTML as HELP_WEB,
     developer_html,
 )
@@ -168,35 +167,6 @@ LIST_PRIORITY = (
 PAGE_SIZE = 500
 
 
-def portal_enabled(config=None) -> bool:
-    """Включён ли портал заявителя.
-
-    Приоритет: переменная окружения CMDB_PORTAL_ENABLED, затем config.json
-    (секция portal.enabled). По умолчанию включён.
-    """
-    import os
-    env = os.environ.get("CMDB_PORTAL_ENABLED")
-    if env is not None and str(env).strip() != "":
-        return str(env).strip().lower() not in (
-            "0", "false", "no", "off", "disabled"
-        )
-    if config is not None:
-        try:
-            section = config.section("portal") if hasattr(config, "section") else {}
-            if isinstance(section, dict) and "enabled" in section:
-                return bool(section.get("enabled"))
-        except Exception:  # noqa: BLE001
-            pass
-    try:
-        cfg = load_config()
-        section = cfg.section("portal")
-        if isinstance(section, dict) and "enabled" in section:
-            return bool(section.get("enabled"))
-    except Exception:  # noqa: BLE001
-        pass
-    return True
-
-
 # --------------------------------------------------------------------- #
 #  Сеанс
 # --------------------------------------------------------------------- #
@@ -265,7 +235,6 @@ def services_for(request: Request, account: dict) -> AppServices:
         request.app.state.database,
         user=str(account["login"]),
         role=str(account["role"]),
-        itsm_database=getattr(request.app.state, "itsm_database", None),
     )
 
 
@@ -1315,9 +1284,6 @@ def create_app(path: str | None = None,
         raise DatabaseError(text) from None
     application.state.settings = settings
     application.state.config = config
-    # Точки расширения: свои разделы и префиксы для роли заявителя.
-    application.state.extra_prefixes = set()
-    application.state.portal_extension = False
     application.state.database = database
     # db_path — всегда путь (каталог данных): от него ждут .name и .parent.
     # Для внешней СУБД это локальный каталог данных, а не файл.
@@ -1328,28 +1294,6 @@ def create_app(path: str | None = None,
     application.state.db_target = (
         database.target if external else str(application.state.db_path)
     )
-    # ITSM: для внешней СУБД таблицы тикетов лежат в той же базе,
-    # отдельный файл itsm.db не нужен.
-    if external:
-        application.state.itsm_database = database
-        application.state.itsm_db_path = application.state.db_path
-    else:
-        try:
-            from db.itsm_migration import migrate_itsm
-            from db.connection import Database as _Db
-            if os.environ.get("CMDB_ITSM_DB"):
-                itsm_path = Path(os.environ.get("CMDB_ITSM_DB"))
-            elif path is not None or os.environ.get("CMDB_WEB_DB"):
-                itsm_path = application.state.db_path.parent / "itsm.db"
-            else:
-                itsm_path = config.itsm_db_path
-            migrate_itsm(application.state.db_path, itsm_path)
-            application.state.itsm_database = _Db(itsm_path)
-            application.state.itsm_db_path = itsm_path
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("Миграция ITSM не выполнена: %s", exc)
-            application.state.itsm_database = database
-            application.state.itsm_db_path = application.state.db_path
     sessions = WebSessionService(
         database, settings.secret, settings.idle_minutes,
         settings.admin_idle_minutes, settings.absolute_hours,
@@ -1411,30 +1355,6 @@ def create_app(path: str | None = None,
                 status_code=403,
             )
         account = current_account(request)
-        if account is not None and str(account.get("role")) == "requester":
-            if not (portal_enabled(config)
-                    or bool(getattr(application.state, "portal_extension", False))):
-                return HTMLResponse(
-                    "Портал заявителя отключён.", status_code=403,
-                )
-            # Роль заявителя: только портал самообслуживания.
-            path = request.url.path
-            allowed_prefixes = (
-                "/portal", "/api/portal", "/login", "/logout", "/password",
-                "/forgot-password", "/keyword", "/security", "/theme",
-                "/health", "/help", "/favicon.ico", "/attachment/",
-            ) + tuple(getattr(application.state, "extra_prefixes", ()) or ())
-            if not path.startswith(allowed_prefixes):
-                body = (
-                    "<div class='card'>Роль «Заявитель» открывает только "
-                    "портал самообслуживания. Реестр CMDB и чужие заявки "
-                    "недоступны.</div>"
-                )
-                return HTMLResponse(
-                    layout("Доступ ограничен", account, body, "/portal",
-                           "", nonce, theme="dark"),
-                    status_code=403,
-                )
         # Роль «просмотр» не делает ни одного изменяющего POST. Исключение —
         # служебные действия сеанса и смена своего пароля.
         if (account is not None
@@ -1579,9 +1499,18 @@ def create_app(path: str | None = None,
         totp_code = str(form.get("totp_code") or form.get("code") or form.get("otp") or "")
         address = _client_address(request)
         # Хеш и пауза — в отдельном потоке: вход не блокирует других.
-        account = await asyncio.to_thread(
-            auth.authenticate, login_text, password, address, True, totp_code=totp_code
-        )
+        try:
+            account = await asyncio.to_thread(
+                auth.authenticate, login_text, password, address, True,
+                totp_code=totp_code,
+            )
+        except RoleRetiredError as exc:
+            nonce = str(getattr(request.state, "nonce", "") or "")
+            return HTMLResponse(
+                login_layout(_login_body(str(exc), next_url), nonce,
+                             theme=_theme_of(request)),
+                status_code=403,
+            )
         if account is None:
             nonce = str(getattr(request.state, "nonce", "") or "")
             return HTMLResponse(
@@ -1596,16 +1525,6 @@ def create_app(path: str | None = None,
         )
         flags = auth.password_state(account)
         target = next_url
-        if str(account.get("role")) == "requester":
-            if not portal_enabled(config):
-                nonce = str(getattr(request.state, "nonce", "") or "")
-                return HTMLResponse(
-                    login_layout(
-                        _login_body("Портал заявителя отключён.", next_url),
-                        nonce, theme=_theme_of(request)),
-                    status_code=403,
-                )
-            target = "/portal"
         if flags["must_change_password"] or flags["password_expired"]:
             target = "/password"
         response = RedirectResponse(target, status_code=303)
@@ -1845,31 +1764,18 @@ def create_app(path: str | None = None,
 
     @application.get("/help", response_class=HTMLResponse)
     def help_page(request: Request):
-        """Справка в вебе: администратору — полная, заявителю — портал."""
+        """Справка в вебе."""
         account = _login_or_none(request)
         if account is None:
             return _login_redirect()
-        if str(account.get("role")) == "requester":
-            body = (
-                "<div class='help'>"
-                + card("Портал заявителя", HELP_PORTAL) + "</div>"
-                + "<div class='help'>"
-                + card("Разработчик", developer_html(APP_VERSION)) + "</div>"
-            )
-        else:
-            portal_card = (
-                "<div class='help'>"
-                + card("Портал заявителя", HELP_PORTAL) + "</div>"
-            ) if portal_enabled(config) else ""
-            body = (
-                "<div class='help'>"
-                + card("Программа: руководство администратора", HELP_GUIDE) + "</div>"
-                + "<div class='help'>"
-                + card("Веб-версия: руководство администратора", HELP_WEB) + "</div>"
-                + portal_card
-                + "<div class='help'>"
-                + card("Разработчик", developer_html(APP_VERSION)) + "</div>"
-            )
+        body = (
+            "<div class='help'>"
+            + card("Программа: руководство администратора", HELP_GUIDE) + "</div>"
+            + "<div class='help'>"
+            + card("Веб-версия: руководство администратора", HELP_WEB) + "</div>"
+            + "<div class='help'>"
+            + card("Разработчик", developer_html(APP_VERSION)) + "</div>"
+        )
         return _page(request, account, "Справка", body, "/help")
 
     @application.get("/", response_class=HTMLResponse)
@@ -1877,8 +1783,6 @@ def create_app(path: str | None = None,
         account = current_account(request)
         if account is None:
             return RedirectResponse("/login", status_code=303)
-        if str(account.get("role")) == "requester":
-            return RedirectResponse("/portal", status_code=303)
         return RedirectResponse("/overview", status_code=303)
 
     @application.get("/theme")
@@ -2792,24 +2696,7 @@ def create_app(path: str | None = None,
         if row is None:
             return HTMLResponse("Вложение не найдено", status_code=404)
         entity = str(row["entity"])
-        if str(account.get("role")) == "requester":
-            # Заявитель получает только вложения своих заявок. Область
-            # подразделения для него не применяется, чужие записи — 404.
-            if entity != "tickets" or not portal_enabled(config):
-                return HTMLResponse("Вложение не найдено", status_code=404)
-            ticket = services_for(request, account).itsm.portal_ticket(
-                str(row["entity_key"]), str(account["login"])
-            )
-            if ticket is None:
-                return HTMLResponse("Вложение не найдено", status_code=404)
-            record: object = True
-        elif entity == "tickets":
-            # Вложения тикетов: прочие роли читают по общему праву.
-            if access.denied(account, "read"):
-                return HTMLResponse("Вложение не найдено", status_code=404)
-            record = True
-        else:
-            record = _record(database, account, entity, str(row["entity_key"]))
+        record = _record(database, account, entity, str(row["entity_key"]))
         if record is None:
             return HTMLResponse("Вложение не найдено", status_code=404)
         status = str(row["av_status"] or antivirus.STATUS_PENDING)
@@ -5299,15 +5186,6 @@ def create_app(path: str | None = None,
             status = 409
         return JSONResponse({"detail": str(exc)}, status_code=status)
 
-    def _portal_ready(request: Request):
-        account = _login_or_none(request)
-        if account is None:
-            return None, JSONResponse({"detail": "Вход не выполнен"},
-                                      status_code=401)
-        if access.role_of(account) not in ("requester", "admin", "editor"):
-            return None, JSONResponse({"detail": "Нет прав"}, status_code=403)
-        return account, None
-
     @application.get("/api/ci/{device}/relationships")
     def api_ci_list(request: Request, device: str):
         account = _login_or_none(request)
@@ -5477,10 +5355,6 @@ def create_app(path: str | None = None,
         return RedirectResponse("/org", status_code=303)
 
 
-
-    if portal_enabled(config):
-        from web import itsm
-        itsm.register(application, config)
 
     # Модули-расширения подключают свои страницы и меню.
     for extension in extensions or ():

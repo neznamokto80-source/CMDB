@@ -117,24 +117,18 @@ def test_movement_report_shows_history(services):
 #  2. Вход по логину и паролю
 # --------------------------------------------------------------------- #
 def test_auth_bootstrap_and_login(services, monkeypatch):
-    """Первая учётная запись создаётся по паролю из окружения."""
+    """Новая база: первая учётная запись с пустым паролем и сменой при входе."""
     auth = services.auth
-    password = "Adm-" + secrets.token_urlsafe(18)
     monkeypatch.delenv("CMDB_ADMIN_PASSWORD", raising=False)
-    assert auth.ensure_bootstrap() is False
-    assert auth.has_users() is False
-
-    monkeypatch.setenv("CMDB_ADMIN_PASSWORD", password)
     assert auth.ensure_bootstrap() is True
     assert auth.ensure_bootstrap() is False
 
-    user = auth.authenticate(DEFAULT_ADMIN_LOGIN, password)
+    user = auth.authenticate(DEFAULT_ADMIN_LOGIN, "")
     assert user is not None
     assert user["role"] == "admin"
     assert auth.password_state(user)["must_change_password"] is True
-    assert auth.authenticate(DEFAULT_ADMIN_LOGIN, "") is None
     assert auth.authenticate(DEFAULT_ADMIN_LOGIN, "wrong-password") is None
-    assert auth.authenticate("no-such-user", password) is None
+    assert auth.authenticate("no-such-user", "") is None
 
 
 def test_auth_role_change_and_last_admin(services, monkeypatch):

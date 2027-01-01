@@ -35,6 +35,10 @@ class ValidationError(CmdbError):
         return f"{self.field}: {self.message}" if self.field else self.message
 
 
+class RoleRetiredError(CmdbError):
+    """Роль перенесена в отдельный продукт (например, ITSM)."""
+
+
 class AccessDeniedError(CmdbError):
     """Недостаточно прав для действия."""
 

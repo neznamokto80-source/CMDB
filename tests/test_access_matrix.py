@@ -141,13 +141,17 @@ def test_admin_sees_all_departments(tmp_path):
     assert client.get("/entity/computers/INV-ADM-1").status_code == 200
 
 
-def test_requester_only_portal(tmp_path):
-    """Роль requester видит только портал, остальное — 403."""
+def test_legacy_requester_cannot_login(tmp_path):
+    """Старая роль requester: вход закрыт с понятным сообщением."""
     client = _client(tmp_path)
-    auth = AuthService(client.app.state.database, iterations=1000)
-    auth.add("requester", PASSWORD, "requester")
-    _login(client, "requester", PASSWORD)
-    for url in ("/overview", "/accounts", "/server", "/entity/computers",
-                "/tickets", "/api/overview"):
-        assert client.get(url).status_code == 403, url
-    assert client.get("/portal").status_code == 200
+    database = client.app.state.database
+    AuthService(database, iterations=1000).add("legacy", PASSWORD, "viewer")
+    database.execute(
+        "UPDATE app_users SET role = 'requester' WHERE login = 'legacy'"
+    )
+    response = client.post("/login", data={
+        "login": "legacy", "password": PASSWORD,
+    })
+    assert response.status_code == 403
+    assert "ITSM" in response.text
+    assert "заявител" in response.text.lower()

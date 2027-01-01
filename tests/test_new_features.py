@@ -18,7 +18,6 @@ from fastapi.testclient import TestClient  # noqa: E402
 from web.main import create_app  # noqa: E402
 
 ADMIN_PASSWORD = "Adm-" + secrets.token_hex(8) + "!aA1"
-REQUESTER_PASSWORD = "Req-" + secrets.token_hex(8) + "!aA1"
 
 
 class CsrfClient(TestClient):
@@ -72,25 +71,6 @@ def _admin(client: TestClient) -> None:
             "new_password": ADMIN_PASSWORD, "repeat_password": ADMIN_PASSWORD,
         })
         assert response.status_code == 303
-
-
-def _requester(client: TestClient, services: AppServices) -> None:
-    """Заявитель user1 с учётной записью req1 (только портал)."""
-    if services.users.get_current("user1") is None:
-        services.users.create({"login": "user1", "fio": "Иванов Иван"})
-    services.auth.add("req1", REQUESTER_PASSWORD, "requester")
-    row = services.database.query_one(
-        "SELECT id FROM app_users WHERE login = 'req1'"
-    )
-    user = services.database.query_one(
-        "SELECT user_id FROM users WHERE login = 'user1' AND valid_to IS NULL"
-    )
-    services.auth.link_user(int(row["id"]), int(user["user_id"]), actor="admin")
-    response = client.post("/login", data={
-        "login": "req1", "password": REQUESTER_PASSWORD,
-    })
-    assert response.status_code == 303
-    assert response.headers["location"] == "/portal"
 
 
 # --------------------------------------------------------------------- #
@@ -226,24 +206,14 @@ def test_test_database_has_admin_equipment(tmp_path):
     try:
         services = AppServices(database, user="admin", role="admin")
         assert services.users.get_current("admin") is not None
-        devices = services.itsm.requester_devices("admin")
-        assert devices and all(d["inventory_no"] for d in devices)
-        all_devices = services.itsm.ticket_devices("admin")
-        linked = [item for item in all_devices if item["linked"]]
-        assert {item["inventory_no"] for item in linked} == {
-            item["inventory_no"] for item in devices
-        }
-        account = database.query_one(
-            "SELECT user_id FROM app_users WHERE login = 'admin'"
-        )
-        assert account is not None and account["user_id"]
+        devices = services.computers.list_current()
+        assert devices
     finally:
         database.close()
 
 
-def test_gui_software_tab_and_ticket_dialog(qapp, tmp_path):
-    """GUI: три блока с фильтрами и предзаполненный мультивыбор КЕ."""
-    from ui.dialogs.ticket_create_dialog import TicketCreateDialog
+def test_gui_software_tab(qapp, tmp_path):
+    """GUI: три блока «Программы и лицензии» с фильтрами."""
     from ui.tabs.software_tab import SoftwareTab
 
     target = tmp_path / "test.db"
@@ -288,123 +258,7 @@ def test_gui_software_tab_and_ticket_dialog(qapp, tmp_path):
             device["device_type"], device["inventory_no"],
         )
         assert device["inventory_no"] in tab.device_info.text()
-
-        # Диалог тикета: вся техника, техника admin отмечена заранее.
-        dialog = TicketCreateDialog(services)
-        all_devices = services.itsm.ticket_devices("admin")
-        assert dialog.devices_list.count() == len(all_devices)
-        checked = dialog.selected_devices()
-        linked = [item["inventory_no"] for item in all_devices if item["linked"]]
-        assert checked and set(checked) == set(linked)
-        # Пустой список у сотрудника без техники: отметок нет.
-        empty_services = AppServices(database, user="nobody", role="viewer")
-        empty_dialog = TicketCreateDialog(empty_services)
-        assert empty_dialog.selected_devices() == []
-        assert empty_dialog.devices_list.count() == len(all_devices)
-        dialog.deleteLater()
-        empty_dialog.deleteLater()
         tab.deleteLater()
     finally:
         database.close()
 
-
-def test_web_tickets_create_multiselect(client, services):
-    """Веб: в форме тикета мультивыбор КЕ, техника admin отмечена."""
-    _admin(client)
-    services.users.create({"login": "admin", "fio": "Администратор"})
-    account = services.database.query_one(
-        "SELECT id FROM app_users WHERE login = 'admin'"
-    )
-    user = services.database.query_one(
-        "SELECT user_id FROM users WHERE login = 'admin' AND valid_to IS NULL"
-    )
-    services.auth.link_user(int(account["id"]), int(user["user_id"]),
-                            actor="admin")
-    services.computers.create({"inventory_no": "PC-A-1", "name": "Мой ПК"})
-    services.computers.create({"inventory_no": "PC-A-2", "name": "Чужой ПК"})
-    services.assignments.attach("admin", "pc", "PC-A-1", "owner", "", "admin")
-
-    page = client.get("/tickets")
-    assert page.status_code == 200
-    assert "name='devices'" in page.text
-    assert "value='PC-A-1' checked" in page.text
-    assert "value='PC-A-2'" in page.text
-    assert "value='PC-A-2' checked" not in page.text
-
-    created = client.post("/tickets/create", data={
-        "ticket_type": "interaction", "title": "Тест КЕ",
-        "description": "Проверка", "priority": "medium",
-        "devices": ["PC-A-1", "PC-A-2"],
-    })
-    assert created.status_code == 303
-    number = created.headers["location"].rsplit("/", 1)[-1]
-    devices = services.itsm.list_devices(number)
-    assert {item["inventory_no"] for item in devices} == {"PC-A-1", "PC-A-2"}
-
-
-# --------------------------------------------------------------------- #
-#  Портал заявителя и справка в вебе
-# --------------------------------------------------------------------- #
-def test_portal_templates_and_other_ke(client, services):
-    """Портал: плитки шаблонов, «Другие КЕ» и выбор чужой техники."""
-    _requester(client, services)
-    services.computers.create({"inventory_no": "PC-REQ-1", "name": "Свой ПК"})
-    services.computers.create({"inventory_no": "PC-OTHER-1", "name": "Другой ПК"})
-    services.printers.create({"inventory_no": "PR-PORTAL-1", "model": "HP"})
-    services.assignments.attach("user1", "pc", "PC-REQ-1", "owner", "", "admin")
-
-    home = client.get("/portal")
-    assert home.status_code == 200
-    assert "tile-grid" in home.text
-    assert "Сброс пароля" in home.text
-    assert "Неработоспособность техники" in home.text
-    assert "Замена картриджа" in home.text
-
-    page = client.get("/portal/new")
-    assert page.status_code == 200
-    assert "Другие КЕ" in page.text
-    assert "name='devices'" in page.text
-    assert "PC-REQ-1" in page.text
-    assert "PC-OTHER-1" in page.text
-    assert "PC-REQ-1" in page.text and "Выдано вам" in page.text
-    catalog = client.get("/api/portal/catalog").json()["items"]
-    cartridge = next(item for item in catalog
-                     if item["code"] == "cartridge-replacement")
-    cartridge_page = client.get(f"/portal/new?item={cartridge['item_id']}")
-    assert cartridge_page.status_code == 200
-    assert "PR-PORTAL-1" in cartridge_page.text
-    assert "name='cartridge_id'" in cartridge_page.text
-
-    created = client.post("/portal/tickets", data={
-        "item_id": str(cartridge["item_id"]),
-        "title": "Замена картриджа",
-        "description": "Нужен картридж",
-        "devices": ["PC-OTHER-1", "PR-PORTAL-1"],
-        "printer_device": "",
-        "cartridge_id": "",
-    })
-    assert created.status_code == 303
-    number = created.headers["location"].rsplit("/", 1)[-1]
-    devices = services.itsm.list_devices(number)
-    assert {item["inventory_no"] for item in devices} == {
-        "PC-OTHER-1", "PR-PORTAL-1",
-    }
-
-
-def test_web_help_for_admin_and_requester(client, services):
-    """Справка в вебе: админу полная, заявителю — портал и разработчик."""
-    _admin(client)
-    admin_page = client.get("/help")
-    assert admin_page.status_code == 200
-    for text in ("Руководство администратора", "Портал заявителя",
-                 "Разработчик", "Береговой"):
-        assert text in admin_page.text, text
-    client.post("/logout")
-
-    _requester(client, services)
-    page = client.get("/help")
-    assert page.status_code == 200
-    assert "Портал заявителя" in page.text
-    assert "Разработчик" in page.text
-    assert "Береговой" in page.text
-    assert "Руководство администратора" not in page.text

@@ -34,15 +34,6 @@ def _no_real_antivirus(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def _reset_portal_enabled(monkeypatch):
-    """Портал в тестах включён через окружение.
-
-    Рабочий config.json не меняем: раньше фикстура записывала его на диск.
-    """
-    monkeypatch.setenv("CMDB_PORTAL_ENABLED", "1")
-
-
-@pytest.fixture(autouse=True)
 def _isolate_user_profile(tmp_path, monkeypatch):
     """Тесты не пишут в реальный профиль пользователя.
 

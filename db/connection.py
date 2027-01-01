@@ -77,14 +77,6 @@ REQUIRED_TABLES = (
     "ci_relationships_data",
     "departments",
     "locations",
-    "assignment_groups",
-    "assignment_group_members",
-    "sla_rules",
-    "ticket_counters",
-    "tickets_data",
-    "ticket_devices_data",
-    "ticket_activities",
-    "service_catalog_items",
 )
 REQUIRED_VIEWS = (
     "computers",
@@ -117,8 +109,6 @@ REQUIRED_VIEWS = (
     "v_user_equipment_history",
     "v_printer_cartridges",
     "ci_relationships",
-    "tickets",
-    "ticket_devices",
 )
 REQUIRED_INDEXES = (
     "ux_workplaces_code_current",
@@ -132,8 +122,6 @@ REQUIRED_INDEXES = (
     "ux_user_equipment_pair",
     "ux_ci_rel_active",
     "ux_ci_rel_pair_active",
-    "ux_tickets_number_active",
-    "ux_ticket_devices_active",
     "ux_device_models_active",
 )
 REQUIRED_OBJECTS = REQUIRED_TABLES + REQUIRED_VIEWS + REQUIRED_INDEXES

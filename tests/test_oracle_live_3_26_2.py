@@ -7,12 +7,10 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from db.connection import ensure_database, schema_full_sql
+from db.connection import schema_full_sql
 from db.dialect import get_dialect
 from db.external import ExternalConnection
 from db.schema_docs import ensure_schema_docs
-from services.itsm_service import ITSMService
-from services import AppServices
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -189,16 +187,17 @@ def test_oracle_list_tables_returns_lowercase():
 # --------------------------------------------------------------------------- #
 #  Схема и описания
 # --------------------------------------------------------------------------- #
-def test_schema_full_seeds_sla_ci_and_catalog():
-    """Полная схема содержит начальные записи SLA, КЕ и портала."""
+def test_schema_full_has_no_itsm_and_seeds_ci():
+    """Полная схема новых БД без ITSM: типы связей КЕ и статусы есть."""
     sql = schema_full_sql()
     for token in (
-        "INSERT OR IGNORE INTO sla_rules(ticket_type, priority",
         "INSERT OR IGNORE INTO ci_relation_types(code, name",
-        "INSERT OR IGNORE INTO service_catalog_items(code, name",
+        "INSERT OR IGNORE INTO statuses(",
     ):
         assert token in sql, token
-    assert "('incident', 'critical', 240, 240, 1" in sql
+    for token in ("tickets_data", "assignment_groups", "sla_rules",
+                  "service_catalog_items"):
+        assert token not in sql, token
     # seed построчный: у частичного дубля пропускается только одна строка
     line = next(
         item for item in sql.splitlines()
@@ -241,23 +240,3 @@ def test_schema_docs_oracle_empty_column_is_space():
     column_rows = [row for row in conn.rows if row[0] == "column"]
     assert column_rows and all(row[2] for row in column_rows)
 
-
-# --------------------------------------------------------------------------- #
-#  ITSM без таблицы people (внешняя СУБД)
-# --------------------------------------------------------------------------- #
-def test_itsm_user_stats_uses_users_when_no_people(tmp_path):
-    """Если таблицы people нет, статистика читает представление users."""
-    path = tmp_path / "cmdb.db"
-    ensure_database(path)
-    from db.connection import Database
-
-    db = Database(path)
-    try:
-        services = AppServices(db, user="tester")
-        services.users.create({"login": "ivanov", "fio": "Иванов Иван",
-                               "department": "ИТ", "status": "active"})
-        itsm = ITSMService(db, user="tester")
-        rows = itsm.user_stats_list()
-        assert any(row.get("login") == "ivanov" for row in rows), rows
-    finally:
-        db.close()

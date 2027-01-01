@@ -23,12 +23,12 @@ class UsersModel(DictTableModel):
     )
 
     def __init__(self, service: UserService, limit: int = 500, parent=None,
-                 show_tickets: bool = False, itsm_service=None):
+                 show_tickets: bool = False, archive_service=None):
         super().__init__(parent)
         self.service = service
         self.limit = int(limit)
         self.show_tickets = bool(show_tickets)
-        self.itsm_service = itsm_service
+        self.archive_service = archive_service
         cols = list(self.BASE_COLUMNS)
         if self.show_tickets:
             cols.append(Column("tickets", "Заявки: активные/всего", 150))
@@ -37,11 +37,11 @@ class UsersModel(DictTableModel):
     def load_rows(self, search: str = "", status: str = "",
                   filters: dict | None = None) -> list[dict]:
         rows = self.service.list_current(search, status, self.limit, filters)
-        if not self.show_tickets or self.itsm_service is None:
+        if not self.show_tickets or self.archive_service is None:
             return rows
         try:
             stats = {int(r["user_id"]): r
-                     for r in self.itsm_service.user_stats_list()}
+                     for r in self.archive_service.user_stats_list()}
         except Exception:
             stats = {}
         for row in rows:

@@ -110,9 +110,18 @@ class LoginDialog(QDialog):
 
     def try_login(self) -> None:
         """Проверяет пару логин/пароль. Ошибка не закрывает окно."""
-        user = self.auth.authenticate(
-            self.login_edit.text(), self.password_edit.text()
-        )
+        from utils.errors import RoleRetiredError
+
+        try:
+            user = self.auth.authenticate(
+                self.login_edit.text(), self.password_edit.text()
+            )
+        except RoleRetiredError as exc:
+            self.error_label.setText(str(exc))
+            self.password_edit.clear()
+            self.password_edit.setFocus()
+            QMessageBox.warning(self, "Вход", str(exc))
+            return
         if user is None:
             self.error_label.setText("Неверный логин или пароль.")
             self.password_edit.clear()
