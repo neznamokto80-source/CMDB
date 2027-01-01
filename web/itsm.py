@@ -24,7 +24,7 @@ def register(application, config) -> None:
         services_for, access, esc,
     )
     from web.ui import (card, Table, render_table, error_block)
-    from utils.errors import AccessDeniedError, CmdbError
+    from utils.errors import AccessDeniedError, CmdbError, NotFoundError
     from utils.validators import EQUIPMENT_LABELS
     from services.attachment_service import MAX_FILE_BYTES
     from fastapi.responses import JSONResponse
@@ -130,7 +130,9 @@ def register(application, config) -> None:
             return JSONResponse({"detail": "Тикет не найден"}, status_code=404)
         ticket["overdue"] = itsm.is_overdue(ticket)
         ticket["devices"] = itsm.list_devices(number)
-        ticket["activities"] = itsm.list_activities(number)
+        ticket["activities"] = itsm.list_activities(
+            number, public_only=not access.can_write(account)
+        )
         ticket["chain"] = itsm.chain(number)
         return JSONResponse(ticket)
 
@@ -421,7 +423,7 @@ def register(application, config) -> None:
               "<button class='btn btn-ghost'>Убрать</button></form>" if can_write else "")]
             for item in devices
         ]
-        acts = itsm.list_activities(number)
+        acts = itsm.list_activities(number, public_only=not can_write)
         act_html = "".join(
             f"<p><b>{esc(_short_time(item['created_at']))}</b> — {esc(item['author_login'])} "
             f"({esc(ACTIVITY_LABELS.get(str(item['activity_type']), str(item['activity_type']))) })"
@@ -1338,6 +1340,8 @@ def register(application, config) -> None:
                     "priority": str(form.get("priority") or ""),
                 },
             )
+        except NotFoundError:
+            return HTMLResponse("Заявка не найдена", status_code=404)
         except AccessDeniedError as exc:
             return HTMLResponse(esc(str(exc)), status_code=403)
         except CmdbError as exc:
@@ -1357,6 +1361,8 @@ def register(application, config) -> None:
             services_for(request, account).itsm.portal_add_comment(
                 number, str(account["login"]), str(form.get("message") or "")
             )
+        except NotFoundError:
+            return HTMLResponse("Заявка не найдена", status_code=404)
         except CmdbError as exc:
             return RedirectResponse(f"/portal/tickets/{number}?error=" + quote(str(exc)), status_code=303)
         return RedirectResponse(f"/portal/tickets/{number}", status_code=303)
@@ -1382,6 +1388,8 @@ def register(application, config) -> None:
             services_for(request, account).itsm.portal_confirm(
                 number, str(account["login"])
             )
+        except NotFoundError:
+            return HTMLResponse("Заявка не найдена", status_code=404)
         except CmdbError as exc:
             return RedirectResponse(f"/portal/tickets/{number}?error=" + quote(str(exc)), status_code=303)
         return RedirectResponse(f"/portal/tickets/{number}", status_code=303)
@@ -1396,6 +1404,8 @@ def register(application, config) -> None:
             services_for(request, account).itsm.portal_return_to_work(
                 number, str(account["login"]), str(form.get("message") or "")
             )
+        except NotFoundError:
+            return HTMLResponse("Заявка не найдена", status_code=404)
         except CmdbError as exc:
             return RedirectResponse(f"/portal/tickets/{number}?error=" + quote(str(exc)), status_code=303)
         return RedirectResponse(f"/portal/tickets/{number}", status_code=303)

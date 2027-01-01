@@ -153,15 +153,15 @@ def test_requester_edits_own_new_ticket(client, services, env):
     assert services.itsm.get_ticket(own)["title"] == "Тема из формы"
     assert services.itsm.get_ticket(own)["priority"] == "low"
 
-    # Чужая заявка: 403 на API и на форме, на сервисном уровне — ошибка прав.
+    # Чужая заявка: 404 как несуществующая, на сервисном уровне — ошибка прав.
     foreign = client.post(f"/api/portal/tickets/{other}/edit", json={
         "title": "Взлом", "description": "Взлом", "priority": "critical",
     })
-    assert foreign.status_code == 403
+    assert foreign.status_code == 404
     foreign_form = client.post(f"/portal/tickets/{other}/edit", data={
         "title": "Взлом", "description": "Взлом", "priority": "critical",
     })
-    assert foreign_form.status_code == 403
+    assert foreign_form.status_code == 404
     assert services.itsm.get_ticket(other)["title"] == "Чужая тема"
     with pytest.raises(AccessDeniedError):
         services.itsm.update_ticket(other, {"title": "Взлом"}, user="req1")

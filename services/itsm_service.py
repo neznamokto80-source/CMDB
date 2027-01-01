@@ -1444,13 +1444,22 @@ class ITSMService:
             )
             params.append(now_utc())
         if device:
-            sql += (
-                " AND ticket_id IN (SELECT td.ticket_id FROM ticket_devices_data td"
-                " JOIN devices d ON d.device_id = td.device_id"
-                "  AND d.valid_to IS NULL"
-                " WHERE td.valid_to IS NULL AND UPPER(d.inventory_no) = ?)"
+            # Номер техники ищем в основной базе, а связь заявки — в своей
+            # таблице itsm.db (в её копии devices может не быть valid_to и
+            # свежих записей).
+            row = self.core.query_one(
+                "SELECT device_id FROM devices"
+                " WHERE UPPER(inventory_no) = ? AND valid_to IS NULL",
+                (str(device).strip().upper(),),
             )
-            params.append(str(device).strip().upper())
+            if row is None:
+                sql += " AND 1 = 0"
+            else:
+                sql += (
+                    " AND ticket_id IN (SELECT ticket_id FROM ticket_devices_data"
+                    " WHERE valid_to IS NULL AND device_id = ?)"
+                )
+                params.append(int(row["device_id"]))
         if search:
             like = f"%{str(search).strip().casefold()}%"
             sql += (
@@ -1865,10 +1874,13 @@ class ITSMService:
 
     def portal_update_ticket(self, ticket_number: str, login: str,
                              changes: dict) -> dict:
-        """Заявитель правит свою заявку, пока она в статусе «Новый»."""
+        """Заявитель правит свою заявку, пока она в статусе «Новый».
+
+        Чужая и несуществующая заявка одинаково не находятся (404).
+        """
         user_id = self.requester_user_id_for(login)
         if user_id is None:
-            raise AccessDeniedError("Можно изменять только свою заявку")
+            raise NotFoundError("Заявка не найдена")
         fields = {"title", "description", "priority"}
         filtered = {
             key: value for key, value in (changes or {}).items()
@@ -1876,18 +1888,7 @@ class ITSMService:
         }
         text = str(ticket_number or "").strip().upper()
         with self.db.transaction() as conn:
-            row = conn.execute(
-                "SELECT * FROM tickets_data WHERE ticket_number = ?"
-                " AND valid_to IS NULL",
-                (text,),
-            ).fetchone()
-            if row is None:
-                raise NotFoundError("Заявка не найдена")
-            ticket = dict(row)
-            if (str(ticket.get("ticket_type")) != "interaction"
-                    or int(ticket.get("requester_user_id") or 0)
-                    != int(user_id)):
-                raise AccessDeniedError("Можно изменять только свою заявку")
+            ticket = self._portal_ticket_row(conn, text, user_id)
             if str(ticket.get("status")) != "new":
                 raise ConflictError(
                     "Заявитель может изменять заявку только в статусе «Новый»"

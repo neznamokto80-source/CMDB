@@ -115,10 +115,12 @@ def test_login_with_foreign_origin_is_rejected(client):
 
 
 def test_login_and_logout_need_no_token(client):
-    """Вход и выход — без номера формы: сеанса ещё нет или он закрывается."""
+    """Вход — без номера формы; выход — только с номером формы."""
     assert client.post(
         "/login",
         data={"login": "admin",
               "password": os.environ["CMDB_ADMIN_PASSWORD"]},
     ).status_code == 303
-    assert client.post("/logout").status_code == 303
+    assert client.post("/logout").status_code == 403
+    assert client.post("/logout",
+                       data={"csrf_token": _token(client)}).status_code == 303

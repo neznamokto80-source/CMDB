@@ -215,11 +215,11 @@ def test_scenario2_edit_permissions(client, services, env):
     assert updated["title"] == "Новая тема"
     assert updated["priority"] == "high"
 
-    # Чужая заявка заявителю запрещена (403).
+    # Чужая заявка заявителю запрещена (404, как несуществующая).
     with pytest.raises(AccessDeniedError):
         svc.itsm.update_ticket(other, {"title": "Взлом"}, user="req1")
     assert client.post(f"/api/portal/tickets/{other}/edit",
-                       json={"title": "Взлом"}).status_code == 403
+                       json={"title": "Взлом"}).status_code == 404
 
     # Web-уровень: маршрут правки своей новой заявки работает.
     edited = client.post(f"/api/portal/tickets/{own}/edit", json={
