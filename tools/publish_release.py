@@ -27,6 +27,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -42,7 +43,8 @@ from build_exe import DIST_DIR, check_exe  # noqa: E402 - нужен путь п
 
 API = "https://api.github.com"
 UPLOAD_API = "https://uploads.github.com"
-#: Лимит релизов из AGENTS.md: после публикации самого старые удаляются.
+#: Лимит релизов CMDB из AGENTS.md: после публикации самые старые удаляются.
+#: Релизы сканера (теги scanner-*) в лимит не входят и не удаляются.
 MAX_RELEASES = 5
 
 
@@ -260,8 +262,17 @@ def _verify(tag: str, downloaded: Path | None, expected: Path) -> bool:
     return remote_hash == local_hash
 
 
-def _rotate_releases(limit: int = MAX_RELEASES) -> list[str]:
-    """Удаляет самые старые релизы и их теги: остаётся не больше limit.
+def _is_cmdb_release(tag: str) -> bool:
+    """Релиз CMDB — тег вида vX.Y.Z; релизы сканера scanner-* не считаются."""
+    return bool(re.match(r"^v\d", tag))
+
+
+def _rotate_releases(limit: int = MAX_RELEASES, keep: str = "") -> list[str]:
+    """Удаляет самые старые релизы CMDB и их теги: остаётся не больше limit.
+
+    Лимит считается только по релизам CMDB (теги v*). Релизы сканера
+    (теги scanner-*) не входят в лимит и никогда не удаляются. Релиз keep
+    (только что опубликованный) тоже не удаляется.
 
     Вызывается только после успешной публикации и проверки нового релиза,
     как требует AGENTS.md: сначала новый релиз, затем удаление старого.
@@ -272,11 +283,20 @@ def _rotate_releases(limit: int = MAX_RELEASES) -> list[str]:
     if status != 200 or not isinstance(data, list):
         print(f"  [предупреждение] список релизов не получен: {status}")
         return []
-    releases = [item for item in data if not item.get("draft")]
+    releases = [
+        item for item in data
+        if not item.get("draft")
+        and _is_cmdb_release(str(item.get("tag_name") or ""))
+    ]
     releases.sort(key=lambda item: str(item.get("created_at") or ""),
                   reverse=True)
+    kept = [item for item in releases
+            if keep and str(item.get("tag_name") or "") == keep]
+    others = [item for item in releases
+              if not (keep and str(item.get("tag_name") or "") == keep)]
+    slots = max(limit - len(kept), 0)
     removed: list[str] = []
-    for item in releases[limit:]:
+    for item in others[slots:]:
         tag = str(item.get("tag_name") or "")
         code, _answer = _api(
             "DELETE", f"/repos/{slug}/releases/{item.get('id')}", token
@@ -289,7 +309,7 @@ def _rotate_releases(limit: int = MAX_RELEASES) -> list[str]:
         removed.append(tag)
         print(f"  удалён старый релиз: {tag}")
     if not removed:
-        print(f"  релизов не больше {limit}: удалять нечего")
+        print(f"  релизов CMDB не больше {limit}: удалять нечего")
     return removed
 
 
@@ -362,7 +382,7 @@ def main(argv: list[str] | None = None) -> int:
             return 1
     print(f"\nГотово: {executable.name} опубликован в {tag} и совпадает побайтно.")
     try:
-        _rotate_releases(MAX_RELEASES)
+        _rotate_releases(MAX_RELEASES, keep=tag)
     except SystemExit as exc:
         print(f"[ошибка] старые релизы не удалены: {exc}")
         return 1
