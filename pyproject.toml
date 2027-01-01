@@ -3,7 +3,7 @@ target-version = "py312"
 line-length = 100
 # Тесты и служебные каталоги сборки не линтуются.
 # ui/ подключается в линтер позже: там идут активные правки интерфейса.
-extend-exclude = ["build", "dist", "dist_previous", "dist_backup_*", "scanner", ".venv"]
+extend-exclude = ["build", "dist", "dist_previous", "dist_backup_*", ".venv"]
 
 [tool.ruff.lint]
 select = ["E9", "F"]
@@ -26,5 +26,5 @@ skips = [
 ]
 exclude_dirs = [
     ".venv", "build", "dist", "dist_previous", "dist_backup_pre_3_24_0",
-    "tests", "scanner", "scripts",
+    "tests", "scripts",
 ]
