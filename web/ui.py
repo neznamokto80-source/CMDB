@@ -900,6 +900,47 @@ LAST_SECTIONS: tuple[tuple[str, str, bool], ...] = (
     ("/server", "Веб-сервер", True),
 )
 
+#: Дополнительные разделы от модулей-расширений (например, ITSM).
+#: Формат пункта: (ссылка, подпись, только для администратора).
+_EXTRA_NAV: dict[str, list[tuple[str, str, bool]]] = {
+    "main": [],
+    "computers": [],
+    "equipment": [],
+    "reference": [],
+    "last": [],
+    "portal": [],
+}
+
+
+def register_sections(*, main=(), computers=(), equipment=(),
+                      reference=(), last=(), portal=()) -> None:
+    """Подключает разделы меню из внешнего модуля (ядро их не знает).
+
+    portal — пункты для роли заявителя; остальные — для остальных ролей.
+    Повторный вызов добавляет пункты к уже зарегистрированным.
+    """
+    groups = {
+        "main": main, "computers": computers, "equipment": equipment,
+        "reference": reference, "last": last, "portal": portal,
+    }
+    for name, items in groups.items():
+        for item in items:
+            href, label, admin_only = item
+            entry = (str(href), str(label), bool(admin_only))
+            if entry not in _EXTRA_NAV[name]:
+                _EXTRA_NAV[name].append(entry)
+
+
+def clear_registered_sections() -> None:
+    """Очищает дополнительные разделы меню (для тестов и перезапуска)."""
+    for items in _EXTRA_NAV.values():
+        items.clear()
+
+
+def _nav_items(group: str, base=()) -> tuple[tuple[str, str, bool], ...]:
+    """Базовые пункты меню плюс пункты, подключённые модулями."""
+    return tuple(base) + tuple(_EXTRA_NAV[group])
+
 #: Иконки меню: единый линейный стиль (16 px, толщина 1.8).
 _ICON_PATHS = {
     "overview": "<rect x='3' y='3' width='7' height='7' rx='1'/>"
@@ -1029,6 +1070,9 @@ def layout(title: str, account: dict | None, body: str, active: str = "",
                 _menu_link("/security", "Моя безопасность", active),
                 _menu_link("/help", "Справка", active),
             ]
+            links += [_menu_link(href, label, active)
+                      for href, label, admin_only in _nav_items("portal")
+                      if not admin_only]
         sync_time = datetime.now().strftime("%H:%M")
         sidebar = (
             "<div class='sidebar'>"
@@ -1046,16 +1090,16 @@ def layout(title: str, account: dict | None, body: str, active: str = "",
         )
     elif account is not None:
         is_admin = str(account.get("role")) == "admin"
-        sections = SECTIONS
+        sections = _nav_items("main", SECTIONS)
         if not _portal_enabled():
-            sections = tuple(item for item in SECTIONS
+            sections = tuple(item for item in sections
                             if item[0] not in ("/tickets",))
         links = [_menu_link(href, label, active)
                  for href, label, admin_only in sections
                  if is_admin or not admin_only]
         computer_links = [
             _menu_link(href, label, active)
-            for href, label, admin_only in COMPUTER_SECTIONS
+            for href, label, admin_only in _nav_items("computers", COMPUTER_SECTIONS)
             if is_admin or not admin_only
         ]
         links.append(
@@ -1064,7 +1108,7 @@ def layout(title: str, account: dict | None, body: str, active: str = "",
         )
         equipment_links = [
             _menu_link(href, label, active)
-            for href, label, admin_only in EQUIPMENT_SECTIONS
+            for href, label, admin_only in _nav_items("equipment", EQUIPMENT_SECTIONS)
             if is_admin or not admin_only
         ]
         links.append(
@@ -1083,9 +1127,9 @@ def layout(title: str, account: dict | None, body: str, active: str = "",
             "<details class='nav-group'><summary>Справочники</summary>"
             + "".join(reference_links) + "</details>"
         )
-        last_sections = LAST_SECTIONS
+        last_sections = _nav_items("last", LAST_SECTIONS)
         if not _portal_enabled():
-            last_sections = tuple(item for item in LAST_SECTIONS
+            last_sections = tuple(item for item in last_sections
                                  if item[0] not in ("/itsm/groups",))
         links += [_menu_link(href, label, active)
                   for href, label, admin_only in last_sections
@@ -1229,6 +1273,8 @@ __all__ = [
     "EQUIPMENT_SECTIONS",
     "REFERENCE_SECTIONS",
     "LAST_SECTIONS",
+    "register_sections",
+    "clear_registered_sections",
     "FILTER_SCRIPT",
     "INVENTORY_SCRIPT",
     "filter_script",

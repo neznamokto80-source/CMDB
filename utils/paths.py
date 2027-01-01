@@ -15,6 +15,28 @@ import sys
 import tempfile
 from pathlib import Path
 
+#: Имя профиля и переменная данных. Продукт на этом ядре (например, ITSM)
+#: может задать свои значения через configure(); для CMDB всё по-прежнему.
+_PROFILE_NAME = "CMDB"
+_DATA_ENV = "CMDB_DATA_DIR"
+
+
+def configure(profile: str = "CMDB", data_env: str = "CMDB_DATA_DIR") -> None:
+    """Задаёт имя профиля и переменную окружения для каталога данных."""
+    global _PROFILE_NAME, _DATA_ENV
+    _PROFILE_NAME = str(profile or "CMDB")
+    _DATA_ENV = str(data_env or "CMDB_DATA_DIR")
+
+
+def profile_name() -> str:
+    """Текущее имя профиля (CMDB или другой продукт на ядре)."""
+    return _PROFILE_NAME
+
+
+def data_env_name() -> str:
+    """Имя переменной, перекрывающей каталог профиля."""
+    return _DATA_ENV
+
 
 def is_frozen() -> bool:
     """True, если программа запущена из собранного PyInstaller EXE."""
@@ -35,27 +57,33 @@ def app_dir() -> Path:
     return Path(__file__).resolve().parent.parent
 
 
-def user_data_dir() -> Path:
+def user_data_dir(profile: str | None = None,
+                  env_var: str | None = None) -> Path:
     """Локальный каталог приложения в профиле пользователя.
 
     Переменная CMDB_DATA_DIR перекрывает профиль: служба Windows работает
     под LocalSystem и получает профиль пользователя, установившего службу.
+    Параметры profile и env_var позволяют продукту на ядре задать своё имя
+    профиля и свою переменную.
     """
-    override = str(os.environ.get("CMDB_DATA_DIR") or "").strip()
+    name = str(profile or _PROFILE_NAME)
+    env_name = str(env_var or _DATA_ENV)
+    override = str(os.environ.get(env_name) or "").strip()
     if override:
         return Path(override)
     if sys.platform.startswith("win"):
         base = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local")
-        return base / "CMDB"
+        return base / name
     if sys.platform == "darwin":
-        return Path.home() / "Library" / "Application Support" / "CMDB"
+        return Path.home() / "Library" / "Application Support" / name
     base = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share")
-    return base / "CMDB"
+    return base / name
 
 
-def data_dir() -> Path:
+def data_dir(profile: str | None = None,
+             env_var: str | None = None) -> Path:
     """Каталог данных пользователя: всегда профиль, рядом с EXE ничего не ищем."""
-    return user_data_dir()
+    return user_data_dir(profile=profile, env_var=env_var)
 
 
 def legacy_app_dir() -> Path:

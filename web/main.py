@@ -1220,8 +1220,13 @@ async def _daily_audit_export_loop(application: FastAPI) -> None:
 
 
 def create_app(path: str | None = None,
-               settings: WebSettings | None = None) -> FastAPI:
-    """Собирает приложение. path — файл базы приложения (для проверки)."""
+               settings: WebSettings | None = None,
+               extensions=None) -> FastAPI:
+    """Собирает приложение. path — файл базы приложения (для проверки).
+
+    extensions — список функций (application, config), которые подключают
+    дополнительные страницы и пункты меню продукта на этом ядре.
+    """
     config = load_config()
     if settings is None:
         problems = validate_config(config)
@@ -1310,6 +1315,9 @@ def create_app(path: str | None = None,
         raise DatabaseError(text) from None
     application.state.settings = settings
     application.state.config = config
+    # Точки расширения: свои разделы и префиксы для роли заявителя.
+    application.state.extra_prefixes = set()
+    application.state.portal_extension = False
     application.state.database = database
     # db_path — всегда путь (каталог данных): от него ждут .name и .parent.
     # Для внешней СУБД это локальный каталог данных, а не файл.
@@ -1404,7 +1412,8 @@ def create_app(path: str | None = None,
             )
         account = current_account(request)
         if account is not None and str(account.get("role")) == "requester":
-            if not portal_enabled(config):
+            if not (portal_enabled(config)
+                    or bool(getattr(application.state, "portal_extension", False))):
                 return HTMLResponse(
                     "Портал заявителя отключён.", status_code=403,
                 )
@@ -1414,7 +1423,7 @@ def create_app(path: str | None = None,
                 "/portal", "/api/portal", "/login", "/logout", "/password",
                 "/forgot-password", "/keyword", "/security", "/theme",
                 "/health", "/help", "/favicon.ico", "/attachment/",
-            )
+            ) + tuple(getattr(application.state, "extra_prefixes", ()) or ())
             if not path.startswith(allowed_prefixes):
                 body = (
                     "<div class='card'>Роль «Заявитель» открывает только "
@@ -5472,6 +5481,10 @@ def create_app(path: str | None = None,
     if portal_enabled(config):
         from web import itsm
         itsm.register(application, config)
+
+    # Модули-расширения подключают свои страницы и меню.
+    for extension in extensions or ():
+        extension(application, config)
 
     return application
 

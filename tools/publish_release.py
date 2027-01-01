@@ -39,11 +39,14 @@ from pathlib import Path
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
-from build_exe import DIST_DIR, check_exe  # noqa: E402 - нужен путь проекта
+from build_exe import check_exe  # noqa: E402 - общая проверка EXE
 
 API = "https://api.github.com"
 UPLOAD_API = "https://uploads.github.com"
-#: Лимит релизов CMDB из AGENTS.md: после публикации самые старые удаляются.
+#: Имя продукта для заголовков релиза и имени файла по умолчанию.
+APP_NAME = "CMDB"
+DIST_DIR = PROJECT_ROOT / "dist"
+#: Лимит релизов из AGENTS.md: после публикации самые старые удаляются.
 #: Релизы сканера (теги scanner-*) в лимит не входят и не удаляются.
 MAX_RELEASES = 5
 
@@ -134,7 +137,7 @@ def _api(
             "Accept": "application/vnd.github+json",
             "X-GitHub-Api-Version": "2022-11-28",
             "Content-Type": content_type,
-            "User-Agent": "CMDB-release",
+            "User-Agent": f"{APP_NAME}-release",
         },
     )
     try:
@@ -159,7 +162,7 @@ def _release_api(
         return data
     if not create:
         return None
-    payload = {"tag_name": tag, "name": f"CMDB {tag}"}
+    payload = {"tag_name": tag, "name": f"{APP_NAME} {tag}"}
     if notes and notes.exists():
         payload["body"] = notes.read_text(encoding="utf-8")
     status, data = _api("POST", f"/repos/{slug}/releases", token, payload=payload)
@@ -207,7 +210,7 @@ def _download_api(slug: str, token: str, tag: str, folder: Path) -> Path | None:
         headers={
             "Authorization": f"Bearer {token}",
             "Accept": "application/octet-stream",
-            "User-Agent": "CMDB-release",
+            "User-Agent": f"{APP_NAME}-release",
         },
     )
     try:
@@ -263,7 +266,7 @@ def _verify(tag: str, downloaded: Path | None, expected: Path) -> bool:
 
 
 def _is_cmdb_release(tag: str) -> bool:
-    """Релиз CMDB — тег вида vX.Y.Z; релизы сканера scanner-* не считаются."""
+    """Релиз продукта — тег вида vX.Y.Z; релизы сканера scanner-* не считаются."""
     return bool(re.match(r"^v\d", tag))
 
 
@@ -309,20 +312,29 @@ def _rotate_releases(limit: int = MAX_RELEASES, keep: str = "") -> list[str]:
         removed.append(tag)
         print(f"  удалён старый релиз: {tag}")
     if not removed:
-        print(f"  релизов CMDB не больше {limit}: удалять нечего")
+        print(f"  релизов {APP_NAME} не больше {limit}: удалять нечего")
     return removed
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Собирает релиз из dist/CMDB.exe с проверкой результата."""
-    parser = argparse.ArgumentParser(description="Публикация CMDB.exe в релиз")
+    """Собирает релиз продукта из dist/<имя>.exe с проверкой результата."""
+    global APP_NAME, DIST_DIR
+    parser = argparse.ArgumentParser(description="Публикация EXE в релиз")
     parser.add_argument("--tag", required=True, help="тег релиза, например v2.3.0")
-    parser.add_argument("--file", default="", help="путь к EXE (по умолчанию dist/CMDB.exe)")
+    parser.add_argument("--name", default=APP_NAME,
+                        help="имя продукта и файла по умолчанию (CMDB)")
+    parser.add_argument("--file", default="", help="путь к EXE (по умолчанию dist/<имя>.exe)")
+    parser.add_argument("--dist", default="", help="каталог сборки (по умолчанию dist/)")
+    parser.add_argument("--max-releases", type=int, default=MAX_RELEASES,
+                        help="сколько релизов продукта оставлять")
     parser.add_argument("--notes", default="", help="файл с текстом описания релиза")
     parser.add_argument("--check", action="store_true", help="только проверить релиз")
     args = parser.parse_args(argv)
 
-    executable = Path(args.file) if args.file else DIST_DIR / "CMDB.exe"
+    APP_NAME = str(args.name or "CMDB")
+    if args.dist:
+        DIST_DIR = Path(args.dist)
+    executable = Path(args.file) if args.file else DIST_DIR / f"{APP_NAME}.exe"
     tag = args.tag
     use_gh = shutil.which("gh") is not None
     notes = Path(args.notes) if args.notes else None
@@ -360,11 +372,11 @@ def main(argv: list[str] | None = None) -> int:
         if _run(["gh", "release", "view", tag], check=False).returncode == 0:
             print(f"Релиз {tag} уже есть: файл будет заменён.")
         else:
-            command = ["gh", "release", "create", tag, "--title", f"CMDB {tag}"]
+            command = ["gh", "release", "create", tag, "--title", f"{APP_NAME} {tag}"]
             if notes:
                 command += ["--notes-file", str(notes)]
             else:
-                command += ["--notes", f"CMDB {tag}"]
+                command += ["--notes", f"{APP_NAME} {tag}"]
             _run(command)
         _run(["gh", "release", "upload", tag, str(executable), "--clobber"])
     else:
@@ -382,7 +394,7 @@ def main(argv: list[str] | None = None) -> int:
             return 1
     print(f"\nГотово: {executable.name} опубликован в {tag} и совпадает побайтно.")
     try:
-        _rotate_releases(MAX_RELEASES, keep=tag)
+        _rotate_releases(int(args.max_releases), keep=tag)
     except SystemExit as exc:
         print(f"[ошибка] старые релизы не удалены: {exc}")
         return 1

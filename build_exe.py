@@ -129,6 +129,61 @@ DATAS = [
 
 ICON_PATH = PROJECT_ROOT / "assets" / "cmdb.ico"
 
+#: Параметры сборки продукта на этом ядре (меняются через configure() или
+#: ключи командной строки --name, --entry, --icon, --hidden-import, --data).
+GUI_NAME = "CMDB"
+CLI_NAME = "CMDB_CLI"
+GUI_ENTRY = "run_gui.py"
+CLI_ENTRY = "main_cli.py"
+
+
+def configure(name: str | None = None, entry: str | None = None,
+              icon: str | Path | None = None, hidden_imports=(),
+              datas=(), project_modules=(), cli_name: str | None = None,
+              cli_entry: str | None = None,
+              dist_dir: str | Path | None = None) -> None:
+    """Задаёт параметры сборки для продукта на этом ядре.
+
+    CMDB без вызова сохраняет прежние значения: CMDB/CMDB_CLI,
+    run_gui.py/main_cli.py, assets/cmdb.ico.
+    """
+    global GUI_NAME, CLI_NAME, GUI_ENTRY, CLI_ENTRY, ICON_PATH, DIST_DIR
+    root = Path(PROJECT_ROOT)
+    if name:
+        GUI_NAME = str(name)
+        CLI_NAME = str(cli_name or f"{name}_CLI")
+    elif cli_name:
+        CLI_NAME = str(cli_name)
+    if entry:
+        GUI_ENTRY = str(entry)
+    if cli_entry:
+        CLI_ENTRY = str(cli_entry)
+    if icon:
+        icon_path = Path(icon)
+        ICON_PATH = icon_path if icon_path.is_absolute() else root / icon_path
+    if dist_dir:
+        dist_path = Path(dist_dir)
+        DIST_DIR = dist_path if dist_path.is_absolute() else root / dist_path
+    for item in hidden_imports or ():
+        text = str(item).strip()
+        if text and text not in HIDDEN_IMPORTS:
+            HIDDEN_IMPORTS.append(text)
+    for item in datas or ():
+        if isinstance(item, (tuple, list)) and len(item) == 2:
+            source, destination = item
+        else:
+            text = str(item)
+            source, _, destination = text.partition("=")
+            destination = destination or "."
+        source_path = Path(source)
+        if not source_path.is_absolute():
+            source_path = root / source_path
+        DATAS.append((source_path, str(destination)))
+    for item in project_modules or ():
+        text = str(item).strip()
+        if text and text not in PROJECT_MODULES:
+            PROJECT_MODULES.append(text)
+
 # Другие Qt-биндинги и тяжёлые библиотеки в сборку не попадают.
 EXCLUDED_MODULES = [
     "PyQt6",
@@ -427,10 +482,9 @@ def check_project() -> bool:
         PROJECT_ROOT / "db" / "schema.sql",
         PROJECT_ROOT / "db" / "schema_views.sql",
         PROJECT_ROOT / "db" / "schema_full.sql",
-        PROJECT_ROOT / "assets" / "cmdb.ico",
-        PROJECT_ROOT / "main.py",
-        PROJECT_ROOT / "run_gui.py",
-        PROJECT_ROOT / "main_cli.py",
+        ICON_PATH,
+        PROJECT_ROOT / GUI_ENTRY,
+        PROJECT_ROOT / CLI_ENTRY,
     ]
     for path in required:
         if not path.exists():
@@ -537,8 +591,8 @@ def build_gui(onefile: bool = True) -> bool:
     """Собирает GUI-версию."""
     return _run_build(
         "GUI",
-        "CMDB",
-        PROJECT_ROOT / "run_gui.py",
+        GUI_NAME,
+        PROJECT_ROOT / GUI_ENTRY,
         windowed=True,
         onefile=onefile,
     )
@@ -548,8 +602,8 @@ def build_cli(onefile: bool = True) -> bool:
     """Собирает CLI-версию."""
     return _run_build(
         "CLI",
-        "CMDB_CLI",
-        PROJECT_ROOT / "main_cli.py",
+        CLI_NAME,
+        PROJECT_ROOT / CLI_ENTRY,
         windowed=False,
         onefile=onefile,
     )
@@ -763,7 +817,7 @@ def verify_dist() -> bool:
     for item in files:
         fine, note = check_exe(item)
         print(f"  {item.relative_to(DIST_DIR)}: {'OK' if fine else 'ОШИБКА'} — {note}")
-        if item.name.lower() == "cmdb.exe" and fine:
+        if item.name.lower() == f"{GUI_NAME}.exe".lower() and fine:
             qt_ok, qt_note = check_qt_platform(item)
             print(f"    Qt: {'OK' if qt_ok else 'ОШИБКА'} — {qt_note}")
             fine = fine and qt_ok
@@ -810,12 +864,24 @@ def report() -> None:
 def main(argv: list[str] | None = None) -> int:
     """Разбирает аргументы и выполняет сборку."""
     raw_args = list(sys.argv[1:] if argv is None else argv)
-    parser = argparse.ArgumentParser(description="Сборка EXE для CMDB")
+    parser = argparse.ArgumentParser(description="Сборка EXE продукта на ядре CMDB")
     parser.add_argument("--gui", action="store_true", help="только GUI")
     parser.add_argument("--cli", action="store_true", help="только CLI")
     parser.add_argument("--onefile", action="store_true", help="один файл (по умолчанию)")
     parser.add_argument("--dir", action="store_true", help="папка с файлами")
     parser.add_argument("--clean", action="store_true", help="только очистка")
+    parser.add_argument("--name", default="", help="имя GUI EXE (по умолчанию CMDB)")
+    parser.add_argument("--cli-name", default="", help="имя CLI EXE")
+    parser.add_argument("--entry", default="", help="точка входа GUI (по умолчанию run_gui.py)")
+    parser.add_argument("--cli-entry", default="", help="точка входа CLI")
+    parser.add_argument("--icon", default="", help="путь к иконке .ico")
+    parser.add_argument("--hidden-import", action="append", default=[],
+                        dest="hidden_imports", help="добавить hidden-import")
+    parser.add_argument("--data", action="append", default=[],
+                        metavar="SRC=DEST", help="добавить данные в сборку")
+    parser.add_argument("--project-module", action="append", default=[],
+                        dest="project_modules", help="добавить проверяемый модуль")
+    parser.add_argument("--dist", default="", help="каталог готовой сборки")
     args = parser.parse_args(raw_args)
 
     if args.clean:
@@ -828,6 +894,14 @@ def main(argv: list[str] | None = None) -> int:
         print("Путь проекта или .venv содержит не-ASCII символы: "
               "собираю во временной папке на ASCII-пути.")
         return run_staged_build(raw_args, PROJECT_ROOT)
+
+    configure(
+        name=args.name or None, entry=args.entry or None,
+        cli_name=args.cli_name or None, cli_entry=args.cli_entry or None,
+        icon=args.icon or None, hidden_imports=args.hidden_imports,
+        datas=args.data, project_modules=args.project_modules,
+        dist_dir=args.dist or None,
+    )
 
     onefile = not args.dir
     print("Режим:", "onefile" if onefile else "onedir")

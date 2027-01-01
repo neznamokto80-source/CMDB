@@ -27,7 +27,6 @@ from services.maintenance_service import MaintenanceService
 from services.model_service import ModelService
 from services.license_service import LicenseService
 from services.ci_relationships import CIRelationshipService
-from services.itsm_service import ITSMService
 from services.link_service import LinkService
 from services.organization_service import OrganizationService
 from services.monitor_service import MonitorService
@@ -58,9 +57,17 @@ class AppServices:
         config=None,
         role: str | None = None,
         itsm_database: Database | None = None,
+        itsm_enabled: bool = True,
+        itsm_factory=None,
     ):
         self.database = database
-        if itsm_database is None and not getattr(database, "is_external", False):
+        # ITSM — необязательный модуль: ядро работает и без него. Сервис
+        # создаётся при первом обращении к services.itsm.
+        self._itsm_enabled = bool(itsm_enabled)
+        self._itsm_factory = itsm_factory
+        self._itsm = None
+        if (self._itsm_enabled and itsm_database is None
+                and not getattr(database, "is_external", False)):
             candidate = database.path.parent / "itsm.db"
             if candidate.exists():
                 try:
@@ -107,10 +114,6 @@ class AppServices:
         # Граф связей КЕ, иерархия подразделений и ITSM-контур.
         self.ci_relationships = CIRelationshipService(database, self.user)
         self.organization = OrganizationService(database, self.user)
-        self.itsm = ITSMService(
-            self.itsm_database, self.user, core_database=database,
-            role=str(role) if role else str(self.role),
-        )
         self.search = SearchService(database)
         self.audit = AuditRepository(database)
         # Последние условия фильтра: раздел + логин, общие для программы и веба.
@@ -171,6 +174,25 @@ class AppServices:
         self.statuses = StatusService(database, self.user)
         # Справочник значений правит кабинеты, КЕ и другие подсказки.
         self.values_dict = ValueDictService(self)
+
+    @property
+    def itsm(self):
+        """Сервис ITSM. Подключается лениво; без модуля ядро работает."""
+        if not self._itsm_enabled:
+            raise RuntimeError("Модуль ITSM отключён")
+        if self._itsm is None:
+            if self._itsm_factory is not None:
+                self._itsm = self._itsm_factory(self)
+            else:
+                try:
+                    from services.itsm_service import ITSMService
+                except ImportError as exc:
+                    raise RuntimeError("Модуль ITSM не установлен") from exc
+                self._itsm = ITSMService(
+                    self.itsm_database, self.user, core_database=self.database,
+                    role=str(self._role) if self._role else str(self.role),
+                )
+        return self._itsm
 
     @property
     def role(self) -> str:
@@ -244,7 +266,6 @@ __all__ = [
     "ConsistencyService",
     "DraftService",
     "InventoryService",
-    "ITSMService",
     "MaintenanceService",
     "ModelService",
     "KitService",
