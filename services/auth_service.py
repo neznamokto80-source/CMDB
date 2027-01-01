@@ -971,6 +971,11 @@ class AuthService:
             target=str(row["login"]), details="ключевое слово для сброса",
         )
 
+    def _dummy_keyword_hash(self, keyword: str) -> None:
+        """Фиктивный PBKDF2 с теми же параметрами, что и проверка слова."""
+        hash_password(str(keyword or "x"), "0" * 32,
+                      iterations=self.iterations)
+
     def reset_password_by_keyword(self, login: str, keyword: str,
                                   new_password: str,
                                   address: str = "") -> None:
@@ -978,36 +983,46 @@ class AuthService:
 
         Если слово совпало, новый пароль сразу действует: вход с ним
         возможен без принудительной смены. Событие пишется в журнал.
+        Неудачи считают так же долго, как верная проверка: фиктивный
+        PBKDF2 с теми же параметрами и пауза.
         """
         try:
             text_login = normalize_login(login)
         except ValidationError as exc:
+            self._dummy_keyword_hash(str(keyword or "x"))
+            self._pause(True)
             raise ValidationError(
                 "reset_keyword", "Неверный логин или ключевое слово"
             ) from exc
         row = self.row_of(text_login)
         if row is None or not int(row.get("is_active") or 0):
+            self._dummy_keyword_hash(str(keyword or "x"))
             self.attempts.add(text_login, address, "fail",
                               "сброс: нет учётной записи")
-            raise ValidationError(
-                "reset_keyword", "Неверный логин или ключевое слово"
-            )
-        stored = str(row.get("reset_keyword_hash") or "")
-        if not stored:
-            # Ответ и учёт попытки те же, что у неверного слова: наличие
-            # логина по ответу не определить.
-            self._register_failure(row, address,
-                                   reason="неверное ключевое слово сброса")
-            raise ValidationError(
-                "reset_keyword", "Неверный логин или ключевое слово"
-            )
-        if self.is_locked(row):
-            self.attempts.add(text_login, address, "locked",
-                              "сброс: учётная запись заблокирована")
+            self._pause(True)
             raise ValidationError(
                 "reset_keyword", "Неверный логин или ключевое слово"
             )
         text_keyword = self._normalize_keyword(keyword)
+        stored = str(row.get("reset_keyword_hash") or "")
+        if not stored:
+            # Ответ, время и учёт попытки те же, что у неверного слова:
+            # наличие логина по ответу не определить.
+            self._dummy_keyword_hash(text_keyword)
+            self._register_failure(row, address,
+                                   reason="неверное ключевое слово сброса")
+            self._pause(True)
+            raise ValidationError(
+                "reset_keyword", "Неверный логин или ключевое слово"
+            )
+        if self.is_locked(row):
+            self._dummy_keyword_hash(text_keyword)
+            self.attempts.add(text_login, address, "locked",
+                              "сброс: учётная запись заблокирована")
+            self._pause(True)
+            raise ValidationError(
+                "reset_keyword", "Неверный логин или ключевое слово"
+            )
         if not check_password(
             text_keyword, str(row.get("reset_keyword_salt") or ""), stored,
             self.iterations,
@@ -1016,6 +1031,7 @@ class AuthService:
             # после пяти попыток учётная запись блокируется.
             self._register_failure(row, address,
                                    reason="неверное ключевое слово сброса")
+            self._pause(True)
             raise ValidationError(
                 "reset_keyword", "Неверный логин или ключевое слово"
             )

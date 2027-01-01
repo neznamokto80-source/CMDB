@@ -1086,7 +1086,10 @@ def _login_redirect() -> RedirectResponse:
 #  Приложение
 # --------------------------------------------------------------------- #
 _FORM_RE = re.compile(r"(<form[^>]*method=['\"]post['\"][^>]*>)", re.I)
-_CSRF_SKIP_ACTIONS = ("/login", "/logout", "/forgot-password")
+_CSRF_SKIP_ACTIONS = ("/login", "/forgot-password")
+
+#: Предел тела запроса до разбора: файл 50 МБ плюс запас на поля формы.
+MAX_REQUEST_BYTES = MAX_FILE_BYTES + 2 * 1024 * 1024
 
 
 def _inject_csrf(text: str, token: str) -> str:
@@ -1136,7 +1139,28 @@ def _origin_ok(request: Request) -> bool:
         request.headers.get("referer", ""),
         request.headers.get("host", ""),
         extra,
+        request.headers.get("user-agent", ""),
     )
+
+
+def _safe_next(value: str, default: str = "/overview") -> str:
+    """Только относительный путь с одним ведущим «/».
+
+    Отсекает «//», обратный слеш, управляющие символы, а также адреса со
+    схемой или netloc. Иначе возвращается путь по умолчанию.
+    """
+    text = str(value or "")
+    if not text or not text.startswith("/") or text.startswith("//"):
+        return default
+    if "\\" in text or any(ord(ch) < 32 or ord(ch) == 127 for ch in text):
+        return default
+    try:
+        parsed = urlparse(text)
+    except ValueError:
+        return default
+    if parsed.scheme or parsed.netloc:
+        return default
+    return text
 
 
 def _blocked(request: Request, account: dict | None, path: str,
@@ -1213,8 +1237,8 @@ def create_app(path: str | None = None,
     async def request_guard(request: Request) -> None:
         """Одна проверка на каждый изменяющий запрос.
 
-        Подделка форм: номер из сеанса плюс совпадение Origin/Referer с
-        адресом сервера. Вход и выход проверять не нужно — сеанса ещё нет.
+        Сначала ограничивается размер тела (до разбора формы), затем
+        проверяются Origin/Referer и номер формы из сеанса.
         """
         if request.method.upper() in access.READ_ONLY_METHODS:
             return
@@ -1222,21 +1246,49 @@ def create_app(path: str | None = None,
         # Остановка сервера — только по ключу программы, без сеанса.
         if path == "/api/server/stop":
             return
+        # Размер тела: заголовок Content-Length и потоковый предел.
+        declared = request.headers.get("content-length")
+        if declared:
+            try:
+                declared_size = int(declared)
+            except (TypeError, ValueError):
+                raise HTTPException(status_code=400,
+                                    detail="Неверный размер тела") from None
+            if declared_size > MAX_REQUEST_BYTES:
+                raise HTTPException(status_code=413,
+                                    detail="Тело запроса слишком велико")
+        chunks = []
+        received = 0
+        async for chunk in request.stream():
+            received += len(chunk)
+            if received > MAX_REQUEST_BYTES:
+                raise HTTPException(status_code=413,
+                                    detail="Тело запроса слишком велико")
+            chunks.append(chunk)
+        request._body = b"".join(chunks)
         # Источник проверяется у каждого POST, включая вход и выход.
         if not _origin_ok(request):
             _blocked(request, None, path,
                      "Origin/Referer не совпадает с адресом сервера")
             raise HTTPException(status_code=403, detail="Запрос отклонён")
-        if path in ("/login", "/logout", "/forgot-password"):
+        if path in ("/login", "/forgot-password"):
             return
         account = current_account(request)
         if account is None:
             _blocked(request, None, path, "изменение без входа в систему")
             raise HTTPException(status_code=403, detail="Запрос отклонён")
         token_value = str(request.headers.get("x-csrf-token") or "")
-        if not token_value:
+        is_api = path.startswith("/api/")
+        if not is_api:
+            # Для API тело не разбирается до проверки номера из заголовка.
             form = await request.form()
-            token_value = str(form.get(settings.csrf_field) or "")
+            if not token_value:
+                token_value = str(form.get(settings.csrf_field) or "")
+            for _name, value in form.multi_items():
+                size = getattr(value, "size", None)
+                if size is not None and int(size) > MAX_FILE_BYTES:
+                    raise HTTPException(status_code=413,
+                                        detail="Файл больше предела")
         if not csrf_valid(str(account.get("csrf_token") or ""),
                            token_value):
             _blocked(request, account, path, "неверный номер формы (CSRF)")
@@ -1495,7 +1547,8 @@ def create_app(path: str | None = None,
             return RedirectResponse("/search", status_code=303)
         nonce = str(getattr(request.state, "nonce", "") or "")
         return HTMLResponse(login_layout(
-            _login_body(next_url=next), nonce, theme=_theme_of(request)
+            _login_body(next_url=_safe_next(next)), nonce,
+            theme=_theme_of(request)
         ))
 
     @application.post("/login")
@@ -1504,7 +1557,7 @@ def create_app(path: str | None = None,
         form = await request.form()
         login_text = str(form.get("login") or "").replace("\x00", "").replace(" ", "").strip().lower()
         password = str(form.get("password") or "")
-        next_url = str(form.get("next") or "")
+        next_url = _safe_next(str(form.get("next") or ""))
         totp_code = str(form.get("totp_code") or form.get("code") or form.get("otp") or "")
         address = _client_address(request)
         # Хеш и пауза — в отдельном потоке: вход не блокирует других.
@@ -1524,7 +1577,7 @@ def create_app(path: str | None = None,
             str(account.get("role") or "viewer"),
         )
         flags = auth.password_state(account)
-        target = next_url if next_url.startswith("/") else "/overview"
+        target = next_url
         if str(account.get("role")) == "requester":
             if not portal_enabled(config):
                 nonce = str(getattr(request.state, "nonce", "") or "")

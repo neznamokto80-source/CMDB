@@ -241,29 +241,56 @@ def plain_http_allowed(path: str, host: str, peer: str | None = None) -> bool:
 
 
 def _host_of(value: str) -> str:
-    """Хост из адреса: http://хост:8000/путь → хост."""
+    """Хост из адреса: http://хост:8000/путь → хост.
+
+    Пустая строка значит, что адрес не разобран или это не http(s).
+    """
+    text = str(value or "").strip()
+    if not text or text.lower() == "null":
+        return ""
     try:
-        parsed = urlparse(str(value or ""))
+        parsed = urlparse(text)
     except ValueError:
+        return ""
+    if parsed.scheme.lower() not in ("http", "https"):
+        return ""
+    if not parsed.netloc:
         return ""
     return (parsed.hostname or "").lower()
 
 
+def _is_browser(user_agent: str) -> bool:
+    """Похож ли клиент на браузер (тогда Origin/Referer обязателен)."""
+    text = str(user_agent or "").lower()
+    markers = ("mozilla", "chrome", "chromium", "safari", "firefox",
+               "edg/", "opr/", "trident", "msie")
+    return any(marker in text for marker in markers)
+
+
 def origin_allowed(origin: str, referer: str, host_header: str,
-                   extra_hosts: tuple[str, ...] = ()) -> bool:
+                   extra_hosts: tuple[str, ...] = (),
+                   user_agent: str = "") -> bool:
     """Совпадает ли источник запроса с адресом сервера.
 
-    Пустой Origin и Referer пропускаются: так работают не браузеры (проба
-    работоспособности, CLI). Браузер присылает хотя бы один из них для POST.
+    Присутствующий заголовок обязан разбираться как http(s)-адрес с хостом
+    сервера; значение `null` и мусор отклоняются. Отсутствие обоих заголовков
+    допускается только для не-браузерных клиентов (CLI, проба).
     """
     server = (str(host_header or "").split(":")[0] or "").lower()
     if not server:
         return False
     allowed = {server} | {str(item).lower() for item in extra_hosts if item}
-    source = _host_of(origin) or _host_of(referer)
-    if not source:
-        return True
-    return source in allowed
+    origin_text = str(origin or "").strip()
+    referer_text = str(referer or "").strip()
+    if not origin_text and not referer_text:
+        return not _is_browser(user_agent)
+    for value in (origin_text, referer_text):
+        if not value:
+            continue
+        source = _host_of(value)
+        if not source or source not in allowed:
+            return False
+    return True
 
 
 # --------------------------------------------------------------------- #
