@@ -518,6 +518,7 @@ def _build_command(name: str, entry: Path, windowed: bool, onefile: bool) -> lis
         "--console" if not windowed else "--windowed",
         "--noconfirm",
         "--clean",
+        "--distpath", str(DIST_DIR),
         "--onefile" if onefile else "--onedir",
     ]
 

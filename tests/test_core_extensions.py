@@ -86,6 +86,7 @@ def test_build_exe_accepts_product_parameters(tmp_path, monkeypatch):
         assert f"--icon {icon}" in text
         assert "--hidden-import json" in text
         assert f"--add-data {data}" in text
+        assert f"--distpath {build_exe.DIST_DIR}" in text
     finally:
         (build_exe.GUI_NAME, build_exe.CLI_NAME, build_exe.GUI_ENTRY,
          build_exe.CLI_ENTRY, build_exe.ICON_PATH,
