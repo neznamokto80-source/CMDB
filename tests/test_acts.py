@@ -83,14 +83,15 @@ def test_number_persists_after_reopen(tmp_path):
         {"inventory_no": "INV-ACT-002", "status": "active"}, services.user
     )
     device_id = int(services.computers.get_current("INV-ACT-002")["device_id"])
-    services.acts.save_act(device_id, "issue")
+    # Дата явная: счётчик ведётся по году составления акта.
+    services.acts.save_act(device_id, "issue", act_date="2026-03-03")
     db.close()
 
     db2 = Database(path)
     services2 = AppServices(db2, user="tester")
-    # Счётчик продолжает серию, а не начинает с 01.
+    # Счётчик продолжает серию того же года, а не начинает с 01.
     next_no = services2.acts.next_act_no("2026-03-03")
-    assert next_no != "АКТ-2026-01"
+    assert next_no == "АКТ-2026-02"
     db2.close()
 
 
