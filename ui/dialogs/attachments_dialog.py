@@ -94,7 +94,9 @@ class AttachmentsDialog(QDialog):
         buttons.addWidget(add_button)
         buttons.addWidget(open_button)
         buttons.addWidget(remove_button)
-        if getattr(self.services, "can_admin", lambda: False)():
+        value = getattr(self.services, "can_admin", False)
+        allowed = value() if callable(value) else bool(value)
+        if allowed:
             rescan_button = QPushButton("Проверить снова")
             rescan_button.setObjectName("secondary")
             rescan_button.clicked.connect(self.rescan_attachments)
