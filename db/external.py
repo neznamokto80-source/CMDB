@@ -398,6 +398,24 @@ class ExternalConnection:
             return None
         return None
 
+    @staticmethod
+    def _is_multi_row_insert(sql: str) -> bool:
+        """Многострочный INSERT ... VALUES (...), (...): RETURNING не нужен."""
+        match = re.search(r"\bVALUES\b", sql, re.I)
+        if not match:
+            return False
+        tail = sql[match.end():]
+        depth = 0
+        for pos, ch in enumerate(tail):
+            if ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+                if depth == 0:
+                    rest = tail[pos + 1:].lstrip()
+                    return rest.startswith(",")
+        return False
+
     def execute(self, sql: str, params: Sequence | dict = ()):
         with self._lock:
             command = self._is_tx_command(sql)
@@ -437,7 +455,7 @@ class ExternalConnection:
                 out_var = None
                 if self.engine == "oracle" and re.match(
                     r"\s*INSERT\b", text, re.I
-                ):
+                ) and not self._is_multi_row_insert(text):
                     match = re.match(
                         r"\s*INSERT\s+INTO\s+(\"?[\w]+\"?)", text, re.I
                     )
@@ -474,7 +492,11 @@ class ExternalConnection:
                     raw.execute(text, bind)
                 else:
                     raw.execute(text)
-                columns = [item[0] for item in (raw.description or [])]
+                # Oracle возвращает имена колонок в верхнем регистре;
+                # код проекта ждёт имена в нижнем (dict(row)).
+                columns = [
+                    str(item[0]).lower() for item in (raw.description or [])
+                ]
                 lastrowid = None
                 if returning:
                     try:
@@ -486,7 +508,13 @@ class ExternalConnection:
                         lastrowid = None
                 if out_var is not None:
                     try:
-                        value = out_var.get_value()
+                        # python-oracledb: getvalue() (раньше get_value())
+                        getter = getattr(out_var, "get_value", None)
+                        if getter is None:
+                            getter = out_var.getvalue
+                        value = getter()
+                        if isinstance(value, (list, tuple)):
+                            value = value[0] if value else None
                         lastrowid = int(value) if value is not None else None
                     except Exception:  # noqa: BLE001
                         lastrowid = None
@@ -687,7 +715,7 @@ class ExternalConnection:
         else:
             sql = "SELECT table_name FROM user_tables"
         try:
-            return [str(row[0]) for row in self.execute(sql).fetchall()]
+            return [str(row[0]).lower() for row in self.execute(sql).fetchall()]
         except sqlite3.Error:
             return []
 
@@ -705,7 +733,7 @@ class ExternalConnection:
         else:
             sql = "SELECT view_name FROM user_views"
         try:
-            return [str(row[0]) for row in self.execute(sql).fetchall()]
+            return [str(row[0]).lower() for row in self.execute(sql).fetchall()]
         except sqlite3.Error:
             return []
 
@@ -724,7 +752,9 @@ class ExternalConnection:
         else:
             sql = "SELECT index_name FROM user_indexes"
         try:
-            names |= {str(row[0]) for row in self.execute(sql).fetchall()}
+            names |= {
+                str(row[0]).lower() for row in self.execute(sql).fetchall()
+            }
         except sqlite3.Error:
             pass
         return names

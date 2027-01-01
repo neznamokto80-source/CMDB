@@ -830,23 +830,45 @@ CREATE TABLE user_recovery_codes (
             created_at TEXT NOT NULL DEFAULT ''
         );
 
-INSERT OR IGNORE INTO statuses(code, label, applies_to, sort_order, comment, is_system, deleted, created_by) VALUES
-    ('active', 'Активен', 'all', 10, NULL, 0, 0, ''),
-    ('repair', 'В ремонте', 'equipment', 20, NULL, 0, 0, ''),
-    ('storage', 'На складе', 'equipment', 30, NULL, 0, 0, ''),
-    ('written_off', 'Списан', 'equipment', 40, NULL, 0, 0, ''),
-    ('works', 'Работает', 'user', 50, NULL, 0, 0, ''),
-    ('fired', 'Уволен', 'user', 60, NULL, 0, 0, ''),
-    ('deleted', 'Удалён', 'all', 900, NULL, 1, 0, '');
+INSERT OR IGNORE INTO statuses(code, label, applies_to, sort_order, comment, is_system, deleted, created_by) VALUES ('active', 'Активен', 'all', 10, NULL, 0, 0, '');
+INSERT OR IGNORE INTO statuses(code, label, applies_to, sort_order, comment, is_system, deleted, created_by) VALUES ('repair', 'В ремонте', 'equipment', 20, NULL, 0, 0, '');
+INSERT OR IGNORE INTO statuses(code, label, applies_to, sort_order, comment, is_system, deleted, created_by) VALUES ('storage', 'На складе', 'equipment', 30, NULL, 0, 0, '');
+INSERT OR IGNORE INTO statuses(code, label, applies_to, sort_order, comment, is_system, deleted, created_by) VALUES ('written_off', 'Списан', 'equipment', 40, NULL, 0, 0, '');
+INSERT OR IGNORE INTO statuses(code, label, applies_to, sort_order, comment, is_system, deleted, created_by) VALUES ('works', 'Работает', 'user', 50, NULL, 0, 0, '');
+INSERT OR IGNORE INTO statuses(code, label, applies_to, sort_order, comment, is_system, deleted, created_by) VALUES ('fired', 'Уволен', 'user', 60, NULL, 0, 0, '');
+INSERT OR IGNORE INTO statuses(code, label, applies_to, sort_order, comment, is_system, deleted, created_by) VALUES ('deleted', 'Удалён', 'all', 900, NULL, 1, 0, '');
 
-INSERT OR IGNORE INTO entity_types(code, title) VALUES
-    ('pc', 'ПК'),
-    ('laptop', 'Ноутбук'),
-    ('printer', 'Принтер'),
-    ('monitor', 'Монитор'),
-    ('phone', 'Телефон'),
-    ('user', 'Пользователь'),
-    ('workplace', 'Рабочее место');
+INSERT OR IGNORE INTO entity_types(code, title) VALUES ('pc', 'ПК');
+INSERT OR IGNORE INTO entity_types(code, title) VALUES ('laptop', 'Ноутбук');
+INSERT OR IGNORE INTO entity_types(code, title) VALUES ('printer', 'Принтер');
+INSERT OR IGNORE INTO entity_types(code, title) VALUES ('monitor', 'Монитор');
+INSERT OR IGNORE INTO entity_types(code, title) VALUES ('phone', 'Телефон');
+INSERT OR IGNORE INTO entity_types(code, title) VALUES ('user', 'Пользователь');
+INSERT OR IGNORE INTO entity_types(code, title) VALUES ('workplace', 'Рабочее место');
+
+INSERT OR IGNORE INTO sla_rules(ticket_type, priority, response_minutes, resolution_minutes, active, description) VALUES ('incident', 'critical', 240, 240, 1, 'Критический инцидент: полная недоступность сервиса или массовый сбой; реакция и решение 4 ч.');
+INSERT OR IGNORE INTO sla_rules(ticket_type, priority, response_minutes, resolution_minutes, active, description) VALUES ('incident', 'high', 240, 480, 1, 'Высокий инцидент: важный сервис сильно нарушен; реакция 4 ч, решение 8 ч.');
+INSERT OR IGNORE INTO sla_rules(ticket_type, priority, response_minutes, resolution_minutes, active, description) VALUES ('incident', 'medium', 480, 1440, 1, 'Средний инцидент: сбой у одного пользователя или некритичной функции; реакция 8 ч, решение 24 ч.');
+INSERT OR IGNORE INTO sla_rules(ticket_type, priority, response_minutes, resolution_minutes, active, description) VALUES ('incident', 'low', 1440, 2880, 1, 'Низкий инцидент: неудобство без потери работы; реакция 24 ч, решение 48 ч.');
+INSERT OR IGNORE INTO sla_rules(ticket_type, priority, response_minutes, resolution_minutes, active, description) VALUES ('interaction', 'critical', 120, 480, 1, 'Критическое обращение: срочная заявка с остановкой работы; реакция 2 ч, решение 8 ч.');
+INSERT OR IGNORE INTO sla_rules(ticket_type, priority, response_minutes, resolution_minutes, active, description) VALUES ('interaction', 'high', 120, 480, 1, 'Высокое обращение: срочная заявка; реакция 2 ч, решение 8 ч.');
+INSERT OR IGNORE INTO sla_rules(ticket_type, priority, response_minutes, resolution_minutes, active, description) VALUES ('interaction', 'medium', 120, 480, 1, 'Обычное обращение: плановая заявка или вопрос; реакция 2 ч, решение 8 ч.');
+INSERT OR IGNORE INTO sla_rules(ticket_type, priority, response_minutes, resolution_minutes, active, description) VALUES ('interaction', 'low', 240, 480, 1, 'Низкое обращение: несрочный запрос; реакция 4 ч, решение 8 ч.');
+INSERT OR IGNORE INTO sla_rules(ticket_type, priority, response_minutes, resolution_minutes, active, description) VALUES ('change', 'critical', 240, 4320, 1, 'Критическое изменение: аварийные работы с максимальным риском; согласование 4 ч, решение 72 ч.');
+INSERT OR IGNORE INTO sla_rules(ticket_type, priority, response_minutes, resolution_minutes, active, description) VALUES ('change', 'high', 240, 4320, 1, 'Высокое изменение: работы с высоким риском; согласование 4 ч, решение 72 ч.');
+INSERT OR IGNORE INTO sla_rules(ticket_type, priority, response_minutes, resolution_minutes, active, description) VALUES ('change', 'medium', 240, 4320, 1, 'Среднее изменение: плановые работы; согласование 4 ч, решение 72 ч.');
+INSERT OR IGNORE INTO sla_rules(ticket_type, priority, response_minutes, resolution_minutes, active, description) VALUES ('change', 'low', 480, 4320, 1, 'Низкое изменение: безопасные работы; согласование 8 ч, решение 72 ч.');
+
+INSERT OR IGNORE INTO ci_relation_types(code, name, reverse_name, deleted) VALUES ('connected_to', 'Подключено к', 'Связано с', 0);
+INSERT OR IGNORE INTO ci_relation_types(code, name, reverse_name, deleted) VALUES ('powered_by', 'Питается от', 'Питает', 0);
+INSERT OR IGNORE INTO ci_relation_types(code, name, reverse_name, deleted) VALUES ('mounted_in', 'Установлено в', 'Содержит', 0);
+INSERT OR IGNORE INTO ci_relation_types(code, name, reverse_name, deleted) VALUES ('depends_on', 'Зависит от', 'От чего зависит', 0);
+
+INSERT OR IGNORE INTO service_catalog_items(code, name, category, description, assignment_group_id, priority, auto_escalate_to_incident, active) VALUES ('request', 'Заявка на обслуживание', 'Общие', 'Вопрос или заявка на работу с техникой', NULL, 'medium', 0, 1);
+INSERT OR IGNORE INTO service_catalog_items(code, name, category, description, assignment_group_id, priority, auto_escalate_to_incident, active) VALUES ('incident', 'Не работает техника', 'Инциденты', 'Оборудование или программа не работают', NULL, 'high', 1, 1);
+INSERT OR IGNORE INTO service_catalog_items(code, name, category, description, assignment_group_id, priority, auto_escalate_to_incident, active) VALUES ('password-reset', 'Сброс пароля', 'Доступ', 'Сброс или восстановление пароля учётной записи', NULL, 'medium', 0, 1);
+INSERT OR IGNORE INTO service_catalog_items(code, name, category, description, assignment_group_id, priority, auto_escalate_to_incident, active) VALUES ('hardware-failure', 'Неработоспособность техники', 'Инциденты', 'Техника или программа не работает', NULL, 'high', 1, 1);
+INSERT OR IGNORE INTO service_catalog_items(code, name, category, description, assignment_group_id, priority, auto_escalate_to_incident, active) VALUES ('cartridge-replacement', 'Замена картриджа', 'Расходные материалы', 'Замена картриджа в принтере', NULL, 'medium', 0, 1);
 
 CREATE UNIQUE INDEX ux_workplaces_code_current
     ON workplaces_data(code_attr_id) WHERE valid_to IS NULL;

@@ -1,9 +1,11 @@
-# Живая проверка PostgreSQL и MSSQL (ветка 3.26.2)
+# Живая проверка PostgreSQL, MSSQL и Oracle (ветка 3.26.2)
 
-Дата проверки: 30.12.2026. Проверялась версия 3.26.2 (схема v39) из ветки
-`fix/external-db-live-3.26.2`. Рабочий профиль, служба CMDBWeb (порт 8000),
-сертификаты и рабочие базы не затрагивались: использовались временный
-профиль (`CMDB_DATA_DIR`), тестовые базы и порт веба 8100.
+Дата проверки PostgreSQL и MSSQL: 30.12.2026. Дата проверки Oracle:
+01.01.2027. Проверялась версия 3.26.2 (схема v39) из ветки
+`fix/external-db-live-3.26.2`, Oracle — в ветке `fix/oracle-live-3.26.2`.
+Рабочий профиль, служба CMDBWeb (порт 8000), сертификаты и рабочие базы не
+затрагивались: использовались временный профиль (`CMDB_DATA_DIR`), тестовые
+базы и порт веба 8100.
 
 ## Стенд
 
@@ -11,10 +13,12 @@
 | --- | --- | --- | --- |
 | `cmdb-live-pg` | `postgres:16` | `127.0.0.1:55432` | `cmdb_live`, `cmdb` |
 | `cmdb-live-mssql` | `mcr.microsoft.com/mssql/server:2022-latest` | `127.0.0.1:51433` | `cmdb_live`, `sa` |
+| `cmdb-live-oracle` | `gvenzl/oracle-free:23-slim` | `127.0.0.1:51521` | служба `FREEPDB1`, `cmdb` |
 
-Драйверы: `psycopg2-binary 2.9.13`, `pyodbc 5.5.0`, ODBC Driver 18 for SQL
-Server (64-bit). Серверы и веб поднимались на временных данных, повторно
-пересоздавались скриптами живой проверки.
+Драйверы: `psycopg2-binary 2.9.13`, `pyodbc 5.5.0` + ODBC Driver 18 for SQL
+Server (64-bit), `oracledb 26.2.0` (тонкий режим, без клиента Oracle).
+Серверы и веб поднимались на временных данных, повторно пересоздавались
+скриптами живой проверки.
 
 ## Что проверено
 
@@ -66,10 +70,49 @@ Server (64-bit). Серверы и веб поднимались на време
 
 Новых зависимостей и изменений CI нет. Архитектура не переписывалась.
 
+## Проверка Oracle (01.01.2027)
+
+Стенд: `gvenzl/oracle-free:23-slim`, служба `FREEPDB1` на
+`127.0.0.1:51521`, пользователь `cmdb`, драйвер `oracledb 26.2.0` в тонком
+режиме. Временный профиль `CMDB_DATA_DIR`, порт веба 8100.
+
+Пройдено 25 проверок ядра и 16 проверок веба/портала:
+подключение по параметрам, `config.json` (`password_ref: env:CMDB_DB_PASSWORD`)
+и DSN; создание схемы с нуля и повторный запуск (v39, 73 таблицы,
+35 представлений); учётные записи, вход и блокировка; справочники значений и
+статусы; подразделения, кабинеты, модели; пользователи, РМ, техника, связи и
+SCD2; поиск (техника, ФИО, рабочие места, кириллица); SQL-инъекции; журнал
+действий; все 10 отчётов; импорт CSV и XLSX; массовые операции (правка и
+bulk); согласованность; ИТСМ (заявки, комментарии, статусы, SLA-пауза,
+правила SLA, участники); вложения; SQL-диалект (LIMIT → FETCH FIRST,
+LISTAGG, LIKE с кириллицей, откат транзакции); автоинкремент IDENTITY;
+веб и портал (20 страниц, форма техники, `/api/tickets`, портал заявителя,
+роли admin/editor/viewer/requester, CSRF и чужой Origin, `/health`).
+
+Найденные и исправленные ошибки Oracle:
+
+| № | Где | Что было | Воспроизведение | Исправление |
+| --- | --- | --- | --- | --- |
+| 1 | `db/dialect.py` | `NOT NULL DEFAULT ...` не принимается Oracle | Создание схемы: `ORA-03076: unexpected item DEFAULT` | `oracle_default_before_not_null`: `DEFAULT ... NOT NULL` |
+| 2 | `db/dialect.py` | Колонки `comment` и `size` — зарезервированные слова Oracle | Создание схемы/запросы: `ORA-03050: invalid identifier` | `OracleDialect.reserved_columns` и `quote_columns`: `"comment"`, `"size"` в DDL и запросах |
+| 3 | `db/dialect.py` | `AS` перед псевдонимом подзапроса/таблицы | Поиск по РМ: `ORA-03048: SQL reserved word 'AS'` | Удаление `AS` после `)` в runtime SQL Oracle |
+| 4 | `db/dialect.py` | `"app_users"` в кавычках создавалась в нижнем регистре | Представление `tickets`: `ORA-00942: table APP_USERS does not exist` | В Oracle DDL имя таблицы без кавычек |
+| 5 | `db/external.py` | `RETURNING ... INTO` при многострочном `INSERT` (seed) | Создание схемы: `ORA-63809` | `_is_multi_row_insert`: `RETURNING` только для однострочных вставок |
+| 6 | `db/external.py` | `out_var.get_value()` в oracledb 26 отсутствует | `lastrowid = None` при INSERT, падение сервисов | `getvalue()` с запасным `get_value()` |
+| 7 | `db/external.py` | Имена колонок Oracle в верхнем регистре, `dict(row)` давал ключи `CODE`… | `KeyError: 'code'` в справочниках, входе, ИТСМ, вложениях | Приведение имён колонок к нижнему регистру в `ExternalCursor` |
+| 8 | `db/external.py` | `list_tables`/`list_views`/`schema_objects` в верхнем регистре | Проверка схемы: «отсутствуют объекты» | Имена объектов приводятся к нижнему регистру |
+| 9 | `db/dialect.py` | `ORA-00942` считалась ошибкой «уже существует» | Ошибки создания представлений молча пропускались | `ORA-00942` убрана из `is_exists_error` |
+| 10 | `db/schema_docs.py` | Пустая строка в `column_name` (PK) в Oracle — `NULL` | `ORA-01400: cannot insert NULL into SCHEMA_DOCS.COLUMN_NAME` | Для Oracle пустое имя колонки хранится как пробел |
+| 11 | `tools/make_external_schema.py` | В `schema_full.sql` не было начальных SLA, типов связей КЕ и шаблонов портала | Создание заявки: «Нет действующего правила SLA» | В сид добавлены `sla_rules`, `ci_relation_types`, `service_catalog_items`; сид построчный |
+| 12 | `services/itsm_service.py` | `user_stats_list` читал таблицу `people` (есть только в отдельном `itsm.db`) | Веб `/itsm/user-stats`: `ORA-00942: table PEOPLE does not exist` | При отсутствии `people` читается представление `users` |
+
+Новых зависимостей и изменений CI нет. Архитектура не переписывалась.
+
 ## Ограничения и что осталось
 
-* **Oracle** вживую не проверялся: сервера нет, правки диалекта Oracle не
-  затрагивались (кроме общего `translate_table` для `datetime('now')`).
+* **Oracle** проверен вживую на Oracle Free 23 (контейнер
+  `gvenzl/oracle-free:23-slim`, служба `FREEPDB1`). Для Oracle 12c–19c
+  отдельно не проверялся.
 * **Импорт `.xls`**: старый формат не читается — импортёр явно отвечает
   «Старый формат .xls не поддержан. Сохраните файл как .xlsx, .ods или
   CSV.». Поддержаны `.xlsx`, `.xlsm`, `.ods`, `.csv`, `.txt`. Живой импорт
@@ -92,11 +135,11 @@ Server (64-bit). Серверы и веб поднимались на време
 
 ## Результаты проверок
 
-| Проверка | PostgreSQL 16 | SQL Server 2022 |
-| --- | --- | --- |
-| Живой прогон ядра (32 проверки) | 32 PASS / 0 FAIL | 32 PASS / 0 FAIL |
-| Живой прогон веба и портала (14 проверок) | 14 PASS / 0 FAIL | 14 PASS / 0 FAIL |
-| `tests/test_external_live.py` | 2 PASS | 1 PASS (с `CMDB_TEST_MSSQL_DRIVER="SQL Server"`) |
+| Проверка | PostgreSQL 16 | SQL Server 2022 | Oracle Free 23 |
+| --- | --- | --- | --- |
+| Живой прогон ядра | 32 PASS / 0 FAIL | 32 PASS / 0 FAIL | 25 PASS / 0 FAIL |
+| Живой прогон веба и портала | 14 PASS / 0 FAIL | 14 PASS / 0 FAIL | 16 PASS / 0 FAIL |
+| `tests/test_external_live.py` | 2 PASS | 1 PASS (с `CMDB_TEST_MSSQL_DRIVER="SQL Server"`) | 1 PASS (с `CMDB_TEST_ORACLE_*`) |
 
 `pytest` по затронутым тестам: `tests/test_external_db_fixes_3_26_2.py`,
 `tests/test_dialects.py`, `tests/test_statuses.py`, `tests/test_importer.py`,

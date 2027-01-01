@@ -114,21 +114,31 @@ class ITSMService:
             logger.warning("Обновление копий справочников не выполнено: %s", exc)
 
     def user_stats_list(self, department: str = "") -> list[dict]:
+        from db.introspect import table_exists
+
         try:
             conn = self.db.connection()
             self._ensure_stats_tables(conn)
         except Exception:
             return []
+        # В отдельном itsm.db есть копия справочника people. Во внешней
+        # СУБД (и в общей базе) е¹ нет: читаем представление users.
+        source = "people" if table_exists(conn, "people") else "users"
         sql = ("SELECT p.user_id, p.login, p.fio, p.department, "
                "COALESCE(s.total_tickets, 0) AS total_tickets, "
                "COALESCE(s.active_tickets, 0) AS active_tickets, "
                "COALESCE(s.past_tickets, 0) AS past_tickets, "
                "s.last_ticket_number, s.last_ticket_at "
-               "FROM people p LEFT JOIN itsm_user_stats s ON s.user_id = p.user_id")
+               f"FROM {source} p LEFT JOIN itsm_user_stats s ON s.user_id = p.user_id")
+        conditions: list[str] = []
         params = []
+        if source == "users":
+            conditions.append("p.valid_to IS NULL")
         if department:
-            sql += " WHERE p.department = ?"
+            conditions.append("p.department = ?")
             params.append(department)
+        if conditions:
+            sql += " WHERE " + " AND ".join(conditions)
         sql += " ORDER BY p.fio"
         return [dict(r) for r in conn.execute(sql, params).fetchall()]
 

@@ -780,18 +780,22 @@ def ensure_schema_docs(conn: sqlite3.Connection) -> int:
         " description TEXT NOT NULL,"
         " PRIMARY KEY (kind, object_name, column_name))"
     )
+    # В Oracle пустая строка — NULL, а column_name входит в первичный ключ.
+    # Поэтому для Oracle пустое имя колонки хранится как пробел.
+    empty_column = " " if getattr(conn, "engine", "") == "oracle" else ""
     rows: list[tuple[str, str, str, str]] = []
     for table, (title, columns) in TABLES.items():
-        rows.append(("table", table, "", title))
+        rows.append(("table", table, empty_column, title))
         for column, text in columns.items():
             rows.append(("column", table, column, text))
     for code in ATTRS:
         table = attr_table(code)
-        rows.append(("table", table, "", _attr_table_description(code)))
+        rows.append(("table", table, empty_column,
+                     _attr_table_description(code)))
         for column, text in ATTR_COLUMNS.items():
             rows.append(("column", table, column, text))
     for view, text in VIEWS.items():
-        rows.append(("view", view, "", text))
+        rows.append(("view", view, empty_column, text))
     conn.execute("DELETE FROM schema_docs")
     conn.executemany(
         "INSERT INTO schema_docs(kind, object_name, column_name, description)"

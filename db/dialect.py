@@ -148,6 +148,59 @@ def split_scripts(script: str) -> list[str]:
     return statements
 
 
+def oracle_default_before_not_null(text: str) -> str:
+    """Oracle требует `DEFAULT expr NOT NULL`, а не `NOT NULL DEFAULT expr`."""
+    pattern = re.compile(r"\bNOT\s+NULL\s+DEFAULT\s+", re.I)
+    pos = 0
+    while True:
+        match = pattern.search(text, pos)
+        if match is None:
+            return text
+        i = match.end()
+        n = len(text)
+        start = i
+        if i < n and text[i] == "'":
+            i += 1
+            while i < n:
+                if text[i] == "'":
+                    if i + 1 < n and text[i + 1] == "'":
+                        i += 2
+                        continue
+                    i += 1
+                    break
+                i += 1
+        elif i < n and text[i] == "(":
+            depth = 0
+            while i < n:
+                ch = text[i]
+                if ch == "'":
+                    i += 1
+                    while i < n:
+                        if text[i] == "'":
+                            if i + 1 < n and text[i + 1] == "'":
+                                i += 2
+                                continue
+                            i += 1
+                            break
+                        i += 1
+                    continue
+                if ch == "(":
+                    depth += 1
+                elif ch == ")":
+                    depth -= 1
+                    if depth == 0:
+                        i += 1
+                        break
+                i += 1
+        else:
+            while i < n and not text[i].isspace() and text[i] not in ",;":
+                i += 1
+        expr = text[start:i]
+        replacement = f"DEFAULT {expr} NOT NULL"
+        text = text[:match.start()] + replacement + text[i:]
+        pos = match.start() + len(replacement)
+
+
 def split_top_level(text: str, separator: str = ",") -> list[str]:
     """Делит текст по разделителю вне скобок и строк."""
     parts: list[str] = []
@@ -243,6 +296,20 @@ class Dialect:
 
 class ExternalDialect(Dialect):
     """Общая часть диалектов PostgreSQL, MSSQL и Oracle."""
+
+    #: Зарезервированные слова Oracle, которые встречаются как имена колонок.
+    reserved_columns: tuple[str, ...] = ()
+
+    def quote_columns(self, text: str) -> str:
+        """Заключает зарезервированные имена колонок в кавычки."""
+        if not self.reserved_columns:
+            return text
+        pattern = re.compile(
+            r"\b(" + "|".join(self.reserved_columns) + r")\b", re.I
+        )
+        return _replace_outside(
+            text, lambda t: pattern.sub(lambda m: f'"{m.group(1).lower()}"', t)
+        )
 
     def translate_runtime(self, sql: str) -> Translation:
         text, ignore = self.base_translate(sql)
@@ -487,16 +554,24 @@ class ExternalDialect(Dialect):
                     else:
                         sql_type = self.real_type()
                     text = f"    {name} {sql_type}{tail}"
-                if self.name == "oracle" and re.search(
-                    r"DEFAULT\s+''", text, re.I
-                ):
-                    # В Oracle пустая строка — это NULL: снимаем NOT NULL
-                    # у колонок со значением по умолчанию ''.
-                    text = re.sub(r"\bNOT\s+NULL\b", "", text, flags=re.I)
-                    text = re.sub(
-                        r"DEFAULT\s+''", "DEFAULT NULL", text, flags=re.I
-                    )
+                if self.name == "oracle":
+                    if name.lower() in self.reserved_columns:
+                        name = f'"{name.lower()}"'
+                    text = f"    {name} " + text.split(None, 1)[1]
+                    # Oracle требует DEFAULT до NOT NULL.
+                    text = oracle_default_before_not_null(text)
+                    if re.search(r"DEFAULT\s+''", text, re.I):
+                        # В Oracle пустая строка — это NULL: снимаем NOT NULL
+                        # у колонок со значением по умолчанию ''.
+                        text = re.sub(r"\bNOT\s+NULL\b", "", text, flags=re.I)
+                        text = re.sub(
+                            r"DEFAULT\s+''", "DEFAULT NULL", text, flags=re.I
+                        )
             new_parts.append(text)
+        if self.name == "oracle":
+            # В Oracle имена без кавычек приводятся к верхнему регистру;
+            # запросы тоже без кавычек, поэтому кавычки в DDL убираем.
+            table = table_clean
         if_not = "IF NOT EXISTS " if if_not_exists else ""
         return f"{head.strip()} {if_not}{table} (\n" + ",\n".join(new_parts) + "\n)"
 
@@ -754,12 +829,22 @@ class OracleDialect(ExternalDialect):
     name = "oracle"
     title = "Oracle"
     placeholder = ":1"
+    reserved_columns = ("comment", "size")
 
     def translate_runtime(self, sql: str) -> Translation:
         result = super().translate_runtime(sql)
+        text = self.quote_columns(result.sql)
+        # Oracle не разрешает AS перед псевдонимом таблицы/подзапроса
+        # (и перед псевдонимом колонки-выражения). Убираем AS после «)».
+        text = _replace_outside(
+            text,
+            lambda t: re.sub(r"\)\s+AS\s+([A-Za-z_]\w*)", r") \1", t),
+        )
         # В Oracle пустая строка — NULL: сравнение с '' заменяем на IS NULL.
-        text = re.sub(r"([\w.()]+)\s*<>\s*''", r"\1 IS NOT NULL", result.sql)
-        text = re.sub(r"([\w.()]+)\s*=\s*''", r"\1 IS NULL", text)
+        text = re.sub(r"([\w.()]+|\"[^\"]+\")\s*<>\s*''",
+                      r"\1 IS NOT NULL", text)
+        text = re.sub(r"([\w.()]+|\"[^\"]+\")\s*=\s*''",
+                      r"\1 IS NULL", text)
         return Translation(text, result.ignore_duplicate)
 
     def limit(self, sql: str) -> str:
@@ -797,7 +882,7 @@ class OracleDialect(ExternalDialect):
         text = str(exc).upper()
         return any(
             code in text
-            for code in ("ORA-00955", "ORA-01408", "ORA-00942", "ORA-02260")
+            for code in ("ORA-00955", "ORA-01408", "ORA-02260")
         )
 
     def translate_error(self, exc: BaseException) -> BaseException:

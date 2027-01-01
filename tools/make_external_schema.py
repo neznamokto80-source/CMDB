@@ -75,7 +75,12 @@ def build(path: Path) -> Path:
                 continue
             parts.append(str(row["sql"]).rstrip(";") + ";")
             parts.append("")
-        for table in ("statuses", "entity_types"):
+        # Начальные записи справочников: те же, что создают миграции
+        # SQLite (SLA, типы связей КЕ, шаблоны портала).
+        for table in (
+            "statuses", "entity_types", "sla_rules",
+            "ci_relation_types", "service_catalog_items",
+        ):
             rows = conn.execute(f"SELECT * FROM {table}").fetchall()
             if not rows:
                 continue
@@ -85,16 +90,16 @@ def build(path: Path) -> Path:
             # и первая же новая запись получила бы занятый ключ.
             identity = _identity_columns(conn, table)
             columns = [col for col in columns if col not in identity]
-            parts.append(
-                f"INSERT OR IGNORE INTO {table}"
-                f"({', '.join(columns)}) VALUES"
-            )
-            values = []
+            # Каждая строка — отдельный INSERT: при частичном дубле
+            # пропускается только она (Oracle и MSSQL не умеют ON CONFLICT).
             for row in rows:
-                values.append(
-                    "    (" + ", ".join(_literal(row[col]) for col in columns) + ")"
+                values = ", ".join(
+                    _literal(row[col]) for col in columns
                 )
-            parts.append(",\n".join(values) + ";")
+                parts.append(
+                    f"INSERT OR IGNORE INTO {table}"
+                    f"({', '.join(columns)}) VALUES ({values});"
+                )
             parts.append("")
         for row in indexes:
             if str(row["name"]).startswith("sqlite_"):

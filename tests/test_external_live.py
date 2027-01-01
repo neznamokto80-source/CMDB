@@ -117,6 +117,73 @@ def mssql_connection():
     conn.close()
 
 
+@pytest.fixture()
+def oracle_connection():
+    """Подключение к Oracle по переменным CMDB_TEST_ORACLE_* (без них — пропуск)."""
+    host = os.environ.get("CMDB_TEST_ORACLE_HOST")
+    if not host:
+        pytest.skip("Oracle не задан (CMDB_TEST_ORACLE_HOST)")
+    pytest.importorskip("oracledb")
+    conn = connect_external(
+        "oracle",
+        {
+            "host": host,
+            "port": int(os.environ.get("CMDB_TEST_ORACLE_PORT", "1521")),
+            "name": os.environ.get("CMDB_TEST_ORACLE_DB", "FREEPDB1"),
+            "user": os.environ.get("CMDB_TEST_ORACLE_USER", "cmdb"),
+            "password": os.environ.get("CMDB_TEST_ORACLE_PASSWORD", ""),
+        },
+        timeout=5.0,
+    )
+    yield conn
+    try:
+        conn.execute("DROP TABLE cmdb_live_identity_test")
+    except Exception:  # noqa: BLE001 - таблицы могло не быть
+        pass
+    conn.close()
+
+
+def test_oracle_insert_into_plain_primary_key_table(oracle_connection):
+    try:
+        oracle_connection.execute("DROP TABLE cmdb_live_identity_test")
+    except Exception:  # noqa: BLE001 - таблицы ещё нет
+        pass
+    oracle_connection.execute(
+        "CREATE TABLE cmdb_live_identity_test "
+        "(id INTEGER PRIMARY KEY, value_text TEXT)"
+    )
+    cur = oracle_connection.execute(
+        "INSERT INTO cmdb_live_identity_test (value_text) VALUES (?)",
+        ("one",),
+    )
+    first = getattr(cur, "lastrowid", None)
+    assert first, "INSERT должен вернуть id из IDENTITY"
+    cur = oracle_connection.execute(
+        "INSERT INTO cmdb_live_identity_test (value_text) VALUES (?)",
+        ("two",),
+    )
+    second = getattr(cur, "lastrowid", None)
+    assert second and int(second) == int(first) + 1
+    rows = oracle_connection.execute(
+        "SELECT value_text FROM cmdb_live_identity_test ORDER BY id"
+    ).fetchall()
+    assert [row["value_text"] for row in rows] == ["one", "two"]
+    oracle_connection.execute(
+        "UPDATE cmdb_live_identity_test SET value_text = ? WHERE id = ?",
+        ("changed", second),
+    )
+    assert oracle_connection.execute(
+        "SELECT value_text FROM cmdb_live_identity_test WHERE id = ?",
+        (second,),
+    ).fetchone()["value_text"] == "changed"
+    oracle_connection.execute(
+        "DELETE FROM cmdb_live_identity_test WHERE id = ?", (first,)
+    )
+    assert oracle_connection.execute(
+        "SELECT COUNT(*) AS n FROM cmdb_live_identity_test"
+    ).fetchone()["n"] == 1
+
+
 def test_mssql_insert_into_plain_primary_key_table(mssql_connection):
     mssql_connection.execute(
         "IF OBJECT_ID('cmdb_live_identity_test', 'U') IS NOT NULL "
