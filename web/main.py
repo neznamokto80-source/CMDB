@@ -1130,16 +1130,15 @@ def _client_address(request: Request) -> str:
 def _origin_ok(request: Request) -> bool:
     """Совпадает ли источник запроса с адресом сервера."""
     settings: WebSettings = request.app.state.settings
-    extra: tuple[str, ...] = ()
-    if settings.public_url:
-        host = urlparse(settings.public_url).hostname
-        extra = (host,) if host else ()
     return origin_allowed(
         request.headers.get("origin", ""),
         request.headers.get("referer", ""),
         request.headers.get("host", ""),
-        extra,
+        (),
         request.headers.get("user-agent", ""),
+        scheme=request.url.scheme,
+        sec_fetch_site=request.headers.get("sec-fetch-site", ""),
+        public_url=settings.public_url,
     )
 
 

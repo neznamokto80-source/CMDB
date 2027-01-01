@@ -190,7 +190,7 @@ def test_missing_origin_allowed_only_for_non_browser(tmp_path):
     assert cli.status_code == 303
     with_origin = client.post("/login", data={
         "login": "user", "password": USER_PASSWORD,
-    }, headers={"User-Agent": "Mozilla/5.0", "Origin": "http://testserver"})
+    }, headers={"User-Agent": "Mozilla/5.0", "Origin": "https://testserver"})
     assert with_origin.status_code == 303
 
 

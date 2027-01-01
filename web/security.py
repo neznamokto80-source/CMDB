@@ -240,23 +240,56 @@ def plain_http_allowed(path: str, host: str, peer: str | None = None) -> bool:
     return bool(address.is_loopback)
 
 
+def _origin_parts(value: str) -> tuple[str, str, int] | None:
+    """Источник http(s) как (схема, хост, порт); None для мусора и null."""
+    text = str(value or "").strip()
+    if not text or text.lower() == "null":
+        return None
+    try:
+        parsed = urlparse(text)
+    except ValueError:
+        return None
+    scheme = parsed.scheme.lower()
+    if scheme not in ("http", "https") or not parsed.netloc:
+        return None
+    try:
+        port = parsed.port
+    except ValueError:
+        return None
+    host = (parsed.hostname or "").lower()
+    if not host:
+        return None
+    if port is None:
+        port = 443 if scheme == "https" else 80
+    return scheme, host, int(port)
+
+
 def _host_of(value: str) -> str:
     """Хост из адреса: http://хост:8000/путь → хост.
 
     Пустая строка значит, что адрес не разобран или это не http(s).
     """
-    text = str(value or "").strip()
-    if not text or text.lower() == "null":
-        return ""
+    parts = _origin_parts(value)
+    return parts[1] if parts else ""
+
+
+def _host_header_parts(host_header: str) -> tuple[str, int | None] | None:
+    """Хост и порт из заголовка Host (учитывает IPv6 в скобках)."""
+    raw = str(host_header or "").strip()
+    if not raw:
+        return None
     try:
-        parsed = urlparse(text)
+        parsed = urlparse("//" + raw)
     except ValueError:
-        return ""
-    if parsed.scheme.lower() not in ("http", "https"):
-        return ""
-    if not parsed.netloc:
-        return ""
-    return (parsed.hostname or "").lower()
+        return None
+    host = (parsed.hostname or "").lower()
+    if not host:
+        return None
+    try:
+        port = parsed.port
+    except ValueError:
+        return None
+    return host, port
 
 
 def _is_browser(user_agent: str) -> bool:
@@ -269,26 +302,48 @@ def _is_browser(user_agent: str) -> bool:
 
 def origin_allowed(origin: str, referer: str, host_header: str,
                    extra_hosts: tuple[str, ...] = (),
-                   user_agent: str = "") -> bool:
-    """Совпадает ли источник запроса с адресом сервера.
+                   user_agent: str = "", *, scheme: str = "",
+                   sec_fetch_site: str = "", public_url: str = "") -> bool:
+    """Совпадает ли источник запроса с источником сервера.
 
-    Присутствующий заголовок обязан разбираться как http(s)-адрес с хостом
-    сервера; значение `null` и мусор отклоняются. Отсутствие обоих заголовков
-    допускается только для не-браузерных клиентов (CLI, проба).
+    Сравниваются схема, хост и порт. Присутствующий заголовок обязан
+    разбираться как http(s)-адрес того же источника; значение `null`, мусор,
+    чужой хост, другой порт и другая схема отклоняются. Отсутствие обоих
+    заголовков допускается для не-браузерных клиентов, а для браузера —
+    только при Sec-Fetch-Site: same-origin (браузер ставит этот заголовок
+    сам; заголовок Referer может не прийти из-за Referrer-Policy).
     """
-    server = (str(host_header or "").split(":")[0] or "").lower()
-    if not server:
+    host_parts = _host_header_parts(host_header)
+    if host_parts is None:
         return False
-    allowed = {server} | {str(item).lower() for item in extra_hosts if item}
+    host, port = host_parts
+    req_scheme = str(scheme or "").strip().lower()
+    schemes = (req_scheme,) if req_scheme in ("http", "https") else ("http", "https")
+    allowed: set[tuple[str, str, int]] = set()
+    for item_scheme in schemes:
+        item_port = port if port is not None else (
+            443 if item_scheme == "https" else 80
+        )
+        allowed.add((item_scheme, host, item_port))
+        for extra in extra_hosts:
+            extra_host = str(extra or "").strip().lower()
+            if extra_host:
+                allowed.add((item_scheme, extra_host, item_port))
+    if public_url:
+        public = _origin_parts(public_url)
+        if public is not None:
+            allowed.add(public)
     origin_text = str(origin or "").strip()
     referer_text = str(referer or "").strip()
     if not origin_text and not referer_text:
-        return not _is_browser(user_agent)
+        if not _is_browser(user_agent):
+            return True
+        return str(sec_fetch_site or "").strip().lower() == "same-origin"
     for value in (origin_text, referer_text):
         if not value:
             continue
-        source = _host_of(value)
-        if not source or source not in allowed:
+        source = _origin_parts(value)
+        if source is None or source not in allowed:
             return False
     return True
 

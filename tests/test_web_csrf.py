@@ -91,7 +91,7 @@ def test_form_with_own_origin_and_token_is_accepted(client):
         "/accounts",
         data={"login": "newbie", "password": newbie_password,
               "role": "viewer", "csrf_token": _token(client)},
-        headers={"Origin": "http://testserver"},
+        headers={"Origin": "https://testserver"},
     )
     assert response.status_code == 303, response.text[:400]
 
