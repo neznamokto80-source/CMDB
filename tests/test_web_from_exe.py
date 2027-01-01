@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import secrets
+import socket
 import sys
 from types import SimpleNamespace
 
@@ -59,6 +60,13 @@ def test_server_command_not_frozen_uses_uvicorn(monkeypatch):
     assert "--ssl-certfile" not in command
 
 
+def _free_port() -> int:
+    """Свободный локальный порт: тест не зависит от занятого порта 8000."""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
 def test_start_local_in_frozen_uses_serve_web(tmp_path, monkeypatch):
     from web import server as server_module
     from web.server import WebServerController
@@ -96,13 +104,14 @@ def test_start_local_in_frozen_uses_serve_web(tmp_path, monkeypatch):
     controller.key_file = lambda: ""
     controller.secret_key = lambda: SECRET
 
-    result = controller.start_local("127.0.0.1", 8000)
+    port = _free_port()
+    result = controller.start_local("127.0.0.1", port)
 
     assert result["ok"] is True
     command = calls["command"]
     assert command[:2] == [r"C:\CMDB\CMDB.exe", "--serve-web"]
     assert command[command.index("--host") + 1] == "127.0.0.1"
-    assert command[command.index("--port") + 1] == "8000"
+    assert command[command.index("--port") + 1] == str(port)
     assert "-m" not in command
 
 
