@@ -4170,7 +4170,8 @@ def create_app(path: str | None = None,
         rows = [
             [esc(item.get("model")),
              esc(item.get("printers_text")).replace("\n", "<br>"),
-             esc(item.get("usage")), esc(item.get("comment"))]
+             esc(item.get("usage")), esc(item.get("stock_on_hand")),
+             esc(item.get("comment"))]
             for item in items
         ]
         form = ""
@@ -4193,8 +4194,9 @@ def create_app(path: str | None = None,
                             "href='/cartridges?new=1'>Добавить</a></div>")
         body = (error_block(error) + form + add_link
                 + render_table(Table(
-                    ["Модель картриджа", "Принтеры", "Принтеров", "Комментарий"],
-                    rows, (2,), foot=f"Картриджей: {len(items)}")))
+                    ["Модель картриджа", "Принтеры", "Принтеров", "Остаток",
+                     "Комментарий"],
+                    rows, (2, 3), foot=f"Картриджей: {len(items)}")))
         return _page(request, account, "Картриджи", body, "/cartridges",
                      "Справочник моделей картриджей принтеров.")
 
@@ -4216,6 +4218,201 @@ def create_app(path: str | None = None,
                 f"/cartridges?error={quote(str(exc))}", status_code=303
             )
         return RedirectResponse("/cartridges", status_code=303)
+
+    @application.get("/cartridge-movements", response_class=HTMLResponse)
+    def cartridge_movements_page(
+        request: Request, printer_id: int = 0, error: str = "",
+        low_stock: int = 0,
+    ):
+        account = _login_or_none(request)
+        if account is None:
+            return _login_redirect()
+        if account.get("role") not in ("admin", "editor", "viewer"):
+            return _denied(account)
+
+        service = services_for(request, account).cartridge_movement
+        stocks = service.stock()
+        printers = service.printers()
+        selected_printer = next(
+            (item for item in printers
+             if int(item["device_id"]) == int(printer_id)),
+            None,
+        )
+        receipts = service.receipts()
+        replacements = service.replacements()
+
+        stock_rows = [
+            [esc(item["model"]), esc(item["total_received"]),
+             esc(item["total_replaced"]), esc(item["stock_on_hand"])]
+            for item in stocks
+        ]
+        receipt_rows = [
+            [esc(item["received_at"]), esc(item["cartridge_model"]),
+             esc(item["quantity"]), esc(item["received_by"]),
+             esc(item["basis"]), esc(item["comment"])]
+            for item in receipts
+        ]
+        replacement_rows = [
+            [esc(item["replaced_at"]), esc(item["printer_inventory_no"]),
+             esc(item["printer_model"]), esc(item["cartridge_model"]),
+             esc(item["replaced_by"]), esc(item["comment"])]
+            for item in replacements
+        ]
+
+        forms_html = ""
+        if can_edit(account):
+            model_options = "".join(
+                f"<option value='{int(item['cartridge_id'])}'>"
+                f"{esc(item['model'])}</option>"
+                for item in stocks
+            )
+            receipt_form = (
+                "<form method='post' action='/cartridge-movements/receipts' class='grid'>"
+                "<div><label>Модель картриджа *</label>"
+                f"<select name='cartridge_id' required>{model_options}</select></div>"
+                "<div><label>Количество *</label>"
+                "<input name='quantity' type='number' min='1' max='1000000'"
+                " value='1' required></div>"
+                f"<div><label>Дата поступления *</label><input name='received_at'"
+                f" type='date' value='{datetime.now().date().isoformat()}' required></div>"
+                "<div><label>Кто принял *</label>"
+                f"<input name='received_by' value='{esc(account['login'])}' required></div>"
+                "<div class='span-all'><label>Основание</label>"
+                "<input name='basis' maxlength='250'></div>"
+                "<div class='span-all'><label>Комментарий</label>"
+                "<input name='comment' maxlength='2000'></div>"
+                "<div class='actions span-all'><button class='btn btn-primary'>"
+                "Записать приход</button></div></form>"
+            )
+            printer_options = "".join(
+                f"<option value='{int(item['device_id'])}'"
+                f"{' selected' if int(item['device_id']) == int(printer_id) else ''}>"
+                f"{esc(item.get('inventory_no'))} — "
+                f"{esc(item.get('model') or item.get('name'))}</option>"
+                for item in printers
+            )
+            choose_printer = (
+                "<form method='get' action='/cartridge-movements' class='grid'>"
+                "<div><label>Принтер</label>"
+                f"<select name='printer_id'>{printer_options}</select></div>"
+                "<div class='actions'><button class='btn btn-secondary'>"
+                "Показать совместимые</button></div></form>"
+            )
+            if selected_printer is not None:
+                compatible = service.compatible_cartridges(printer_id)
+                compatible_options = "".join(
+                    f"<option value='{int(item['cartridge_id'])}'>"
+                    f"{esc(item['model'])}</option>"
+                    for item in compatible
+                )
+                if compatible:
+                    replacement_form = (
+                        "<form method='post' action='/cartridge-movements/replacements'"
+                        " class='grid'>"
+                        f"<input type='hidden' name='device_id' value='{int(printer_id)}'>"
+                        "<div><label>Совместимый картридж *</label>"
+                        f"<select name='cartridge_id' required>{compatible_options}</select></div>"
+                        f"<div><label>Дата замены *</label><input name='replaced_at'"
+                        f" type='date' value='{datetime.now().date().isoformat()}' required></div>"
+                        "<div><label>Кто заменил *</label>"
+                        f"<input name='replaced_by' value='{esc(account['login'])}' required></div>"
+                        "<div class='span-all'><label>Комментарий</label>"
+                        "<input name='comment' maxlength='2000'></div>"
+                        "<div class='actions span-all'><button class='btn btn-primary'>"
+                        "Записать замену</button></div></form>"
+                    )
+                else:
+                    replacement_form = (
+                        "<p class='muted'>Для выбранного принтера нет совместимых "
+                        "активных моделей картриджей.</p>"
+                    )
+            else:
+                replacement_form = (
+                    "<p class='muted'>Сначала выберите принтер, чтобы увидеть "
+                    "совместимые модели.</p>"
+                )
+            forms_html = (
+                card("Поступление", receipt_form)
+                + card("Замена", choose_printer + replacement_form)
+            )
+
+        warning = ""
+        if low_stock:
+            warning = card(
+                "Нулевой остаток",
+                "Замена записана при нулевом или отрицательном остатке. "
+                "Остаток пересчитан и станет положительным после поступления.",
+            )
+        body = (
+            error_block(error) + warning + forms_html
+            + card("Остатки", render_table(Table(
+                ["Модель картриджа", "Поступило", "Установлено", "Остаток"],
+                stock_rows, (1, 2, 3), empty="Моделей картриджей нет.",
+            )))
+            + card("Приходы", render_table(Table(
+                ["Дата", "Модель", "Количество", "Кто принял", "Основание", "Комментарий"],
+                receipt_rows, (2,), empty="Поступлений пока нет.",
+            )))
+            + card("Замены", render_table(Table(
+                ["Дата", "Принтер", "Модель принтера", "Картридж", "Кто заменил", "Комментарий"],
+                replacement_rows, empty="Замен пока нет.",
+            )))
+        )
+        return _page(
+            request, account, "Движение картриджей", body,
+            "/cartridge-movements",
+            "История не редактируется. При нулевом остатке замена сохраняется "
+            "с предупреждением.",
+        )
+
+    @application.post("/cartridge-movements/receipts")
+    async def cartridge_receipt_add(request: Request):
+        account = _login_or_none(request)
+        if account is None:
+            return _login_redirect()
+        if not can_edit(account):
+            return _denied(account)
+        form = await request.form()
+        try:
+            services_for(request, account).cartridge_movement.receive(
+                form.get("cartridge_id"), form.get("quantity"),
+                str(form.get("received_at") or ""),
+                str(form.get("received_by") or ""),
+                str(form.get("basis") or ""), str(form.get("comment") or ""),
+            )
+        except CmdbError as exc:
+            return RedirectResponse(
+                "/cartridge-movements?error=" + quote(str(exc)), status_code=303
+            )
+        return RedirectResponse("/cartridge-movements", status_code=303)
+
+    @application.post("/cartridge-movements/replacements")
+    async def cartridge_replacement_add(request: Request):
+        account = _login_or_none(request)
+        if account is None:
+            return _login_redirect()
+        if not can_edit(account):
+            return _denied(account)
+        form = await request.form()
+        try:
+            result = services_for(request, account).cartridge_movement.replace(
+                form.get("device_id"), form.get("cartridge_id"),
+                str(form.get("replaced_at") or ""),
+                str(form.get("replaced_by") or ""),
+                str(form.get("comment") or ""),
+            )
+        except CmdbError as exc:
+            device_id = quote(str(form.get("device_id") or ""))
+            return RedirectResponse(
+                "/cartridge-movements?printer_id=" + device_id
+                + "&error=" + quote(str(exc)), status_code=303
+            )
+        device_id = int(form.get("device_id") or 0)
+        suffix = "&low_stock=1" if result["low_stock"] else ""
+        return RedirectResponse(
+            f"/cartridge-movements?printer_id={device_id}{suffix}",
+            status_code=303,
+        )
 
     # ------------------------------------------------------------------ #
     #  Журнал

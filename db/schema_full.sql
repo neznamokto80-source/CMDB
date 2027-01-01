@@ -1,5 +1,5 @@
 -- Полная схема CMDB для внешних СУБД.
--- Сгенерировано tools/make_external_schema.py (схема v40).
+-- Сгенерировано tools/make_external_schema.py (схема v41).
 -- Не правьте вручную: пересоберите скриптом.
 
 CREATE TABLE workplaces_data (
@@ -164,6 +164,33 @@ CREATE TABLE printer_cartridges (
     created_at    TEXT NOT NULL DEFAULT '',
     created_by    TEXT,
     UNIQUE (device_id, cartridge_id)
+);
+
+CREATE TABLE cartridge_receipts (
+    receipt_id      INTEGER PRIMARY KEY AUTOINCREMENT,
+    cartridge_id    INTEGER NOT NULL,
+    cartridge_model TEXT NOT NULL,
+    quantity        INTEGER NOT NULL CHECK (quantity > 0),
+    received_at     TEXT NOT NULL,
+    received_by     TEXT NOT NULL,
+    basis           TEXT NOT NULL DEFAULT '',
+    comment         TEXT NOT NULL DEFAULT '',
+    created_at      TEXT NOT NULL,
+    created_by      TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE cartridge_replacements (
+    replacement_id       INTEGER PRIMARY KEY AUTOINCREMENT,
+    device_id            INTEGER NOT NULL,
+    printer_inventory_no TEXT NOT NULL,
+    printer_model        TEXT NOT NULL DEFAULT '',
+    cartridge_id         INTEGER NOT NULL,
+    cartridge_model      TEXT NOT NULL,
+    replaced_at          TEXT NOT NULL,
+    replaced_by          TEXT NOT NULL,
+    comment              TEXT NOT NULL DEFAULT '',
+    created_at           TEXT NOT NULL,
+    created_by           TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE device_models (
@@ -848,6 +875,15 @@ CREATE INDEX ix_printer_cartridges_device
 CREATE INDEX ix_printer_cartridges_cartridge
     ON printer_cartridges(cartridge_id);
 
+CREATE INDEX ix_cartridge_receipts_model_date
+    ON cartridge_receipts(cartridge_id, received_at DESC);
+
+CREATE INDEX ix_cartridge_replacements_model_date
+    ON cartridge_replacements(cartridge_id, replaced_at DESC);
+
+CREATE INDEX ix_cartridge_replacements_device_date
+    ON cartridge_replacements(device_id, replaced_at DESC);
+
 CREATE UNIQUE INDEX ux_device_models_active
     ON device_models(model) WHERE deleted = 0;
 
@@ -1243,6 +1279,20 @@ CREATE VIEW v_printer_cartridges AS
     LEFT JOIN attr_inv_no inv ON inv.id = d.inventory_no_attr_id
     LEFT JOIN cartridges c ON c.cartridge_id = pc.cartridge_id
          AND c.deleted = 0;
+
+CREATE VIEW v_cartridge_stock AS
+    SELECT c.cartridge_id, c.model,
+           COALESCE((SELECT SUM(r.quantity) FROM cartridge_receipts r
+                     WHERE r.cartridge_id = c.cartridge_id), 0)
+               AS total_received,
+           (SELECT COUNT(*) FROM cartridge_replacements x
+            WHERE x.cartridge_id = c.cartridge_id) AS total_replaced,
+           COALESCE((SELECT SUM(r.quantity) FROM cartridge_receipts r
+                     WHERE r.cartridge_id = c.cartridge_id), 0)
+             - (SELECT COUNT(*) FROM cartridge_replacements x
+                WHERE x.cartridge_id = c.cartridge_id) AS stock_on_hand
+    FROM cartridges c
+    WHERE c.deleted = 0;
 
 CREATE VIEW inventory_checks AS
     SELECT c.check_id, c.session_id, c.device_id,

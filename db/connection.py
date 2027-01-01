@@ -69,6 +69,8 @@ REQUIRED_TABLES = (
     "licenses",
     "license_devices",
     "cartridges",
+    "cartridge_receipts",
+    "cartridge_replacements",
     "printer_cartridges",
     "device_models",
     "device_model_cartridges",
@@ -108,6 +110,7 @@ REQUIRED_VIEWS = (
     "v_workplace_equipment_history",
     "v_user_equipment_history",
     "v_printer_cartridges",
+    "v_cartridge_stock",
     "ci_relationships",
 )
 REQUIRED_INDEXES = (
@@ -123,6 +126,9 @@ REQUIRED_INDEXES = (
     "ux_ci_rel_active",
     "ux_ci_rel_pair_active",
     "ux_device_models_active",
+    "ix_cartridge_receipts_model_date",
+    "ix_cartridge_replacements_model_date",
+    "ix_cartridge_replacements_device_date",
 )
 REQUIRED_OBJECTS = REQUIRED_TABLES + REQUIRED_VIEWS + REQUIRED_INDEXES
 

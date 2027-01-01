@@ -64,7 +64,7 @@ from utils.timeutil import next_after
 
 logger = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 40
+SCHEMA_VERSION = 41
 
 
 def current_version(conn: sqlite3.Connection) -> int:
@@ -1954,6 +1954,47 @@ def _migrate_v40(conn: sqlite3.Connection) -> None:
     logger.info("Миграция v40: ITSM-таблицы остаются архивом")
 
 
+def _migrate_v41(conn: sqlite3.Connection) -> None:
+    """Приходы и замены картриджей с историей без правки записей."""
+    conn.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS cartridge_receipts (
+            receipt_id      INTEGER PRIMARY KEY AUTOINCREMENT,
+            cartridge_id    INTEGER NOT NULL,
+            cartridge_model TEXT NOT NULL,
+            quantity        INTEGER NOT NULL CHECK (quantity > 0),
+            received_at     TEXT NOT NULL,
+            received_by     TEXT NOT NULL,
+            basis           TEXT NOT NULL DEFAULT '',
+            comment         TEXT NOT NULL DEFAULT '',
+            created_at      TEXT NOT NULL,
+            created_by      TEXT NOT NULL DEFAULT ''
+        );
+        CREATE INDEX IF NOT EXISTS ix_cartridge_receipts_model_date
+            ON cartridge_receipts(cartridge_id, received_at DESC);
+
+        CREATE TABLE IF NOT EXISTS cartridge_replacements (
+            replacement_id      INTEGER PRIMARY KEY AUTOINCREMENT,
+            device_id           INTEGER NOT NULL,
+            printer_inventory_no TEXT NOT NULL,
+            printer_model       TEXT NOT NULL DEFAULT '',
+            cartridge_id        INTEGER NOT NULL,
+            cartridge_model     TEXT NOT NULL,
+            replaced_at         TEXT NOT NULL,
+            replaced_by         TEXT NOT NULL,
+            comment             TEXT NOT NULL DEFAULT '',
+            created_at          TEXT NOT NULL,
+            created_by          TEXT NOT NULL DEFAULT ''
+        );
+        CREATE INDEX IF NOT EXISTS ix_cartridge_replacements_model_date
+            ON cartridge_replacements(cartridge_id, replaced_at DESC);
+        CREATE INDEX IF NOT EXISTS ix_cartridge_replacements_device_date
+            ON cartridge_replacements(device_id, replaced_at DESC);
+        """
+    )
+    logger.info("Миграция v41: движение картриджей")
+
+
 MIGRATIONS: dict[int, str | Callable[[sqlite3.Connection], None]] = {
     2: _migrate_v2,
     3: _SCHEMA_V3_STATUSES,
@@ -1994,6 +2035,7 @@ MIGRATIONS: dict[int, str | Callable[[sqlite3.Connection], None]] = {
     38: _migrate_v38,
     39: _migrate_v39,
     40: _migrate_v40,
+    41: _migrate_v41,
 }
 
 

@@ -47,6 +47,7 @@ from ui.dialogs.web_server_dialog import WebServerDialog
 from ui.tabs.assignments_tab import AssignmentsTab
 from ui.tabs.audit_tab import AuditTab
 from ui.tabs.cartridges_tab import CartridgesTab
+from ui.tabs.cartridge_movement_tab import CartridgeMovementTab
 from ui.tabs.computers_tab import ComputersTab
 from ui.tabs.dictionary_tab import DictionaryTab
 from ui.tabs.drafts_tab import DraftsTab
@@ -213,6 +214,7 @@ class MainWindow(QMainWindow):
         self.audit_tab = AuditTab(self.services, self.config, self)
         self.quality_tab = QualityTab(self.services, self.config, self)
         self.cartridges_tab = CartridgesTab(self.services, self.config, self)
+        self.cartridge_movement_tab = CartridgeMovementTab(self.services, self)
         # Справочник моделей техники — свой раздел со своими полями.
         self.models_tab = ModelsTab(self.services, self.config, self)
         # Свой раздел-справочник для значений, которые не правятся в
@@ -293,6 +295,10 @@ class MainWindow(QMainWindow):
         dictionaries_group = add_group("Справочники", "book-open")
         add_item("Подразделения и локации", self.org_tab, dictionaries_group, "globe")
         add_item("Картриджи", self.cartridges_tab, dictionaries_group, "package")
+        add_item(
+            "Движение картриджей", self.cartridge_movement_tab,
+            dictionaries_group, "package",
+        )
         add_item("Модели", self.models_tab, dictionaries_group, "book")
         # Статусы — сразу под Моделями.
         add_item("Статусы", self.statuses_tab, dictionaries_group, "tag")
@@ -325,6 +331,7 @@ class MainWindow(QMainWindow):
         self.search_tab.openRequested.connect(self.open_record)
         self.quality_tab.openRequested.connect(self.open_record)
         self.cartridges_tab.recordsChanged.connect(self._on_values_changed)
+        self.cartridge_movement_tab.recordsChanged.connect(self._on_records_changed)
         self.models_tab.recordsChanged.connect(self._on_values_changed)
         for tab in self.dictionary_tabs:
             tab.recordsChanged.connect(self._on_values_changed)
@@ -784,6 +791,7 @@ class MainWindow(QMainWindow):
         self.audit_tab.refresh()
         self.quality_tab.refresh()
         self.cartridges_tab.refresh()
+        self.cartridge_movement_tab.refresh()
         self.models_tab.refresh()
         for tab in self.dictionary_tabs:
             tab.refresh()
@@ -813,6 +821,10 @@ class MainWindow(QMainWindow):
             self.overview_tab.refresh()
         if hasattr(self, "drafts_tab"):
             self.drafts_tab.refresh()
+        if hasattr(self, "cartridges_tab"):
+            self.cartridges_tab.refresh()
+        if hasattr(self, "cartridge_movement_tab"):
+            self.cartridge_movement_tab.refresh()
 
     def _on_values_changed(self) -> None:
         """Переименование в справочнике значений: обновляем разделы."""
@@ -821,6 +833,8 @@ class MainWindow(QMainWindow):
         self.quality_tab.refresh()
         if hasattr(self, "overview_tab"):
             self.overview_tab.refresh()
+        if hasattr(self, "cartridge_movement_tab"):
+            self.cartridge_movement_tab.refresh()
         self.status.flash("Значения обновлены")
 
     def _on_statuses_changed(self) -> None:
@@ -910,6 +924,9 @@ class MainWindow(QMainWindow):
         drafts_role = getattr(self.drafts_tab, "apply_role", None)
         if callable(drafts_role):
             drafts_role()
+        movement_role = getattr(self.cartridge_movement_tab, "apply_role", None)
+        if callable(movement_role):
+            movement_role()
         if hasattr(self.overview_tab, "add_button"):
             self.overview_tab.add_button.setEnabled(editable)
         self._update_topbar_user()

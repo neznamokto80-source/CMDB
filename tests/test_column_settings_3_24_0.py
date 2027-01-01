@@ -296,14 +296,18 @@ def test_cartridges_tab_column_settings(qapp, services, tmp_path):
     tab = CartridgesTab(services, config)
     try:
         assert tab.columns_button.text() == "Столбцы"
+        comment_column = next(
+            index for index, (key, _label) in enumerate(tab._columns)
+            if key == "comment"
+        )
         tab.set_column_settings({
             "order": ["comment", "model", "printers", "usage"],
             "hidden": ["comment"],
         })
-        assert tab.table.isColumnHidden(3)
+        assert tab.table.isColumnHidden(comment_column)
         assert tab.table.horizontalHeader().visualIndex(0) == 1
         tab.reset_column_settings()
-        assert not tab.table.isColumnHidden(3)
+        assert not tab.table.isColumnHidden(comment_column)
         assert tab.table.horizontalHeader().visualIndex(0) == 0
     finally:
         tab.deleteLater()

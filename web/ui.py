@@ -863,6 +863,7 @@ EQUIPMENT_SECTIONS: tuple[tuple[str, str, bool], ...] = (
     ("/entity/monitors", "Мониторы", False),
     ("/entity/phones", "Телефоны", False),
     ("/cartridges", "Картриджи", False),
+    ("/cartridge-movements", "Движение картриджей", False),
 )
 #: Раздел «Справочники»: как в программе, скрыт по умолчанию.
 REFERENCE_SECTIONS: tuple[tuple[str, str, bool], ...] = ()
@@ -983,6 +984,7 @@ _LINK_ICONS = {
     "/reports": "report",
     "/audit": "history",
     "/cartridges": "device",
+    "/cartridge-movements": "package",
     "/reminders": "bell",
     "/settings": "settings",
     "/accounts": "user",

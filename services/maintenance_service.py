@@ -147,11 +147,17 @@ class MaintenanceService:
             rows = self.db.query(
                 "SELECT c.cartridge_id, c.model, c.printer_model, c.comment,"
                 " c.created_at, c.created_by,"
+                " COALESCE(cs.total_received, 0) AS total_received,"
+                " COALESCE(cs.total_replaced, 0) AS total_replaced,"
+                " COALESCE(cs.stock_on_hand, 0) AS stock_on_hand,"
                 " (SELECT COUNT(*) FROM printer_cartridges pc"
                 "  JOIN devices_data d ON d.device_id = pc.device_id"
                 "   AND d.valid_to IS NULL"
                 "  WHERE pc.cartridge_id = c.cartridge_id) AS usage"
-                " FROM cartridges c WHERE c.deleted = 0 ORDER BY c.model"
+                " FROM cartridges c"
+                " LEFT JOIN v_cartridge_stock cs"
+                "   ON cs.cartridge_id = c.cartridge_id"
+                " WHERE c.deleted = 0 ORDER BY c.model"
             )
             links = self.db.query(
                 "SELECT pc.cartridge_id, inv.value_text AS inventory_no,"

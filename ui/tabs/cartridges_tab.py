@@ -49,6 +49,7 @@ COLUMN_DEFS = (
     ("model", "Модель картриджа"),
     ("printers", "Принтеры"),
     ("usage", "Принтеров"),
+    ("stock_on_hand", "Остаток"),
     ("comment", "Комментарий"),
 )
 COLUMNS = tuple(label for _key, label in COLUMN_DEFS)
@@ -371,7 +372,8 @@ class CartridgesTab(QWidget):
         header.setSectionResizeMode(0, QHeaderView.Interactive)
         header.setSectionResizeMode(1, QHeaderView.Interactive)
         header.setSectionResizeMode(2, QHeaderView.ResizeToContents)
-        header.setSectionResizeMode(3, QHeaderView.Stretch)
+        header.setSectionResizeMode(3, QHeaderView.ResizeToContents)
+        header.setSectionResizeMode(4, QHeaderView.Stretch)
         header.setContextMenuPolicy(Qt.CustomContextMenu)
         header.customContextMenuRequested.connect(self._show_columns_menu)
         self.table.setColumnWidth(0, 200)
@@ -414,13 +416,14 @@ class CartridgesTab(QWidget):
                 str(item.get("model") or ""),
                 printers_text,
                 str(item.get("usage") or 0),
+                str(item.get("stock_on_hand") or 0),
                 str(item.get("comment") or ""),
             )
             for column, text in enumerate(cells):
                 cell = QTableWidgetItem(text)
                 if column == 0:
                     cell.setData(Qt.UserRole, item)
-                if column == 2:
+                if column in (2, 3):
                     cell.setTextAlignment(int(Qt.AlignRight | Qt.AlignVCenter))
                 self.table.setItem(row, column, cell)
         if self.items:

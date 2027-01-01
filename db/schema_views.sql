@@ -201,6 +201,20 @@ CREATE VIEW v_printer_cartridges AS
     LEFT JOIN cartridges c ON c.cartridge_id = pc.cartridge_id
          AND c.deleted = 0;
 
+CREATE VIEW v_cartridge_stock AS
+    SELECT c.cartridge_id, c.model,
+           COALESCE((SELECT SUM(r.quantity) FROM cartridge_receipts r
+                     WHERE r.cartridge_id = c.cartridge_id), 0)
+               AS total_received,
+           (SELECT COUNT(*) FROM cartridge_replacements x
+            WHERE x.cartridge_id = c.cartridge_id) AS total_replaced,
+           COALESCE((SELECT SUM(r.quantity) FROM cartridge_receipts r
+                     WHERE r.cartridge_id = c.cartridge_id), 0)
+             - (SELECT COUNT(*) FROM cartridge_replacements x
+                WHERE x.cartridge_id = c.cartridge_id) AS stock_on_hand
+    FROM cartridges c
+    WHERE c.deleted = 0;
+
 CREATE VIEW inventory_checks AS
     SELECT c.check_id, c.session_id, c.device_id,
            d.device_type AS equipment_type, inv.value_text AS equipment_no,

@@ -17,6 +17,7 @@ from services.audit_export import AuditExportService
 from services.auth_service import AuthService
 from services.backup_service import BackupService
 from services.bulk_service import BulkService
+from services.cartridge_movement_service import CartridgeMovementService
 from services.computer_service import ComputerService
 from services.consistency_service import ConsistencyService
 from services.draft_service import DraftService
@@ -131,6 +132,9 @@ class AppServices:
         # Обслуживание, инвентаризация и отчёты: только чтение и журнал работ.
         self.maintenance = MaintenanceService(database, self.user,
                                                 role=self.role)
+        self.cartridge_movement = CartridgeMovementService(
+            database, self.user, role=self.role,
+        )
         # Справочник моделей: характеристики для автозаполнения техники.
         self.models = ModelService(database, self.user, role=self.role)
         # Обмен данными с Android-сканером: выгрузка и загрузка .cmdb.json.

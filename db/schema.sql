@@ -291,7 +291,41 @@ CREATE INDEX IF NOT EXISTS ix_printer_cartridges_device
 CREATE INDEX IF NOT EXISTS ix_printer_cartridges_cartridge
     ON printer_cartridges(cartridge_id);
 
--- 14c. Справочник моделей техники ----------------------------------------
+-- 14c. Неизменяемая история прихода и замены картриджей -----------------
+CREATE TABLE IF NOT EXISTS cartridge_receipts (
+    receipt_id      INTEGER PRIMARY KEY AUTOINCREMENT,
+    cartridge_id    INTEGER NOT NULL,
+    cartridge_model TEXT NOT NULL,
+    quantity        INTEGER NOT NULL CHECK (quantity > 0),
+    received_at     TEXT NOT NULL,
+    received_by     TEXT NOT NULL,
+    basis           TEXT NOT NULL DEFAULT '',
+    comment         TEXT NOT NULL DEFAULT '',
+    created_at      TEXT NOT NULL,
+    created_by      TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS ix_cartridge_receipts_model_date
+    ON cartridge_receipts(cartridge_id, received_at DESC);
+
+CREATE TABLE IF NOT EXISTS cartridge_replacements (
+    replacement_id       INTEGER PRIMARY KEY AUTOINCREMENT,
+    device_id            INTEGER NOT NULL,
+    printer_inventory_no TEXT NOT NULL,
+    printer_model        TEXT NOT NULL DEFAULT '',
+    cartridge_id         INTEGER NOT NULL,
+    cartridge_model      TEXT NOT NULL,
+    replaced_at          TEXT NOT NULL,
+    replaced_by          TEXT NOT NULL,
+    comment              TEXT NOT NULL DEFAULT '',
+    created_at           TEXT NOT NULL,
+    created_by           TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS ix_cartridge_replacements_model_date
+    ON cartridge_replacements(cartridge_id, replaced_at DESC);
+CREATE INDEX IF NOT EXISTS ix_cartridge_replacements_device_date
+    ON cartridge_replacements(device_id, replaced_at DESC);
+
+-- 14d. Справочник моделей техники ----------------------------------------
 -- Модель уникальна среди активных записей. Тип определяет раздел техники,
 -- к которому относится модель. Дата гарантии вычисляется как дата
 -- производства плюс срок гарантии в месяцах.
